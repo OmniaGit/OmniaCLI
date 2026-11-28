@@ -1,7 +1,7 @@
 {
   "name": "odoo-20",
   "label": "Odoo 20 Community (official image + PostgreSQL 17)",
-  "version": "2026.1.2",
+  "version": "2026.1.3",
   "type": "docker",
   "postgres": "17",
   "odoo_service": "odoo",
