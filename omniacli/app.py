@@ -165,7 +165,8 @@ from .logtail import read_since
 from .metrics import Sampler
 from . import metricshistory
 from .metricshistory import MetricsHistory, MetricsRecorder
-from . import instancelog, instancemail, instancemonitor
+from . import instancelog, instancemail, instancemonitor, instancespace
+from . import instanceprofile, monitordetail
 from .scheduler import AutoUpdater
 from .sessions import COOKIE, LIFETIME, LoginLimiter, SessionStore, device
 from .sessions import _digest as _digest_session, sid
@@ -438,6 +439,8 @@ WORKSPACE_ROUTES = frozenset({
     "/api/servers/{server}/{role}/uptime", "/api/workspaces/{workspace}/notify",
     # the monitor of an instance (UX-018): its page's tab, and the same through the REST API
     "/api/servers/{server}/{role}/monitor", "/api/v1/instances/{server}/{role}/monitor",
+    # the detail of a row of its slowest pages, as the table (Odoo's profiler is the machine's admins')
+    "/api/servers/{server}/{role}/monitor/page",
     "/api/servers/{server}/{role}/database", "/api/servers/{server}/{role}/database/terminate",
     "/servers/{server}/{role}/restart", "/servers/{server}/{role}/start", "/servers/{server}/{role}/stop",
     "/servers/{server}/{role}/backup", "/api/servers/{server}/{role}/backups",
@@ -786,11 +789,38 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     instance_mail = instancemail.InstanceMail(instance_history, staging=lambda key: is_staging(key.partition("/")[0]),
                                               held=held_mail)
     instance_log.mail = instance_mail
+    # Odoo's profiler driven from a row of the slowest pages (AD-019, «Dettaglio di una pagina e profilazione»): who
+    # opened its window and until when, beside the instance's history; the profiles are read on demand, never kept
+    instance_profiling = instanceprofile.Profiling(instance_history)
+    # their space (AD-019 slice 4): a point a day at 05:00, in the same queue; the disk that holds each, as the disks'
+    # history recorded it last
+    instance_space = instancespace.InstanceSpace(instance_history)
+    instance_log.space = instance_space
+
+    def instance_disk(instance, customer: bool = False) -> tuple[dict | None, bool]:
+        """The disk that holds the instance ({kind, used, free, total, percent, day, full}; mount for the machine's
+        people, of a machine's disk) and whether its database is on it: its workspace's disk (its own database
+        service and the machine's cluster both keep it there), else the machine's disk of its filestore (its
+        database's place there is not known: not counted). None when the disks' history has not recorded it."""
+        return instancespace.instance_disk(instance, settings.workspace_of(instance.server), disk_history,
+                                           instancemonitor.where_kind(instance, None)
+                                           if instance.restart.type == "compose" else "unknown", customer)
+
+    def space_causes(key: str, now: float) -> list[dict]:
+        server, _, role = key.partition("/")
+        srv = settings.servers.get(server)
+        inst = srv.instances.get(role) if srv is not None else None
+        if inst is None:
+            return []
+        disk, here = instance_disk(inst)
+        return instancespace.space_causes(instance_space.points(key, now - instancespace.WINDOW_DAYS * 86400 - 86400),
+                                          disk, here, settings.options.monitor_thresholds["disk"][0], now)
+
     instance_log.causes = lambda key, now=None: instancemonitor.log_causes(
         instance_history.points(key, (now or time.time()) - 1800, "log"), instance_log.read_state(key).get("at"),
         now or time.time()) + instancemail.mail_causes(
         instance_history.points(key, (now or time.time()) - instancemail.DAY - 300, "mail"),
-        instance_mail.state(key), now or time.time())
+        instance_mail.state(key), now or time.time()) + space_causes(key, now or time.time())
     jobs.watchers.append(instance_log)
     link_clients = LinkClients(link_transport)
     # the links through SSH: their ssh -L, and OmniaCLI's key, next to the links file
@@ -1724,6 +1754,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "pitr": lambda *a, **k: pitr_act(*a, **k),
                                              # the monitor of an instance (UX-018): the pages' code
                                              "monitor": lambda *a, **k: instance_monitor_view(*a, **k),
+                                             # a row of its slowest pages and Odoo's profiler: the pages' code
+                                             "monitor_page": lambda *a, **k: monitor_page_view(*a, **k),
+                                             "profiling": lambda *a, **k: profiling_act(*a, **k),
                                              # a machine behind NAT and its central panel (AD-017 §17.6)
                                              "agent_relay": lambda *a, **k: api_hooks["agent_relay"](*a, **k),
                                              "link_relay": lambda *a, **k: api_hooks["link_relay"](*a, **k),
@@ -3990,7 +4023,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             workers=monitor_workers(instance), database=database, where=where, host=host,
             workspace=list(sampler.workspaces.get(ws_name, ())) if ws_name else None, customer=customer,
             log_read=instance_log.read_state(instance.key), open_hours=instance_log.open_spans(instance.key)["hours"],
-            can_act=can_act, api_row=api_row, mail_state=instance_mail.state(instance.key))
+            can_act=can_act, api_row=api_row, mail_state=instance_mail.state(instance.key),
+            space=instance_space, disk=instance_disk(instance, customer),
+            disk_threshold=settings.options.monitor_thresholds["disk"][0])
 
     def monitor_audience(me: Principal) -> dict:
         """What a person or a token reads of the monitor (UX-018 §6.1): the slowest pages and the log from the
@@ -4008,6 +4043,93 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"The period is one of {', '.join(instancemonitor.PERIODS)}")
         return await instance_monitor_view(instance, period, customer_view(request) is not None,
                                            **monitor_audience(request.state.user))
+
+    # --- the detail of a row of the slowest pages, and Odoo's profiler (AD-019, «Dettaglio di una pagina e
+    # profilazione»): one function each for the page, the REST API and MCP
+
+    def monitor_page_view(instance: Instance, path: str, period: str, me: Principal) -> tuple[int, dict]:
+        """(status, answer) of the detail of a page of the table: who reads the table (the developer up, the
+        workspace's admins; never a workspace's user)."""
+        if not me.can("developer"):
+            return 403, {"error": "The slowest pages and their detail are read from the developer up", "code": "forbidden"}
+        if period not in instancemonitor.PERIODS:
+            return 400, {"error": f"The period is one of {', '.join(instancemonitor.PERIODS)}", "code": "invalid_request"}
+        if not monitordetail.valid_path(path):
+            return 400, {"error": "The path is one of the table's (as the monitor gives it)", "code": "invalid_request"}
+        now = time.time()
+        since = now - instancemonitor.PERIODS[period]
+        pages = instance_history.points(instance.key, since - 3600, "pages")
+        found = monitordetail.page_detail(pages, instance_log.open_spans(instance.key)["hours"], path, period, now)
+        return 200, {"instance": instance.key, **found}
+
+    async def profiling_act(op: str, instance: Instance, me: Principal, ip: str = "", body: Optional[dict] = None
+                            ) -> tuple[int, dict]:
+        """(status, answer) of op on Odoo's profiler of an instance, its machine's admins only (never a workspace's
+        admin nor a CI's token): state (the window and, for body["path"], its profiles of 7 days), open
+        (body["minutes"]: 15 or 30) and close, each in the access log with who and until when."""
+        body = dict(body or {})
+        if not machine_admin(me):
+            return 403, {"error": "Odoo's profiler is driven by the machine's admins only", "code": "forbidden"}
+        if me.kind == "token" and settings.token_ci(me.name):
+            return 403, {"error": "A CI token never drives Odoo's profiler", "code": "forbidden"}
+        path = str(body.get("path") or "")
+        if path and not monitordetail.valid_path(path):
+            return 400, {"error": "The path is one of the table's (as the monitor gives it)", "code": "invalid_request"}
+        kind, name, on_behalf = audit_actor(me)
+        who = f"{name} for {on_behalf}" if on_behalf else name
+        try:
+            if op == "state":
+                return 200, {"instance": instance.key, "path": path or None,
+                             **await instance_profiling.view(instance, path or None, instance.web_url)}
+            if op == "open":
+                minutes = body.get("minutes")
+                if minutes not in instanceprofile.MINUTES:
+                    return 400, {"error": "The profiling lasts 15 or 30 minutes", "code": "invalid_request"}
+                found = await instance_profiling.open(instance, minutes, who, path or None)
+                access_log.record("action", kind, name, ip, f"Odoo's profiling of {instance.key} opened until "
+                                  f"{instanceprofile.utc_text(found['until'])} UTC ({minutes} minutes)"
+                                  + (f" for {on_behalf}" if on_behalf else ""), server=instance.server)
+                return 200, {"ok": True, "until": found["until"]}
+            if op == "close":
+                found = await instance_profiling.close(instance, who)
+                access_log.record("action", kind, name, ip, f"Odoo's profiling of {instance.key} closed"
+                                  + (f" for {on_behalf}" if on_behalf else ""), server=instance.server)
+                return 200, {"ok": True, **found}
+        except instanceprofile.NoProfiler:
+            return 400, {"error": "This Odoo has no profiler: it is in Odoo from 15", "code": "refused"}
+        except ValueError as exc:
+            return 400, {"error": str(exc), "code": "invalid_request"}
+        except (JobFailed, OSError) as exc:
+            return 502, {"error": str(exc)[:300], "code": "failed"}
+        return 404, {"error": f"No operation {op}", "code": "not_found"}
+
+    def page_answer(code: int, data: dict):
+        return data if code < 400 else JSONResponse({"detail": data.get("error")}, status_code=code)
+
+    @app.get("/api/servers/{server}/{role}/monitor/page")
+    async def instance_monitor_page(request: Request, server: str, role: str, path: str = "",
+                                    period: str = instancemonitor.DEFAULT_PERIOD):
+        """The detail of a row of the slowest pages: its calls by hour, its times, its slowest calls, its split
+        by model.method (never a query string nor a text of the log)."""
+        return page_answer(*monitor_page_view(get_instance(server, role), path, period, request.state.user))
+
+    @app.get("/api/servers/{server}/{role}/profiling")
+    async def instance_profiling_state(request: Request, server: str, role: str, path: str = ""):
+        """Odoo's profiler of the instance, its machine's admins only: the window and the profiles of a page."""
+        me = request.state.user
+        return page_answer(*await profiling_act("state", get_instance(server, role), me, "", {"path": path}))
+
+    @app.post("/api/servers/{server}/{role}/profiling/open")
+    async def instance_profiling_open(request: Request, server: str, role: str, payload: dict = Body(...)):
+        """Odoo's profiling window opened for 15 or 30 minutes (the machine's admins)."""
+        return page_answer(*await profiling_act("open", get_instance(server, role), request.state.user,
+                                                request.client.host if request.client else "", payload))
+
+    @app.post("/api/servers/{server}/{role}/profiling/close")
+    async def instance_profiling_close(request: Request, server: str, role: str):
+        """Odoo's profiling window closed now (the machine's admins)."""
+        return page_answer(*await profiling_act("close", get_instance(server, role), request.state.user,
+                                                request.client.host if request.client else ""))
 
     @app.post("/api/workspaces/{workspace}/notify", dependencies=[Depends(admin)])
     async def workspace_notify(workspace: str, payload: dict = Body(...)):
@@ -33660,7 +33782,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 "points, gaps, and for a developer up the 10 slowest pages, their paths without query "
                                 "string) and, for a developer up, the counts of its log over 24 hours and 7 days "
                                 "(log: errors, warnings, workers stopped for memory, database out of memory, retried "
-                                "conflicts, mail; api calls for the machine's tokens and the developers). period: 1h, "
+                                "conflicts, mail; api calls for the machine's tokens and the developers) and, for a developer up, its "
+                                "space (space: the database's size and the attachments' in bytes, a point a day kept "
+                                "400 days, the growth a day, the disk that holds it and the day it is full; never a "
+                                "path, a file's name or another database). period: 1h, "
                                 "24h (the default), 7d or 14d. A workspace's token never reads the machine's "
                                 "PostgreSQL shared by every database nor a host, and nobody an address, a query "
                                 "string or a text of the log.")
@@ -33673,6 +33798,64 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if period not in instancemonitor.PERIODS:
             raise ApiError(400, "invalid_request", f"The period is one of {', '.join(instancemonitor.PERIODS)}")
         return await instance_monitor_view(inst, period, me.scoped, **monitor_audience(me))
+
+    def api_answer(code: int, data: dict) -> dict:
+        if code >= 400:
+            raise ApiError(code, data.get("code") or apiv1.code_of(code), data.get("error") or "Refused")
+        return data
+
+    @api_router.get(P + "/instances/{server}/{role}/monitor/page", summary="Read the detail of a slow page",
+                    description="The detail of one row of the 10 slowest pages of the monitor (requests.pages[].path) "
+                                "over the period: count, mean, max, median and p95 in seconds, the 12 classes of its "
+                                "times (edges in seconds), its calls hour by hour (hours[].count, null when the hour "
+                                "was not read or the page was not among its 50 slowest), its 10 slowest calls (t, "
+                                "seconds, sql: seconds in SQL, queries) and, for the calls Odoo 19 names with "
+                                "#model.method, the split by model.method. A token from the developer up, a "
+                                "workspace's token too. No query string, no address, no text of the log.")
+    async def api_instance_monitor_page(server: str = PathParam(description="The server's name"),
+                                        role: str = PathParam(description="production or test"),
+                                        path: str = Query(..., description="The page's path as the table gives it, "
+                                                                           "e.g. /web/dataset/call_kw/<x>"),
+                                        period: str = Query(instancemonitor.DEFAULT_PERIOD,
+                                                            description="1h, 24h (the default), 7d or 14d"),
+                                        me: Principal = Depends(api_token)):
+        return api_answer(*monitor_page_view(api_instance(me, server, role), path, period, me))
+
+    @api_router.get(P + "/instances/{server}/{role}/profiling", summary="Read Odoo's profiler of an instance",
+                    description="Whether the window of Odoo's profiler is open and until when (until: Unix time), who "
+                                "opened it from here, and with path the profiles of that page saved in the last 7 days "
+                                "(name: their URL, created, seconds, queries, their 3 slowest queries cut at 300 "
+                                "characters, the address of Odoo's speedscope view). Only the sessions of the users "
+                                "who switch profiling on in Odoo's debug menu are recorded. The profiles hold the "
+                                "customer's data: a token of the machine with the admin role only, never a "
+                                "workspace's nor a CI's; read on demand, never kept.")
+    async def api_instance_profiling(request: Request, server: str = PathParam(description="The server's name"),
+                                     role: str = PathParam(description="production or test"),
+                                     path: str = Query("", description="A page's path as the monitor's table gives it"),
+                                     me: Principal = Depends(api_token)):
+        return api_answer(*await profiling_act("state", api_instance(me, server, role), me, api_ip(request),
+                                               {"path": path}))
+
+    @api_router.post(P + "/instances/{server}/{role}/profiling/open", summary="Open Odoo's profiler of an instance",
+                     description="Opens the window of Odoo's profiler (the parameter base.profiling_enabled_until) for "
+                                 "15 or 30 minutes; it closes by itself. Only the sessions of the users who switch "
+                                 "profiling on in Odoo's debug menu are recorded. In the access log with who and until "
+                                 "when. A token of the machine with the admin role only, never a CI's.")
+    async def api_instance_profiling_open(request: Request, body: apiv1.ProfilingBody,
+                                          server: str = PathParam(description="The server's name"),
+                                          role: str = PathParam(description="production or test"),
+                                          me: Principal = Depends(api_token)):
+        return api_answer(*await profiling_act("open", api_instance(me, server, role), me, api_ip(request),
+                                               body.model_dump()))
+
+    @api_router.post(P + "/instances/{server}/{role}/profiling/close", summary="Close Odoo's profiler of an instance",
+                     description="Closes the window of Odoo's profiler now: its parameter as it was before it was "
+                                 "opened from here. A user who had switched profiling on keeps it until the end the "
+                                 "window had then. In the access log. A token of the machine with the admin role only.")
+    async def api_instance_profiling_close(request: Request, server: str = PathParam(description="The server's name"),
+                                           role: str = PathParam(description="production or test"),
+                                           me: Principal = Depends(api_token)):
+        return api_answer(*await profiling_act("close", api_instance(me, server, role), me, api_ip(request)))
 
     def api_pitr_instance(me: Principal, server: str, role: str) -> Instance:
         if role != "production":

@@ -126,6 +126,16 @@ command of the caller's, and runs docker with an environment of its own:
                                          size, connections, cache, long
                                          queries, tables, unused indexes,
                                          pg_stat_statements when there), JSON
+    pg-profiles <database service> <db> [<ids>]
+                                         Odoo's profiler: its window and the
+                                         profiles of 7 days (PROFILES_QUERY),
+                                         or the slowest queries of those ids
+                                         (PROFILE_SQL_QUERY), read only, JSON
+    pg-profiling <database service> <db> <until>|-
+                                         Odoo's profiling window opened until
+                                         a time (UTC, 2026-11-30T10:15:00) or
+                                         its parameter taken away (-):
+                                         PROFILING_QUERY, the only write
     pg-terminate <database service> <db> <pid>
                                          a query of that database stopped
     pg-mail <database service> <db> <from id>
@@ -133,6 +143,11 @@ command of the caller's, and runs docker with an environment of its own:
                                          (MAIL_QUERY: received and not sent
                                          by 5 minutes, counts only), read
                                          only, 10 s at most, JSON
+    pg-space <database service> <db>     the space of the instance's monitor
+                                         (SPACE_QUERY: the database's size
+                                         and the attachments' by distinct
+                                         file, aggregates only), read only,
+                                         10 s at most, JSON
     pip-freeze <odoo service>            in the running service: the Python
                                          packages installed for its user
                                          (pip freeze --user)
@@ -346,9 +361,93 @@ MAIL_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s';
               "AND write_date >= (now() AT TIME ZONE 'UTC') - interval '2 days' GROUP BY 1, 2) f))::jsonb")
 
 
+# the space of an instance's monitor (AD-019 19.4, slice 4): one JSON line, once a day. The database's size
+# (pg_database_size) and the attachments' (the sum of file_size of each distinct store_fname: a file Odoo shares
+# between attachments counts once; never du on the filestore), aggregates only: no row, no name, no path leaves.
+# Read only, 10 s at most, one scan of ir_attachment (work_mem for its hash of the files: PostgreSQL 12 sorts on
+# disk without it); the SELECT last, as MAIL_QUERY's (psql 12 to 14 print only the last command's result)
+SPACE_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; SET LOCAL work_mem = '64MB'; "
+               "SELECT json_build_object("
+               "'version', (SELECT latest_version FROM ir_module_module WHERE name = 'base' LIMIT 1), "
+               "'database', pg_database_size(current_database()), "
+               "'attachments', f.total, 'files', f.files) "
+               "FROM (SELECT coalesce(sum(g.s), 0) AS total, count(*) AS files FROM (SELECT max(file_size) AS s "
+               "FROM ir_attachment WHERE store_fname IS NOT NULL GROUP BY store_fname) g) f")
+
+
 def mail_query(from_id: int) -> str:
     """MAIL_QUERY from the id from_id (0: the bound found by the primary key): a number, never the caller's text."""
     return MAIL_QUERY.format(bound=str(int(from_id)) if int(from_id) > 0 else MAIL_BOUND)
+
+
+# Odoo's profiler driven from the monitor (AD-019, «Dettaglio di una pagina e profilazione»), Odoo 15 and later: its
+# window is the parameter base.profiling_enabled_until (UTC, «2026-11-30 10:15:00», compared as a string with the time
+# of Odoo's process, which runs in UTC); each user who switches profiling on in Odoo's debug menu has each request of
+# that session saved in ir_profile. The reads are READ ONLY, 10 s at most, their JSON SELECT last (psql 12 to 14 print
+# only the last result of a -c string); the names of the profiles are their URL with the query string, the SQL with
+# the values passed ('full_query', 'query' where it is empty: Carlo, 30/11/2026, «i parametri passati»), at most 300
+# characters a query: the customer's data, for the machine's admins only, never kept by OmniaCLI.
+PROFILING_KEY = "base.profiling_enabled_until"
+PROFILES_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; SELECT json_build_object("
+                  "'version', (SELECT latest_version FROM ir_module_module WHERE name = 'base' LIMIT 1), "
+                  f"'until', (SELECT value FROM ir_config_parameter WHERE key = '{PROFILING_KEY}'), "
+                  "'now', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), "
+                  "'profiles', (SELECT coalesce(json_agg(json_build_array(p.id, "
+                  "extract(epoch FROM p.create_date)::bigint, left(p.name, 500), p.duration, p.sql_count) "
+                  "ORDER BY p.id DESC), '[]') FROM (SELECT id, create_date, name, duration, sql_count FROM ir_profile "
+                  "WHERE create_date >= (now() AT TIME ZONE 'UTC') - interval '7 days' ORDER BY id DESC LIMIT 500) p)"
+                  ")::jsonb")
+PROFILE_IDS = re.compile(r"[1-9][0-9]{0,9}(?:,[1-9][0-9]{0,9}){0,19}")
+PROFILE_SQL_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; SELECT json_build_object("
+                     "'queries', (SELECT coalesce(json_agg(json_build_array(r.id, q.ms, q.query) ORDER BY r.id, q.ms DESC), "
+                     "'[]') FROM ir_profile r CROSS JOIN LATERAL (SELECT round(((e->>'time')::numeric) * 1000, 1) AS ms, "
+                     "left(coalesce(nullif(e->>'full_query', ''), e->>'query'), 300) AS query FROM json_array_elements(("
+                     "CASE WHEN r.sql IS NULL OR r.sql = '' THEN '[]' ELSE r.sql END)::json) e "
+                     "ORDER BY (e->>'time')::numeric DESC LIMIT 3) q WHERE r.id IN ({ids})))::jsonb")
+# the window opened until a time, or the parameter taken away; Odoo's workers keep the parameter in a cache, so its
+# signal is moved on as Odoo's own set_param does at the end of its request, and every worker reads it again at its
+# next request: the sequence base_cache_signaling in 16, base_cache_signaling_default in 17 and 18, a row in the table
+# orm_signaling_stable in 19 (measured on the databases of odoo:16.0 to 19, 30/11/2026). One transaction, committed by
+# psql; the JSON last: the value before and the value now
+PROFILING_UNTIL = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})")
+PROFILING_SIGNAL = ("DO $$BEGIN "
+                    "IF to_regclass('orm_signaling_stable') IS NOT NULL THEN "
+                    "INSERT INTO orm_signaling_stable DEFAULT VALUES; END IF; "
+                    "IF to_regclass('base_cache_signaling_default') IS NOT NULL THEN "
+                    "PERFORM nextval('base_cache_signaling_default'); END IF; "
+                    "IF to_regclass('base_cache_signaling') IS NOT NULL THEN "
+                    "PERFORM nextval('base_cache_signaling'); END IF; END$$; ")
+PROFILING_SET = ("SET statement_timeout = '10s'; " + PROFILING_SIGNAL
+                 + f"WITH before AS (SELECT value FROM ir_config_parameter WHERE key = '{PROFILING_KEY}'), "
+                 "now_ AS (SELECT now() AT TIME ZONE 'UTC' AS t), "
+                 "up AS (INSERT INTO ir_config_parameter (key, value, create_uid, create_date, write_uid, write_date) "
+                 f"SELECT '{PROFILING_KEY}', '{{until}}', 1, t, 1, t FROM now_ ON CONFLICT (key) DO UPDATE "
+                 "SET value = EXCLUDED.value, write_uid = 1, write_date = EXCLUDED.write_date RETURNING value) "
+                 "SELECT json_build_object('before', (SELECT value FROM before), 'until', (SELECT value FROM up))::jsonb")
+PROFILING_DELETE = ("SET statement_timeout = '10s'; " + PROFILING_SIGNAL
+                    + f"WITH gone AS (DELETE FROM ir_config_parameter WHERE key = '{PROFILING_KEY}' RETURNING value) "
+                    "SELECT json_build_object('before', (SELECT value FROM gone), 'until', NULL)::jsonb")
+
+
+def profiles_query(ids: str = "") -> str:
+    """PROFILES_QUERY, or PROFILE_SQL_QUERY of ids (numbers and commas, at most 20 of them): never the caller's
+    text."""
+    if not ids:
+        return PROFILES_QUERY
+    if not PROFILE_IDS.fullmatch(ids):
+        raise HelperError("the ids of the profiles are numbers joined by commas, at most 20")
+    return PROFILE_SQL_QUERY.format(ids=ids)
+
+
+def profiling_query(until: str) -> str:
+    """The window opened until a UTC time (2026-11-30T10:15:00: written «2026-11-30 10:15:00», as Odoo compares it)
+    or its parameter taken away (-)."""
+    if until == "-":
+        return PROFILING_DELETE
+    found = PROFILING_UNTIL.fullmatch(until)
+    if not found:
+        raise HelperError("the end of the profiling is a UTC time as 2026-11-30T10:15:00, or -")
+    return PROFILING_SET.format(until=f"{found.group(1)} {found.group(2)}")
 
 
 # the tuning of a dedicated database (UX-008 §6.2, AD-005): these parameters
@@ -418,7 +517,7 @@ MODULES_INFO_QUERY = (
     "FROM ir_module_module m ORDER BY m.name")
 WITH_ARGUMENTS = ("logs", "log-read", "version", "port", "dump", "load", "update", "psql", "init", "link-filestore", "login",
                   "setup", "options", "image", "verify", "pip-freeze",
-                  "pg-report", "pg-terminate", "pg-mail", "neutralize", "pip-requirements", "terminal",
+                  "pg-report", "pg-terminate", "pg-mail", "pg-space", "neutralize", "pip-requirements", "terminal",
                   "mail-list", "mail-get", "mail-clear", "pg-settings", "pg-set", "pg-reset", "db-restart",
                   "modules", "modules-info", "mail-send", "mail-inbox", "update-list",
                   "next-update", "next-start", "next-stop", "next-state", "stop-service", "crons")
@@ -547,6 +646,8 @@ SCRIPTS = {
     # the mail's counts of the monitor (MAIL_QUERY): quiet, the JSON line only; a database that does not answer
     # stops it in 5 s (a remote one, every round)
     "pg-mail": 'PGCONNECT_TIMEOUT=5 exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$2"',
+    # the space's sizes of the monitor (SPACE_QUERY), the same way
+    "pg-space": 'PGCONNECT_TIMEOUT=5 exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$2"',
     "pg-terminate": 'exec psql -X -At -U "${POSTGRES_USER:-postgres}" -d "$1" '
                     '-c "SELECT pg_terminate_backend($2) FROM pg_stat_activity WHERE pid = $2 '
                     'AND datname = current_database()"',
@@ -598,8 +699,13 @@ SCRIPTS = {
 # run in its Odoo service as the environment's own role (the PG* Odoo has),
 # never as the cluster's superuser: what they read is that database's
 MACHINE_ODOO = "odoo"
-for _name in ("pg-modules", "psql", "pg-report", "pg-terminate", "pg-mail"):
+for _name in ("pg-modules", "psql", "pg-report", "pg-terminate", "pg-mail", "pg-space"):
     SCRIPTS["machine-" + _name] = ODOO_DB + SCRIPTS[_name].replace(' -U "${POSTGRES_USER:-postgres}"', "")
+# Odoo's profiler of the monitor: as pg-mail, quiet, the JSON line only, a database that does not answer in 5 s stops it
+for _name in ("pg-profiles", "pg-profiling"):
+    SCRIPTS[_name] = SCRIPTS["pg-mail"]
+    SCRIPTS["machine-" + _name] = SCRIPTS["machine-pg-mail"]
+WITH_ARGUMENTS += ("pg-profiles", "pg-profiling")
 # the actions where Odoo drops and creates its database (CREATEDB, in them only)
 CREATES_DATABASE = ("load", "verify")
 _ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
@@ -1076,6 +1182,12 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
             raise HelperError("usage: pg-mail <service> <database> <from id, a number>")
         name, prefix, options = db_target(project, args[0])
         return [_script(name, prefix + "pg-mail", _database(args[1]), mail_query(int(args[2])), options=options)]
+    if action == "pg-space":
+        # pg-space <database service> <database>: the fixed query above, nothing of the caller's
+        if len(args) != 2:
+            raise HelperError("usage: pg-space <service> <database>")
+        name, prefix, options = db_target(project, args[0])
+        return [_script(name, prefix + "pg-space", _database(args[1]), SPACE_QUERY, options=options)]
     if action == "mail-list":
         # mail-list <start> <limit>: the caught messages, the newest first
         if len(args) != 2 or not all(a.isdigit() and len(a) <= 6 for a in args) \
@@ -1098,6 +1210,16 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
             raise HelperError("usage: mail-inbox <service> <database> (mode and domain, JSON, on the input)")
         service(project, INBOX_SERVICE)
         return [_script(service(project, args[0]), "mail-inbox", _database(args[1]))]
+    if action in ("pg-profiles", "pg-profiling"):
+        # pg-profiles <database service> <database> [<ids>]; pg-profiling <database service> <database> <until>|-:
+        # the fixed queries above, the arguments numbers or a time
+        if action == "pg-profiles" and len(args) not in (2, 3):
+            raise HelperError("usage: pg-profiles <service> <database> [<ids of profiles, joined by commas>]")
+        if action == "pg-profiling" and len(args) != 3:
+            raise HelperError("usage: pg-profiling <service> <database> <until, UTC as 2026-11-30T10:15:00>|-")
+        query = profiles_query(args[2] if len(args) == 3 else "") if action == "pg-profiles" else profiling_query(args[2])
+        name, prefix, options = db_target(project, args[0])
+        return [_script(name, prefix + action, _database(args[1]), query, options=options)]
     if action == "terminal":
         # terminal <odoo service>: on the caller's terminal, never as root
         if len(args) != 1:
