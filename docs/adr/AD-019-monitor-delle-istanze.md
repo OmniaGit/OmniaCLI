@@ -190,6 +190,46 @@ Prove sul lab (30/11/2026, lab4, Odoo 19):
 - **Il giro a piedi**: P1 e P2, 1440×900 e 390×844, chiaro e scuro, 48 controlli passati. Per P2 il DOM della scheda e il JSON non hanno nomi di macchina, percorsi, mount o altri workspace.
 - **Fuori da questa fetta**: per P2 la pagina del server mostra l'errore di GitHub con l'indirizzo `172.30.0.13:8443` (un GitHub Enterprise di prova) nella scheda dei repository.
 
+## Fetta 5: spostamento (30/11/2026, lab3 e lab4)
+
+Costruita sul branch `monitor-s5`, da `carlo_dev_2026` (`c46faef`). Risponde a §19.7 domanda 3 («la storia segue l'istanza», Carlo, 26/11). Codice: `instancemonitor.py` (`pack`, `arrive`, `starting`, `drop`, cosa viaggia e come si fonde), `instancelog.py` (il cursore arrivato), `app.py` (Completa, il ritorno, la consegna, cosa si misura).
+
+**Cosa viaggia.**
+- I giorni (punti, log, posta, pagine, buchi), i 400 giorni dello spazio e `mail.json` (gli `id` del database, che viaggia con l'istanza).
+- Il cursore del log, senza la posizione: container, inode e offset sono della macchina lasciata, e là non vogliono dire niente. Restano le campate e le ore non finite, così l'ora dello spostamento si conta intera.
+- **Non viaggiano**: `profiling.json` (la finestra è una scrittura di questa macchina in Odoo) e `space.json` (quando rileggere lo spazio).
+- I punti perdono la serie del PostgreSQL della macchina (`pc`, `pm`): è il cluster condiviso della macchina lasciata, e la serie riparte su quella nuova.
+- Il pacco è JSON compresso (gzip, base64), dentro il tetto: prima si pota la storia a `CAP_BYTES`, e chi riceve rifiuta più di 2 × `CAP_BYTES` scompattati (niente bombe). Si scrivono solo i nomi che viaggiano, mai un percorso. Una storia di 14 giorni a 5 minuti pesa ≈ 1,1 MB scompattata (misurato su lab3).
+
+**Quando.**
+- **Completa**: dopo il punto di non ritorno (l'istanza è dell'host), nel `sync` finale verso l'host. Prima la casa rilegge il log una volta, a istanza ferma. La casa cancella la sua cartella solo quando l'host risponde che la storia è arrivata; altrimenti la tiene e lo dice, e torna con il ritorno.
+- **Torna su**: la casa chiede la storia all'host (`GET /api/placements/{ws}/{istanza}/monitor`, solo il collegamento `home`; l'host rilegge il log prima) dopo il punto di non ritorno, la fonde, e passa `monitor: true` a `back/leave`. Solo allora l'host cancella la sua.
+- **Consegna** (AD-008): la storia di ogni istanza va nei segreti sigillati, sotto il nome che l'istanza prende dal cliente. Il fornitore cancella le sue cartelle al `commit`: il cliente tiene i segreti sigillati finché l'import non finisce.
+- **Annulla**: niente si muove. La casa tiene la sua storia, l'host cancella con l'istanza quello che aveva scritto.
+- **La copia ferma non si misura**: un'istanza congelata (`jobs.frozen`: spostata, tornata, consegnata) non scrive più storia. Altrimenti la macchina lasciata ricreerebbe la cartella.
+
+**La fusione, se chi riceve ha già una storia della stessa chiave.**
+- Per lo stesso record (tipo e istante) vince la macchina dove l'istanza girava; quello che chi riceve ha misurato dopo l'arrivo resta.
+- Lo spazio: per un giorno letto su tutte e due, la lettura più tarda.
+- `mail.json`: quello arrivato.
+- Il cursore: se chi riceve legge già il log dell'istanza, resta la sua posizione. Le campate e le ore non finite si sommano, perché contano righe diverse. La prima lettura fatta lì smette di dire «non ancora».
+
+**Il log là, da dove.** Prima del suo avvio sulla macchina che la riceve (`start_without_crons`, e l'avvio del ritorno), la posizione di prima si toglie e il log si legge una volta.
+- Se c'è un container (la copia ferma di un ritorno), la lettura va alla sua fine: quello che scriveva prima è già contato.
+- Se non c'è, il cursore porta `arrived`, e il container che l'avvio crea si legge dall'inizio, senza un buco «ricreato»: nessuna riga dei primi minuti si perde.
+
+Prove sul lab (30/11/2026, `mon5-odoo`, Odoo 19, database dedicato, workspace `mon5` creato per la prova con un admin del workspace):
+
+- **La storia**: 13 giorni e mezzo scritti a mano su lab3, perché il lab non ha 14 giorni. Un punto ogni 5 minuti, con una curva giornaliera, e il giorno N con N × 10 richieste al picco, così un giorno mancante si vede. A questi si sono aggiunti i punti veri dalla creazione (19:35 UTC).
+- **lab3 → lab4 → lab3, due volte** (la seconda con il codice finale). Completa e i ritorni sono stati premuti nel browser come admin della macchina. Dopo ogni passo, sulla macchina dove l'istanza gira:
+  - i grafici di 7 e 14 giorni partono dal 16/11 e dal 23/11, con i 14 picchi crescenti;
+  - le richieste: 95.196 prima, poi 95.287 (+60 su lab4, +30 su lab3 dopo il ritorno), poi 95.313 (+25 su lab4).
+  La macchina lasciata non ha più `monitor/mon5-odoo`, verificato dopo ognuno dei 4 passi. Il job dice «Its monitor's history came with it: 15 days (1085 KB)» da una parte e «went with it: none is kept here» dall'altra.
+- **Il giro a piedi**, 1440×900 e 390×844:
+  - l'admin della macchina, su lab4 e su lab3 (anche da `/placed/mon5-odoo`);
+  - l'admin del workspace dal portale di lab3, che durante lo spostamento passa per `/placed/`. Nel suo DOM non ci sono `lab3`, `lab4`, l'indirizzo dell'altra macchina o percorsi. Nessun dialogo del browser, `scrollWidth` ≤ 390.
+- **La copia ferma** della macchina lasciata mostra solo i punti vivi del campionatore dell'ultima ora («Misurato dal …»), mai i 14 giorni: sono in memoria, non su disco.
+
 ## 8. Vincoli per il dev-lead
 
 1. Nessun demone e nessuna dipendenza. Le letture vanno in una coda sola, sfalsate.
