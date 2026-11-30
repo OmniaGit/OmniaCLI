@@ -57,7 +57,8 @@ from . import (backupcheck, backupchoices, checks, deployhooks, destinations, en
                workspaceops)
 from .accesslog import REQUEST as AUDIT_REQUEST, AccessLog
 from .accesslog import numbered as access_files
-from . import audit, centralbackup, identityimport, identitypass, offsitecentral, offsitestopped, remotehome, siem
+from . import audit, centralbackup, identityimport, identitypass, offsitecentral, offsiterestore, offsitestopped
+from . import remotehome, siem
 from . import apiguard, apiv1
 from .apiguard import ApiError
 from . import i18n, loginas, machines, modulecatalog, pgreport, pgtuning, stagings, workspaceweb
@@ -1772,6 +1773,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "offsite_link": lambda *a, **k: api_hooks["offsite_link"](*a, **k),
                                              # a machine stopped: its copies from the destinations kept here (§16.5)
                                              "offsite_stopped": lambda *a, **k: api_hooks["offsite_stopped"](*a, **k),
+                                             "offsite_restore": lambda *a, **k: api_hooks["offsite_restore"](*a, **k),
                                              # the portal's names and its passkeys' domain (AD-018 slice 3)
                                              "portal": lambda *a, **k: api_hooks["portal"](*a, **k),
                                              # AD-014 §6: a tool on an instance placed elsewhere asked there, and
@@ -14752,7 +14754,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return {"here_name": shown_name(me), "links": links,
                     # Upload a backup…: to a workspace of this machine, or of a link (the machine's admins), each asked
                     "upload_here": bool(import_workspaces(me)),
-                    "upload_links": links if not me.scoped and me.can("admin") else []}
+                    "upload_links": links if not me.scoped and me.can("admin") else [],
+                    # the links whose destinations are kept here: a copy of theirs made an instance on another one
+                    # (AD-016 §16.6, the dialog's Server field), this panel's admins only
+                    "restore_links": [n for n in links if offsite_store.on(n)] if kept_refusal(me) is None and
+                    len(links) > 1 else []}
         if page == "machines":
             # the provisioning key, made the first time the page is opened: one step less
             try:
@@ -19686,6 +19692,160 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                  headers={"Content-Length": str(facts["size"]), "Cache-Control": "no-store",
                                           "Content-Disposition": f'attachment; filename="{file}"'})
 
+    # --- a copy off site restored on another machine (AD-016 §16.6, slice 6; offsiterestore.py) ----------------------
+    # This panel opens the facts of the copy (a few KB, with the key kept for its destination) and sends them to the
+    # machine chosen, whose internal route (its admin link only) makes the plan from them; the creation carries the
+    # destination whole in the body of the same request, and the machine brings the copy from the destination itself,
+    # never through here nor from the machine of the copy. This panel's admins only (kept_refusal); every use of the
+    # credentials kept in the access log with on_behalf. REST and MCP: restore_offsite_copy.
+
+    OFFSITE_RESTORE_KEYS = ("link", "destination", "server", "role", "file", "target", "workspace", "name")
+
+    async def offsite_restore_ask(target: LinkTarget, me: Principal, lang: str, body: dict,
+                                  wait: float) -> tuple[int | None, dict]:
+        """(status, answer) of the internal route of the machine of target, within wait seconds; (None, {error}) when
+        it does not answer."""
+        headers = {**link_headers(target, me.name, "admin"), "Accept": "application/json"}
+        if lang:
+            headers["Accept-Language"] = lang
+        try:
+            resp = await asyncio.wait_for(link_clients.client(target).post(
+                offsiterestore.API, json=body, headers=headers, timeout=wait), wait)
+        except asyncio.TimeoutError:
+            return None, {"error": f"{target.name} did not answer within {wait:g} s"}
+        except httpx.HTTPError as exc:
+            return None, {"error": f"{target.name} does not answer ({describe_error(exc)})"}
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        if resp.status_code == 404:
+            return 404, {"error": f"{target.name} has an older OmniaCLI: it restores no copy of another machine yet "
+                                  "(update it)"}
+        if resp.status_code == 403:
+            return 403, {"error": f"The link to {target.name} has not the admin role there"}
+        if resp.status_code >= 400:
+            return resp.status_code, {"error": str(data.get("error") or data.get("detail") or
+                                                   f"{target.name} refused it (HTTP {resp.status_code})")}
+        return resp.status_code, data
+
+    def offsite_restore_targets(source: str) -> list[str]:
+        """The machines a copy of source may be restored on from here: every other link of this panel."""
+        return [n for n in sorted(settings.link_targets) if n != source]
+
+    async def offsite_restore_act(kind: str, me: Principal, ip: str, params: dict,
+                                  lang: str = "en") -> tuple[int, dict]:
+        """plan: the facts of the copy (link, destination, server, role, file) read with the credentials kept here
+        and sent to target (empty: to every other machine, the first that can hold it chosen), with each machine's
+        reason when it cannot; the plan of the chosen one. create: the same with the destination whole in the body,
+        and the job it starts there. Both in the access log with on_behalf."""
+        refused = kept_refusal(me)
+        if refused is not None:
+            return refused
+        given = {k: str(params.get(k) or "").strip() for k in OFFSITE_RESTORE_KEYS}
+        link, target_name = given["link"], given["target"]
+        role = given["role"] or "production"
+        if link not in settings.link_targets:
+            return 404, {"error": f"No link {link}", "code": "not_found"}
+        record = offsite_store.load(link)
+        if record is None:
+            return 409, {"error": f"The destinations of {link} are not kept on this panel: a copy of it is restored "
+                                  "elsewhere only with its switch on (Links)", "code": "not_kept"}
+        if target_name and target_name not in offsite_restore_targets(link):
+            return 404, {"error": f"No other machine {target_name} linked here", "code": "not_found"}
+        what = f"{given['server']}/{role}/{given['file']} of {link} from {given['destination']}"[:200]
+
+        def used(text: str, code: int = 200) -> None:
+            access_log.record("restore from a copy off site", me.kind, me.name, ip, f"{what}: {text}"[:300],
+                              on_behalf=me.name, server=link, status=code,
+                              what="credentials of a linked machine's destinations")
+        try:
+            dest, facts = await offsitestopped.facts_of(record, given["destination"], given["server"], role,
+                                                        given["file"])
+        except offsitestopped.Refused as exc:
+            used(f"refused, {exc}", 409)
+            return 409, {"error": str(exc), "code": "refused"}
+        except (JobFailed, PullerCryptoError) as exc:
+            text = offsitestopped.hidden(str(exc), kept_destination(record, given["destination"]))
+            used(f"its facts not read, {text}", 502)
+            return 502, {"error": f"The facts of {given['file']} could not be read from {given['destination']}: "
+                                  f"{text}", "code": "not_read"}
+        body = {"file": given["file"], "facts": facts, "workspace": given["workspace"], "name": given["name"],
+                "neutralize": params.get("neutralize", True) is not False,
+                "add_repositories": bool(params.get("add_repositories")),
+                "allow_missing": bool(params.get("allow_missing")),
+                "origin": {"link": link, "server": given["server"], "role": role,
+                           "destination": given["destination"]}}
+        if kind == "create":
+            if not target_name:
+                return 400, {"error": "target: the machine the instance is made on", "code": "bad_request"}
+            code, data = await offsite_restore_ask(settings.link_targets[target_name], me, lang,
+                                                   {**body, "dry_run": False,
+                                                    "destination": offsiterestore.carried(dest)},
+                                                   offsiterestore.CREATE_WAIT)
+            del dest
+            if code != 200 or not data.get("job"):
+                used(f"not started on {target_name}, {data.get('error') or 'no job'}", code or 502)
+                return code if code and code >= 400 else 502, {"error": data.get("error") or
+                                                               f"{target_name} started no job", "code": "refused"}
+            used(f"restored on {target_name} by its job {data['job']} ({data.get('server')}), the credentials "
+                 "given for that job")
+            return 200, {"target": target_name, "job": data["job"], "server": data.get("server") or "",
+                         "workspace": data.get("workspace") or "",
+                         "url": f"/links/{target_name}/jobs/{data['job']}"}
+        del dest
+        names = [target_name] if target_name else offsite_restore_targets(link)
+        asked = await asyncio.gather(*(offsite_restore_ask(settings.link_targets[n], me, lang, {**body, "dry_run": True},
+                                                           offsiterestore.PLAN_WAIT) for n in names))
+        targets, chosen, plan = [], "", None
+        for name, (code, data) in zip(names, asked):
+            why = "" if code == 200 else str(data.get("error") or "")
+            if code == 200 and not any(not w.get("why") for w in data.get("workspaces") or []):
+                why = "No workspace of this machine can hold a new instance now"
+            targets.append({"name": name, "why": why})
+            if not why and plan is None:
+                chosen, plan = name, data
+        used(f"its facts sent for a plan to {', '.join(names) or 'no machine'}"
+             + (f", {chosen} chosen" if chosen else ", none can hold it"))
+        answer = {"link": link, "file": given["file"], "time": facts.get("time") or "", "size": facts["size"],
+                  "odoo": facts.get("odoo") or "", "targets": targets, "target": chosen}
+        if plan is not None:
+            answer["plan"] = plan
+        elif target_name:
+            return 409, {**answer, "error": targets[0]["why"], "code": "refused"}
+        return 200, answer
+
+    def kept_destination(record: dict, name: str) -> destinations.Destination:
+        """A destination kept for a link, to hide its places in what rclone said (a name alone when it is none)."""
+        return offsitestopped.kept_destinations(record).get(name) or destinations.Destination(name, "sftp", "x")
+
+    api_hooks["offsite_restore"] = offsite_restore_act
+
+    @app.get("/api/offsite-restore", dependencies=[Depends(admin)])
+    async def offsite_restore_plan(request: Request, link: str = "", destination: str = "", server: str = "",
+                                   role: str = "production", file: str = "", target: str = "", workspace: str = "",
+                                   name: str = "", me: Principal = Depends(current_user)):
+        """The plan of a new instance on another machine from a copy off site of link (UX-016 §8): the machines it may
+        go to, each with why not, and the plan of the one chosen."""
+        lang = request_language(request)
+        code, data = await offsite_restore_act("plan", me, central_ip(request), {
+            "link": link, "destination": destination, "server": server, "role": role, "file": file, "target": target,
+            "workspace": workspace, "name": name}, lang)
+        data = {**data, **({"error": i18n.tr(lang, data["error"])} if data.get("error") else {})}
+        data["targets"] = [{**t, "why": i18n.tr(lang, t["why"])} for t in data.get("targets") or []]
+        return JSONResponse(data, status_code=code, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/offsite-restore", dependencies=[Depends(admin)])
+    async def offsite_restore_create(request: Request, payload: dict = Body(...),
+                                     me: Principal = Depends(current_user)):
+        """«Create the instance»: the job on the machine chosen, which brings the copy from its destination."""
+        lang = request_language(request)
+        code, data = await offsite_restore_act("create", me, central_ip(request), payload, lang)
+        if data.get("error"):
+            data = {**data, "error": i18n.tr(lang, data["error"])}
+        return JSONResponse(data, status_code=code, headers={"Cache-Control": "no-store"})
+
     # --- the lists of every machine: Instances and Backups (docs/ux/UX-008 §4) --
     # this machine's lists, and each link's asked through it, one request a
     # machine (the page asks them all at once: one that does not answer is a
@@ -21175,12 +21335,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def restore_new(who: str, role: str, scope: str, workspace: str = "", file: str = "",
                           backup_of: str = "", name: str = "", neutralize: bool = True, staging_of: str = "",
                           dry_run: bool = True, add_repositories_: bool = False, allow_missing: bool = False,
-                          source: str = "", backup_any: bool = False) -> dict:
+                          source: str = "", backup_any: bool = False, offsite: dict | None = None) -> dict:
         """restore_new_instance: the plan (dry_run), or the job of a new
         instance of workspace loaded with file (ActionRefused: why not).
         The Backups page's New instance (from_backup_plan) calls it too:
         source, its job's (a person's, not a token's); backup_any, a backup of
-        a server of another workspace (a machine's admin, checked there)."""
+        a server of another workspace (a machine's admin, checked there).
+        offsite: a copy off site of another machine (AD-016 §16.6, slice 6):
+        {info (offsiterestore.info_of its facts), sealed (the bytes of the
+        encrypted copy), fetch (job -> the backup's path, brought into a folder
+        of the job's own), done (path -> its folder removed)}: the plan is made
+        from the facts, nothing read here; the job brings the file first."""
         me = Principal(who, role, "token")
         job_source = source or mcp_source(who)
         workspace = str(workspace or "").strip() or scope
@@ -21194,7 +21359,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         file = str(file or "").strip()
         if not sqldump.RESTORE_NAME.fullmatch(file):
             raise ActionRefused("file: the name upload_backup answered, or a backup of list_backups with backup_of")
-        if backup_of:
+        if offsite is not None:
+            # the copy is brought by the job (offsite["fetch"]): its plan is made from its facts, nothing read here
+            if backup_of or staging_of:
+                raise ActionRefused("A copy off site of another machine becomes a new instance, never a staging")
+            folder = imports_folder(ws.name)
+            path = folder / file
+            info = offsite["info"]
+        elif backup_of:
             server, _, from_role = backup_of.partition("/")
             if (server not in ws.servers and not backup_any) or server not in settings.servers \
                     or (from_role or "production") not in ROLES:
@@ -21202,14 +21374,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             folder = settings.backup_dir / server / (from_role or "production")
         else:
             folder = imports_folder(ws.name)
-        path = folder / file
-        if not path.is_file():
-            raise ActionRefused(f"No file {file} in " + (f"the backups of {backup_of}" if backup_of
-                                                         else f"the import area of workspace {ws.name}: upload it with upload_backup"))
-        try:
-            info = await dump_info(path)
-        except dumpinfo.DumpError as exc:
-            raise ActionRefused(str(exc)) from None
+        if offsite is None:
+            path = folder / file
+            if not path.is_file():
+                raise ActionRefused(f"No file {file} in " + (f"the backups of {backup_of}" if backup_of
+                                                             else f"the import area of workspace {ws.name}: upload it with upload_backup"))
+            try:
+                info = await dump_info(path)
+            except dumpinfo.DumpError as exc:
+                raise ActionRefused(str(exc)) from None
         major = info["major"]
         if major is None:
             raise ActionRefused(f"{file} says no Odoo version (no manifest.json, no version of the module base)")
@@ -21262,6 +21435,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # indexes take about three times its text (methydor_poc, 21/11/2026:
         # 37 MB of dump.sql, 112 MB of database), plus the files
         need = 4 * info["size"]
+        if offsite is not None:
+            # the encrypted copy brought beside it, until it is decrypted (AD-016 §16.6 point 1)
+            need += offsite["sealed"]
         instance = None if parent else new_instance_name(ws, str(name or "").strip(), info, path)
         server = workspaceops.server_name(ws, instance) if instance else f"{staging_of} (a staging, dated today)"
         report = {
@@ -21406,8 +21582,34 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise ActionRefused(refused)
 
         async def action(job):
-            made = await make_instance(job, settings.workspaces[ws.name], instance, template, template.values({}))
-            await load(job, settings.servers[server].production)
+            nonlocal path, folder, info, modules
+            if offsite is not None:
+                # a restart of this machine before the end fails the job with its reason: the credentials are gone
+                job.result["if_interrupted"] = offsiterestore.IF_INTERRUPTED
+                jobs.save(job)
+                try:
+                    path = await offsite["fetch"](job)
+                    folder = path.parent
+                    try:
+                        info = await dump_info(path)
+                    except dumpinfo.DumpError as exc:
+                        raise JobFailed(str(exc)) from None
+                    if info["major"] != major:
+                        raise JobFailed(f"{file} is a database of Odoo {info['major']}, its facts said {major}: "
+                                        "not restored")
+                    modules = info["modules"] or []
+                except BaseException:
+                    # nothing made: the name the workspace kept for it is free again
+                    await rename_in_workspaces(server, None)
+                    offsite["done"](job)
+                    raise
+            try:
+                made = await make_instance(job, settings.workspaces[ws.name], instance, template, template.values({}))
+                await load(job, settings.servers[server].production)
+            finally:
+                if offsite is not None:
+                    offsite["done"](job)
+            job.result.pop("if_interrupted", None)
             job.result.update(server=server, port=made.production.options.http_port)
             job.log(f"{server} is made from {file}" + (", neutralized" if neutralize else ""))
 
@@ -21629,6 +21831,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if not folder.is_dir():
                 continue
             for path in list(folder.iterdir()):
+                if path.name.startswith(offsiterestore.FOLDER_PREFIX) and path.is_dir():
+                    # the folder of a restore from a copy off site whose job is not running (OmniaCLI restarted
+                    # in its middle): its job failed, the copy brought there goes
+                    job = jobs.get(path.name[len(offsiterestore.FOLDER_PREFIX):])
+                    if job is None or job.finished_flag:
+                        shutil.rmtree(path, ignore_errors=True)
+                        gone.append(f"{ws.name}/{path.name}")
+                    continue
                 try:
                     age = now - path.stat().st_mtime
                 except OSError:
@@ -21842,6 +22052,110 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except ActionRefused as exc:
             return refuse(str(exc))
         return {"job": made["job"], "server": made["server"]}
+
+    # --- a copy off site of another machine restored here (AD-016 §16.6, slice 6; offsiterestore.py) ----------------
+    # The central panel's admin link only (offsite_link_only), refused by the proxy with 404 (api/offsite). The plan
+    # from the facts the central sends; the creation with the whole destination in the body, kept in the job's memory
+    # only: never in destinations.yaml, never in a log. Every request in the access log with on_behalf.
+
+    def offsite_restore_folder(ws_name: str, job_id: str) -> Path:
+        """The folder of a job's copy in the workspace's import area (700): removed at its end, whatever the end."""
+        return imports_folder(ws_name) / f"{offsiterestore.FOLDER_PREFIX}{job_id}"
+
+    @app.post(offsiterestore.API)
+    async def offsite_restore_here(request: Request, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """The plan (dry_run, the default) or the job of a new instance of a workspace of this machine from a copy off
+        site of another machine: payload {file, facts, workspace, name, neutralize, add_repositories, allow_missing,
+        dry_run, origin {link, server, role, destination}, destination (the destination whole: a creation only)}.
+        The job brings the copy from the destination itself, never from a machine."""
+        ip = request.client.host if request.client else ""
+        lang = request_language(request)
+        origin = payload.get("origin") if isinstance(payload.get("origin"), dict) else {}
+        server, role = str(origin.get("server") or ""), str(origin.get("role") or "production")
+        file, dry_run = str(payload.get("file") or ""), payload.get("dry_run") is not False
+        where = str(origin.get("destination") or "")
+        said = (f"{file[:120]} of {str(origin.get('link') or '?')[:60]} ({server[:60]}/{role[:20]}) from "
+                f"{where[:40]}")
+
+        def logged(code: int, text: str) -> None:
+            access_log.record("restore from a copy off site", me.kind, me.name, ip, text[:300],
+                              on_behalf=me.on_behalf or me.name, status=code,
+                              what="credentials of a destination of another machine" if not dry_run else "")
+        try:
+            offsite_link_only(me)
+        except HTTPException as exc:
+            logged(exc.status_code, f"{said}: refused, {exc.detail}")
+            raise
+        try:
+            facts = offsiterestore.checked_facts(payload.get("facts"), file)
+            if not destinations.NAME.fullmatch(where) or f"{facts.get('server')}/{facts.get('role')}" != \
+                    f"{server}/{role}" or role not in ROLES:
+                raise offsiterestore.FactsError("origin: the destination, the server and the role of the copy")
+        except offsiterestore.FactsError as exc:
+            logged(400, f"{said}: refused, {exc}")
+            return refuse(i18n.tr(lang, str(exc)))
+        holder: dict = {}
+        if not dry_run:
+            try:
+                holder["dest"] = offsiterestore.taken(payload.get("destination"))
+            except ConfigError:
+                # its message may say a value given: never in the answer nor in the log
+                logged(400, f"{said}: refused, the destination carried is not one")
+                return refuse("destination: the destination of the copy, whole")
+            if holder["dest"].name != where:
+                logged(400, f"{said}: refused, the destination carried is another")
+                return refuse("destination: the destination of the copy, whole")
+        workspace = str(payload.get("workspace") or "")
+        if not workspace:
+            workspace = next((w["name"] for w in offered_workspaces(me) if not w["why"]), "")
+        copy = file + destinations.SUFFIX
+
+        async def fetch(job) -> Path:
+            dest = holder.pop("dest", None)
+            if dest is None:
+                raise JobFailed(offsiterestore.IF_INTERRUPTED)
+            job.log(f"--- Bring the backup from {dest.name}")
+            here = private.backup_folder(offsite_restore_folder(workspace, job.id))
+            try:
+                target = await destinations.fetch(job, dest, f"{server}/{role}", copy, here, dest.name)
+            finally:
+                # the credentials leave the job's memory as soon as the copy is here, or is not
+                del dest
+            sha = await asyncio.to_thread(backupcheck._sha256, target)
+            if sha != facts["sha256"] or target.stat().st_size != facts["size"]:
+                raise JobFailed(f"{file}: its SHA-256 or its size is not the one of its facts (a damaged copy, or "
+                                "another one): not restored")
+            job.log("its SHA-256 is the one of its facts")
+            return target
+
+        def done(job) -> None:
+            shutil.rmtree(offsite_restore_folder(workspace, job.id), ignore_errors=True)
+        try:
+            plan = await restore_new(me.on_behalf or me.name, me.role, "", workspace=workspace, file=file,
+                                     name=str(payload.get("name") or "").strip(),
+                                     neutralize=bool(payload.get("neutralize", True)), dry_run=dry_run,
+                                     add_repositories_=bool(payload.get("add_repositories")),
+                                     allow_missing=bool(payload.get("allow_missing")), source=f"manual: {me}",
+                                     offsite={"info": offsiterestore.info_of(facts), "sealed": facts["size"],
+                                              "fetch": fetch, "done": done})
+        except ActionRefused as exc:
+            holder.clear()
+            logged(400, f"{said}: refused, {exc}")
+            return refuse(i18n.tr(lang, str(exc)))
+        if not dry_run:
+            logged(200, f"{said}: the job {plan['job']} brings it from {where} with the credentials given for it, "
+                        f"into {plan['server']}")
+            return {"job": plan["job"], "server": plan["server"], "workspace": workspace}
+        logged(200, f"{said}: planned from its facts into workspace {workspace or '?'}")
+        for key in ("message", "next", "dry_run"):
+            plan.pop(key, None)
+        if "problem" in plan["room"]:
+            plan["room"]["problem"] = i18n.tr(lang, plan["room"]["problem"])
+        if plan.get("pgvector"):
+            plan["pgvector"] = {k: i18n.tr(lang, v) if v else v for k, v in plan["pgvector"].items()}
+        made = plan["new_instance"]["server"]
+        return {**plan, "instance": made[len(workspace) + 1:], "name_problem": "",
+                "workspaces": [{**w, "why": i18n.tr(lang, w["why"])} for w in offered_workspaces(me)]}
 
     # --- the caller's own password --------------------------------------
 
@@ -34639,6 +34953,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def api_link_copies(request: Request, name: str = PathParam(description="The link's name (Links page)"),
                               me: Principal = Depends(api_token)):
         return api_central_answer(request, *await stopped_act(name, me, api_ip(request)))
+
+    @api_router.post(P + "/links/{name}/copies/restore", summary="A copy off site made an instance on another machine",
+                     description="AD-016 §16.6: the copy (destination, server, role, file: a row of GET "
+                                 "…/links/{name}/copies) made a new instance on the machine of the link target. This "
+                                 "panel opens its facts with the credentials it keeps and sends them to that machine, "
+                                 "which plans from them; created, the machine brings the copy from the destination "
+                                 "itself in its job, decrypts it and checks its SHA-256. dry_run true (the default): "
+                                 "the machines it may go to (targets, each with why not) and the plan of the one "
+                                 "chosen; false: the job there. In the access log. Never a setting, a secret or a key.")
+    async def api_link_copies_restore(request: Request, body: apiv1.OffsiteRestoreBody,
+                                      name: str = PathParam(description="The link's name (Links page)"),
+                                      me: Principal = Depends(api_token)):
+        params = {**body.model_dump(), "link": name}
+        return api_central_answer(request, *await offsite_restore_act("plan" if body.dry_run else "create", me,
+                                                                      api_ip(request), params))
 
     @api_router.post(P + "/links/{name}/destinations", summary="Keep a machine's destinations here, or no more",
                      description="on: true, this panel keeps a copy of the linked machine's backup destinations with "

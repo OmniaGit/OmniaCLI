@@ -162,9 +162,15 @@ class JobManager:
                 _logger.warning("Skipping unreadable job file %s: %s", path, exc)
                 continue
             if not job.finished_flag:
-                # OmniaCLI stopped while the job was running
-                job.status = INTERRUPTED
+                # OmniaCLI stopped while the job was running; a job that cannot go on after a restart says why it
+                # failed (result["if_interrupted"]: a restore from a copy off site, whose credentials were in memory)
+                said = job.result.pop("if_interrupted", None) if isinstance(job.result, dict) else None
                 job.log("OmniaCLI was stopped before this job finished")
+                if said:
+                    job.status, job.error, job.finished = FAILED, str(said), job.finished or _now()
+                    job.log(f"FAILED: {said}")
+                else:
+                    job.status = INTERRUPTED
                 self._save(job)
             self.jobs[job.id] = job
 
@@ -178,6 +184,10 @@ class JobManager:
         del data["notes"]
         tmp.write_text(json.dumps(data), encoding="utf-8")
         tmp.replace(path)
+
+    def save(self, job: Job) -> None:
+        """job's file written now (what its action put in its result must outlive a restart: if_interrupted)."""
+        self._save(job)
 
     def lock(self, key: str) -> asyncio.Lock:
         return self._locks.setdefault(key, asyncio.Lock())

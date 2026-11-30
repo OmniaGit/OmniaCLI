@@ -129,6 +129,8 @@ V1_LINK_DESTINATION_TOOLS = {
     ("POST", "/api/v1/links/{name}/destinations"): ("keep_link_destinations",),
     # a machine that does not answer: its copies read from the destinations kept here (AD-016 §16.5, slice 5)
     ("GET", "/api/v1/links/{name}/copies"): ("link_offsite_copies",),
+    # one of them restored on another machine, which reads the destination itself (AD-016 §16.6, slice 6)
+    ("POST", "/api/v1/links/{name}/copies/restore"): ("restore_offsite_copy",),
 }
 V1_TOOLS = {**V1_WORKSPACE_TOOLS, **V1_MACHINE_TOOLS, **V1_CENTRAL_TOOLS, **V1_RELAY_TOOLS, **V1_IDENTITY_TOOLS,
             **V1_PORTAL_TOOLS, **V1_DESTINATION_TOOLS, **V1_LINK_DESTINATION_TOOLS}
@@ -365,6 +367,23 @@ class LinkDestinationsBody(_Model):
     confirm: str = Field(description="The name of the link, typed")
     on: bool = Field(description="true: this panel keeps a copy of the machine's backup destinations, with their "
                                  "passwords and keys; false: the copy here is deleted")
+
+
+class OffsiteRestoreBody(_Model):
+    destination: str = Field(description="The destination holding the copy (a row's places.offsite of "
+                                         "GET /api/v1/links/{name}/copies)")
+    server: str = Field(description="The server of the backup on the machine of the link")
+    role: str = Field("production", description="production or test")
+    file: str = Field(description="The backup's file name")
+    target: str = Field("", description="The link of the machine the new instance is made on; empty with dry_run: "
+                                        "every other machine is asked, the first that can hold it chosen")
+    workspace: str = Field("", description="The workspace of that machine (empty: the first that can hold it)")
+    name: str = Field("", description="The new instance's name (empty: the backup's database's)")
+    neutralize: bool = Field(True, description="Restored neutralized: outgoing mail and scheduled actions off")
+    add_repositories: bool = Field(False, description="Add the OCA repositories that have its missing modules")
+    allow_missing: bool = Field(False, description="Restore even with modules whose code is nowhere there")
+    dry_run: bool = Field(True, description="true: the machines it may go to and the plan, nothing started; false: "
+                                            "the job on target")
 
 
 class IdentityFactorLinkBody(_Model):
