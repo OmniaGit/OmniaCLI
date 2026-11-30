@@ -160,7 +160,11 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
                                       "identity_reconcile")},
               # the portal's names and its passkeys' domain (AD-018 slice 3): the machine's admins only
               **{t: "admin" for t in ("portal_status", "portal_publish", "portal_passkeys",
-                                      "portal_panel_second_factor")}}
+                                      "portal_panel_second_factor")},
+              # the detail of a row of the slowest pages, as the table (from the developer up); Odoo's profiler of
+              # an instance, the machine's admins only (AD-019, «Dettaglio di una pagina e profilazione»)
+              "instance_monitor_page": "developer",
+              **{t: "admin" for t in ("profiling_status", "profiling_open", "profiling_close")}}
 CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_backup_new_key",
                  "central_backup_confirm_key", "central_backup_run",
                  "agent_relay_status", "agent_relay_publish", "agent_relay_remove", "link_relay",
@@ -176,20 +180,20 @@ WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "rest
                "identity_home", "identity_pass", "identity_return", "identity_factor_link", "identity_reconcile",
                "portal_publish",
                "portal_passkeys", "portal_panel_second_factor", "set_instance_destination", "set_default_destination",
-               "set_pitr_days", "pitr_enable", "pitr_disable"}
+               "set_pitr_days", "pitr_enable", "pitr_disable", "profiling_open", "profiling_close"}
 # the tools of the machine's tokens only: a workspace's token never reaches them
 MACHINE_TOOLS = {"read_server", "add_draft_server", "list_links", "linked_tools", "call_linked",
                  "handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
                  "move_status", "move_instance", "move_back", *CENTRAL_TOOLS,
                  "destinations_status", "set_default_destination",
                  "portal_status", "portal_publish", "portal_passkeys",
-                 "portal_panel_second_factor"}
+                 "portal_panel_second_factor", "profiling_status", "profiling_open", "profiling_close"}
 # the tools of a move asked of the home of a placed instance, never of the machine it is on (its move is the home's)
 HOME_TOOLS = {"move_status", "move_instance", "move_back"}
 # the tools a CI's token never uses, whatever its role (apiguard.machine_refusal): not in its list
 NOT_FOR_CI = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
               "move_status", "move_instance", "move_back", *CENTRAL_TOOLS, "destinations_status",
-              "set_default_destination"}
+              "set_default_destination", "profiling_status", "profiling_open", "profiling_close"}
 # the tools that act on a whole workspace or on the machine (a handover, a reception, a switch): never for a token
 # limited to some servers, which reaches the move of its own servers only (app.machine_act says why)
 NOT_FOR_LIMITED = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
@@ -1643,6 +1647,67 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         # developers (UX-018 §6.1), as the page and the REST API say them
         return await api["monitor"](inst, period, view_of(ctx) is not None, can_act=role in ("developer", "admin"),
                                     api_row=role == "developer" or (role == "admin" and not scope_of(ctx)))
+
+    @server.tool()
+    async def instance_monitor_page(server_name: str, role: str, path: str, ctx: Context, period: str = "24h") -> dict:
+        """(developer token) The detail of one row of the 10 slowest pages
+        of instance_monitor (requests.pages[].path) over a period (1h, 24h,
+        7d, 14d): count, mean, max, median and p95 in seconds, the 12
+        classes of its times (edges), its calls hour by hour (hours[].count,
+        null when the hour was not read or the page was not among its 50
+        slowest), its 10 slowest calls (t, seconds, sql: seconds in SQL,
+        queries) and the split by model.method of the calls Odoo 19 names
+        with #model.method. No query string, address or text of the log.
+        Read only."""
+        need(ctx, "instance_monitor_page")
+        if api.get("monitor_page") is None:
+            raise ToolError("This OmniaCLI has no detail of the slowest pages through MCP")
+        inst = instance(server_name, role, ctx)
+        code, data = api["monitor_page"](inst, path, period, as_principal(ctx))
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
+
+    async def profiling(ctx: Context, tool: str, server_name: str, role: str, op: str, **body) -> dict:
+        need(ctx, tool)
+        machine_only(ctx, tool)
+        if api.get("profiling") is None:
+            raise ToolError("This OmniaCLI has no Odoo profiler through MCP")
+        inst = instance(server_name, role, ctx)
+        code, data = await api["profiling"](op, inst, as_principal(ctx), "", body)
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
+
+    @server.tool()
+    async def profiling_status(server_name: str, role: str, ctx: Context, path: str = "") -> dict:
+        """(admin token of the machine) Odoo's profiler of an instance:
+        whether its window is open and until when (Unix time), who opened it
+        from here, and with path (a page of instance_monitor's
+        requests.pages) the profiles of that page saved in the last 7 days:
+        their URL, seconds, queries, their 3 slowest queries cut at 300
+        characters, the address of Odoo's speedscope view. Only the
+        sessions of the users who switch profiling on in Odoo's debug menu
+        are recorded. The profiles hold the customer's data: never for a
+        workspace's token; read on demand, never kept."""
+        return await profiling(ctx, "profiling_status", server_name, role, "state", path=path)
+
+    @server.tool()
+    async def profiling_open(server_name: str, role: str, minutes: int, ctx: Context, path: str = "") -> dict:
+        """(admin token of the machine, never a CI's) Open the window of
+        Odoo's profiler of an instance for 15 or 30 minutes (the parameter
+        base.profiling_enabled_until); it closes by itself. Then each user
+        who switches profiling on in Odoo's debug menu has the requests of
+        that session saved. In the access log with who and until when."""
+        return await profiling(ctx, "profiling_open", server_name, role, "open", minutes=minutes, path=path)
+
+    @server.tool()
+    async def profiling_close(server_name: str, role: str, ctx: Context) -> dict:
+        """(admin token of the machine, never a CI's) Close the window of
+        Odoo's profiler of an instance now: its parameter as it was before
+        it was opened from here. A user who had switched profiling on keeps
+        it until the end the window had then. In the access log."""
+        return await profiling(ctx, "profiling_close", server_name, role, "close")
 
     @server.tool()
     async def database_report(server_name: str, role: str, ctx: Context) -> dict:

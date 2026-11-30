@@ -718,7 +718,40 @@ dialog.sd { --dialog-w: 560px; }
       <div class="chart-box"><svg class="chart" data-mon-chart="time" role="img" aria-label="{{ _('Response time of {key}', key=inst.key) }}"></svg><div class="chart-tip" hidden></div></div>
       <div class="chart-legend" data-mon-legend="time"></div>
       {% if can_act %}<h3 class="chart-title">{{ _("The 10 slowest pages") }}</h3>
-      <div class="scroll" data-mon-table="pages"></div>{% endif %}
+      <div class="scroll" data-mon-table="pages"></div>
+      {# the detail of a row (AD-019): who reads the table; what follows it for the machine's admins only, never in
+         the page of anyone else #}
+      <div class="mon-page" data-mon-page hidden data-api="{{ prefix }}/api/servers/{{ server.name }}/{{ inst.role }}/monitor/page"
+           {% if machine_admin %}data-profiling="{{ prefix }}/api/servers/{{ server.name }}/{{ inst.role }}/profiling"{% endif %}>
+        <div class="mon-page-head"><h3 class="chart-title mon-page-title" tabindex="-1"></h3>
+          <button type="button" class="small" data-mon-page-close title="{{ _('Closes the detail of this page and goes back to the table') }}">{{ _("Close") }}</button></div>
+        <p class="mon-page-line"></p>
+        <div class="mon-page-body">
+          <h4 class="chart-title">{{ _("Calls an hour") }}</h4>
+          <div class="chart-box"><svg class="chart" data-mon-chart="page-hours" role="img" aria-label="{{ _('Calls an hour of the page') }}"></svg><div class="chart-tip" hidden></div></div>
+          <h4 class="chart-title">{{ _("How long its calls took") }}</h4>
+          <div class="scroll" data-mon-page-table="classes"></div>
+          <h4 class="chart-title">{{ _("Its slowest calls") }}</h4>
+          <div class="scroll" data-mon-page-table="calls"></div>
+          <div data-mon-page-methods hidden><h4 class="chart-title">{{ _("By model and method") }}</h4>
+            <div class="scroll" data-mon-page-table="methods"></div></div>
+          <p class="muted mon-page-note" hidden></p>
+        </div>
+        {% if machine_admin %}
+        <div class="mon-prof" data-mon-prof>
+          <h4 class="chart-title">{{ _("Odoo's profiler") }}</h4>
+          <p class="muted mon-prof-how">{{ _("Only the sessions of the users who switch profiling on in Odoo are recorded: in debug mode, the bug icon › Enable profiling.") }}</p>
+          <p class="mon-prof-state" role="status"></p>
+          <div class="mon-prof-actions" hidden>
+            <select data-mon-prof-minutes aria-label="{{ _('How long the profiling stays open') }}" title="{{ _('How long the profiling stays open: then it closes by itself') }}">
+              <option value="15">{{ _("15 minutes") }}</option><option value="30">{{ _("30 minutes") }}</option></select>
+            <button type="button" class="small" data-mon-prof-open title="{{ _('Lets the users of Odoo switch the profiler on for the chosen minutes: their requests are saved in Odoo with their SQL') }}">{{ _("Profile…") }}</button>
+          </div>
+          <button type="button" class="small" data-mon-prof-close hidden title="{{ _('Ends the profiling window now: nobody else can switch it on') }}">{{ _("Close now") }}</button>
+          <div class="scroll" data-mon-prof-list></div>
+        </div>
+        {% endif %}
+      </div>{% endif %}
     </div>
   </details>
   {% if can_act and db_tab %}
@@ -1878,6 +1911,8 @@ dialog.sd { --dialog-w: 560px; }
         for (const v of [num(p.count, 0), secs(p.mean), secs(p.max)]) { const td = tr.insertCell(); td.className = "n"; td.textContent = v; }
       }
       pages.replaceChildren(table);
+      // its rows open their detail (AD-019)
+      if (window.omniaMonitorPage) window.omniaMonitorPage.drawn(table, q.pages, data.period);
     }
   }
 
@@ -2000,6 +2035,258 @@ dialog.sd { --dialog-w: 560px; }
   if (!box.hidden) load();
 })();
 </script>
+{% if can_act %}
+<script>
+// The detail of a row of the slowest pages (AD-019): its calls an hour, the classes of its times, its slowest calls,
+// its split by model.method; what follows it for the machine's admins is theirs only (after)
+(function () {
+  const box = document.querySelector("[data-mon-page]");
+  if (!box) return;
+  const P = {
+    title: {{ _("The page {path}") | tojson }},
+    open: {{ _("Opens the detail of this page: its calls an hour, its times, its slowest calls") | tojson }},
+    notOdoo: {{ _("not of Odoo") | tojson }},
+    notOdooTitle: {{ _("An address of another program, asked by a bot looking for it: Odoo answered it all the same and spent the time") | tojson }},
+    line: {{ _("{count} calls {period}: half within {median}, 1 in 20 over {p95}; the slowest {max}.") | tojson }},
+    none: {{ _("No call of this page {period}.") | tojson }},
+    periods: {"1h": {{ _("in the last hour") | tojson }}, "24h": {{ _("in the last 24 hours") | tojson }},
+              "7d": {{ _("in the last 7 days") | tojson }}, "14d": {{ _("in the last 14 days") | tojson }}},
+    upTo: {{ _("up to {to}") | tojson }}, between: {{ _("{from} to {to}") | tojson }}, over: {{ _("over {from}") | tojson }},
+    time: {{ _("Time") | tojson }}, calls: {{ _("Calls") | tojson }}, share: {{ _("Share") | tojson }},
+    when: {{ _("When") | tojson }}, duration: {{ _("Duration") | tojson }}, sql: {{ _("In SQL") | tojson }},
+    queries: {{ _("Queries") | tojson }}, method: {{ _("Model and method") | tojson }},
+    mean: {{ _("Mean time") | tojson }}, max: {{ _("The slowest") | tojson }}, others: {{ _("the others") | tojson }},
+    noCalls: {{ _("No call timed in this period.") | tojson }},
+    notKept: {{ _("In {n} hours it was not among the 50 slowest pages of the hour: its calls of those hours are not counted here.") | tojson }},
+    hoursLabel: {{ _("Calls an hour of {path} {period}: {count} in all") | tojson }},
+    perHour: {{ _("calls in the hour") | tojson }},
+    older: {{ _("This machine does not have the detail of the pages yet: update it to see it here.") | tojson }},
+    failed: {{ _("The detail could not be read: {error}") | tojson }},
+    reading: {{ _("Reading the detail…") | tojson }},
+    {% if machine_admin %}
+    profClosed: {{ _("Closed: nobody can switch the profiler on.") | tojson }},
+    profOpen: {{ _("Open until {time}: whoever switches the profiler on in Odoo is recorded.") | tojson }},
+    profOpenBy: {{ _("Open until {time}, by {who}: whoever switches the profiler on in Odoo is recorded.") | tojson }},
+    profClosedEarly: {{ _("Closed at {time}, by {who}: whoever had switched the profiler on keeps it until {until}.") | tojson }},
+    profNone: {{ _("This Odoo has no profiler: it is in Odoo from version 15.") | tojson }},
+    profUnreadable: {{ _("Its database could not be read: {why}") | tojson }},
+    profAsk: {{ _("Open Odoo's profiler of {key} for {minutes} minutes? Whoever switches it on in Odoo's debug menu has every request of that session saved in Odoo, with its SQL and its stack: it slows those requests down. It closes by itself at {time}.") | tojson }},
+    profReading: {{ _("Reading the profiles…") | tojson }},
+    profNoProfiles: {{ _("No profile of this page in the last 7 days.") | tojson }},
+    profCreated: {{ _("Saved") | tojson }}, profAddress: {{ _("Address") | tojson }},
+    profSlowest: {{ _("Its slowest queries") | tojson }}, profView: {{ _("View") | tojson }},
+    profOpenView: {{ _("Opens this profile in Odoo's own view (speedscope), in a new tab: it needs an administrator of Odoo") | tojson }},
+    profViewWord: {{ _("Open in Odoo") | tojson }},
+    profOnlyOpen: {{ _("This Odoo shows a profile only while the profiler is open.") | tojson }},
+    profFailed: {{ _("The profiler could not be changed: {error}") | tojson }},
+    {% endif %}
+  };
+  const LANG = document.documentElement.lang || "en";
+  const num = (n, digits = 1) => Number(n).toLocaleString(LANG, {maximumFractionDigits: digits});
+  const secs = (v) => v === null || v === undefined ? "—" : `${num(v, v < 10 ? 2 : 1)} s`;
+  const fill = (text, values) => Object.entries(values).reduce((s, [k, v]) => s.split(`{${k}}`).join(v), text);
+  const at = (t) => new Date(t * 1000).toLocaleTimeString(LANG, {hour: "2-digit", minute: "2-digit"});
+  const day = (t) => new Date(t * 1000).toLocaleString(LANG, {day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"});
+  const SPAN = {"1h": 3600, "24h": 86400, "7d": 604800, "14d": 1209600};
+  const title = box.querySelector(".mon-page-title"), line = box.querySelector(".mon-page-line");
+  const body = box.querySelector(".mon-page-body"), note = box.querySelector(".mon-page-note");
+  let current = null, period = "24h", asked = null;
+
+  function table(head, rows, numeric) {
+    const t = document.createElement("table");
+    t.className = "mon-pages";
+    const tr = t.createTHead().insertRow();
+    head.forEach((label, i) => {
+      const th = document.createElement("th");
+      th.scope = "col"; th.textContent = label; if (numeric[i]) th.className = "n";
+      tr.append(th);
+    });
+    const tb = t.createTBody();
+    for (const row of rows) {
+      const r = tb.insertRow();
+      row.forEach((v, i) => {
+        const td = r.insertCell();
+        if (numeric[i]) td.className = "n";
+        if (v instanceof Node) td.append(v); else td.textContent = v;
+      });
+    }
+    return t;
+  }
+  const muted = (text) => Object.assign(document.createElement("p"), {className: "muted", textContent: text});
+  function notOdoo() {
+    return Object.assign(document.createElement("span"), {className: "badge info mon-not-odoo", textContent: P.notOdoo, title: P.notOdooTitle});
+  }
+
+  // the table drew its rows: each path a button to its detail, an address of another program said so
+  function drawn(tableEl, pages, chosen) {
+    period = chosen;
+    [...tableEl.tBodies[0].rows].forEach((row, i) => {
+      const page = pages[i];
+      if (!page) return;
+      const cell = row.cells[0];
+      const b = Object.assign(document.createElement("button"), {type: "button", className: "mon-page-link", textContent: page.path, title: P.open});
+      b.setAttribute("aria-expanded", String(page.path === current));
+      b.addEventListener("click", () => show(page.path, true));
+      cell.replaceChildren(b);
+      if (page.not_odoo) cell.append(" ", notOdoo());
+    });
+    if (current) show(current, false);
+  }
+
+  async function show(path, moved) {
+    const again = path === current;
+    current = path;
+    box.hidden = false;
+    for (const b of document.querySelectorAll(".mon-page-link")) b.setAttribute("aria-expanded", String(b.textContent === path));
+    title.replaceChildren(fill(P.title, {path}));
+    if (!again) { line.textContent = P.reading; body.hidden = true; }
+    if (moved) { box.scrollIntoView({block: "start"}); title.focus({preventScroll: true}); }
+    if (asked) asked.abort();
+    const mine = asked = new AbortController();
+    try {
+      const resp = await fetch(`${box.dataset.api}?period=${period}&path=${encodeURIComponent(path)}`,
+                               {headers: {Accept: "application/json"}, signal: mine.signal});
+      if (resp.status === 404) { line.textContent = P.older; body.hidden = true; return; }
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || data.detail || resp.status);
+      if (current !== path) return;
+      draw(data);
+    } catch (e) {
+      if (mine.signal.aborted) return;
+      line.textContent = fill(P.failed, {error: e.message});
+    }
+    if (after) after(again);
+  }
+
+  function draw(d) {
+    if (d.not_odoo) title.append(" ", notOdoo());
+    const when = P.periods[d.period];
+    line.textContent = d.count ? fill(P.line, {count: num(d.count, 0), period: when, median: secs(d.median), p95: secs(d.p95), max: secs(d.max)})
+      : fill(P.none, {period: when});
+    body.hidden = false;
+    const svg = box.querySelector('[data-mon-chart="page-hours"]');
+    const long = d.period !== "1h" && d.period !== "24h";
+    OmniaCharts.draw(svg, d.hours.map((h) => ({t: h.t, count: h.count})), "count", {
+      gap: 3600 * 1.5, from: d.now - SPAN[d.period], to: d.now, when: long ? day : at, unit: "", format: (v) => v.toFixed(0),
+      tip: (p) => `${num(p.count ?? 0, 0)} ${P.perHour}`});
+    svg.setAttribute("aria-label", fill(P.hoursLabel, {path: d.path, period: when, count: num(d.count, 0)}));
+    // the classes from the first to the last that has a call
+    const used = d.classes.map((n, i) => n ? i : -1).filter((i) => i >= 0);
+    const classes = box.querySelector('[data-mon-page-table="classes"]');
+    if (!used.length) classes.replaceChildren(muted(P.noCalls));
+    else {
+      const rows = [];
+      for (let i = used[0]; i <= used[used.length - 1]; i++) {
+        const label = i === 0 ? fill(P.upTo, {to: secs(d.edges[0])}) : i === d.edges.length ? fill(P.over, {from: secs(d.edges[i - 1])})
+          : fill(P.between, {from: secs(d.edges[i - 1]), to: secs(d.edges[i])});
+        rows.push([label, num(d.classes[i], 0), `${num(100 * d.classes[i] / d.count, 1)}%`]);
+      }
+      classes.replaceChildren(table([P.time, P.calls, P.share], rows, [false, true, true]));
+    }
+    const calls = box.querySelector('[data-mon-page-table="calls"]');
+    calls.replaceChildren(d.calls.length ? table([P.when, P.duration, P.sql, P.queries],
+      d.calls.map((c) => [day(c.t), secs(c.seconds), secs(c.sql), num(c.queries, 0)]), [false, true, true, true]) : muted(P.noCalls));
+    const methods = box.querySelector("[data-mon-page-methods]");
+    methods.hidden = !d.methods.length;
+    if (d.methods.length) {
+      box.querySelector('[data-mon-page-table="methods"]').replaceChildren(table([P.method, P.calls, P.mean, P.max],
+        d.methods.map((m) => [m.name === "~" ? P.others : m.name, num(m.count, 0), secs(m.mean), secs(m.max)]), [false, true, true, true]));
+    }
+    note.textContent = d.not_kept ? fill(P.notKept, {n: num(d.not_kept, 0)}) : "";
+    note.hidden = !note.textContent;
+  }
+
+  box.querySelector("[data-mon-page-close]").addEventListener("click", () => {
+    const was = current;
+    current = null; box.hidden = true;
+    if (asked) asked.abort();
+    const link = [...document.querySelectorAll(".mon-page-link")].find((b) => b.textContent === was);
+    for (const b of document.querySelectorAll(".mon-page-link")) b.setAttribute("aria-expanded", "false");
+    if (link) link.focus();
+  });
+
+  let after = null;  // (again) => …: what the machine's admins read after the detail
+  {% if machine_admin %}
+  // Odoo's profiler of the page: its window opened for 15 or 30 minutes and closed, its profiles read on demand
+  const prof = box.querySelector("[data-mon-prof]");
+  const state = prof.querySelector(".mon-prof-state"), actions = prof.querySelector(".mon-prof-actions");
+  const openB = prof.querySelector("[data-mon-prof-open]"), closeB = prof.querySelector("[data-mon-prof-close]");
+  const list = prof.querySelector("[data-mon-prof-list]"), minutes = prof.querySelector("[data-mon-prof-minutes]");
+  const whole = (t) => new Date(t * 1000).toLocaleString(LANG, {day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit"});
+  let profOpen = false;
+  after = (again) => { if (!again || profOpen) loadProfiling(); };
+  async function loadProfiling() {
+    const path = current;
+    if (!path) return;
+    if (!list.childElementCount) list.replaceChildren(muted(P.profReading));
+    let d;
+    try {
+      const resp = await fetch(`${box.dataset.profiling}?path=${encodeURIComponent(path)}`, {headers: {Accept: "application/json"}});
+      if (resp.status === 404) { state.textContent = P.older; actions.hidden = closeB.hidden = true; list.replaceChildren(); return; }
+      d = await resp.json();
+      if (!resp.ok) throw new Error(d.error || d.detail || resp.status);
+    } catch (e) {
+      state.textContent = fill(P.profUnreadable, {why: e.message}); actions.hidden = closeB.hidden = true; list.replaceChildren();
+      return;
+    }
+    if (current !== path) return;
+    profOpen = !!d.open;
+    const by = d.opened && d.opened.by;
+    if (d.source === "no_profiler") state.textContent = P.profNone;
+    else if (d.source === "unreadable") state.textContent = fill(P.profUnreadable, {why: d.why || ""});
+    else if (d.open) state.textContent = by && d.opened.at && !d.opened.closed ? fill(P.profOpenBy, {time: whole(d.until), who: by}) : fill(P.profOpen, {time: whole(d.until)});
+    else if (d.opened && d.opened.closed && d.opened.at && d.opened.closed < d.opened.at + 60 * (d.opened.minutes || 0) && Date.now() / 1000 < d.opened.at + 60 * (d.opened.minutes || 0))
+      state.textContent = fill(P.profClosedEarly, {time: whole(d.opened.closed), who: d.opened.closed_by || "", until: whole(d.opened.at + 60 * d.opened.minutes)});
+    else state.textContent = P.profClosed;
+    actions.hidden = !!d.open || !!d.source;
+    closeB.hidden = !d.open;
+    if (d.source) { list.replaceChildren(); return; }
+    const rows = (d.profiles || []).map((p) => {
+      const slow = document.createElement("div");
+      slow.className = "mon-prof-sql";
+      for (const q of p.slowest || []) slow.append(Object.assign(document.createElement("code"), {textContent: `${num(q.ms, 1)} ms · ${q.query}`}));
+      const view = Object.assign(document.createElement("a"), {href: p.speedscope, target: "_blank", rel: "noopener", textContent: P.profViewWord, title: P.profOpenView});
+      const name = Object.assign(document.createElement("span"), {className: "mon-prof-name", textContent: p.name});
+      return [day(p.created), secs(p.seconds), num(p.queries ?? 0, 0), name, slow, view];
+    });
+    const parts = [rows.length ? table([P.profCreated, P.duration, P.queries, P.profAddress, P.profSlowest, P.profView], rows, [false, true, true, false, false, false])
+      : muted(P.profNoProfiles)];
+    if (rows.length && d.speedscope_open_only && !d.open) parts.push(muted(P.profOnlyOpen));
+    list.replaceChildren(...parts);
+  }
+  async function post(what, payload) {
+    const resp = await fetch(`${box.dataset.profiling}/${what}`, {method: "POST", body: JSON.stringify(payload || {}),
+      headers: {"Content-Type": "application/json", Accept: "application/json"}}).catch((e) => ({ok: false, json: async () => ({detail: e.message})}));
+    if (!resp.ok) { const d = await resp.json().catch(() => ({})); state.textContent = fill(P.profFailed, {error: d.detail || d.error || resp.status}); }
+    loadProfiling();
+  }
+  openB.addEventListener("click", async () => {
+    const m = Number(minutes.value);
+    if (!await omniaAsk(fill(P.profAsk, {key: box.closest("[data-key]").dataset.key, minutes: m, time: at(Date.now() / 1000 + m * 60)}), openB)) return;
+    post("open", {minutes: m, path: current});
+  });
+  closeB.addEventListener("click", () => post("close"));
+  {% endif %}
+  window.omniaMonitorPage = {drawn};
+})();
+</script>
+<style>
+.mon-page { margin: 12px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--r); background: var(--panel-2); }
+.mon-page-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.mon-page-title { margin: 0; word-break: break-all; font-family: var(--mono); }
+.mon-page-line, .mon-page-note, .mon-prof-how, .mon-prof-state { margin: 8px 0; font-size: var(--fs-14); line-height: var(--lh-20); }
+.mon-page-link { background: none; border: 0; padding: 0; margin: 0; color: var(--link); text-align: left; cursor: pointer;
+  font: inherit; text-decoration: underline; word-break: break-all; min-height: 0; }
+.mon-page-link[aria-expanded="true"] { font-weight: var(--fw-semibold); }
+.mon-not-odoo { margin-left: 4px; white-space: nowrap; }
+.mon-prof { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.mon-prof-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.mon-prof-actions select { width: auto; }
+.mon-prof-name { word-break: break-all; font-family: var(--mono); font-size: var(--fs-12); line-height: var(--lh-18); }
+.mon-prof-sql { display: grid; gap: 4px; min-width: 240px; }
+.mon-prof-sql code { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-12); line-height: var(--lh-18); }
+</style>
+{% endif %}
 {{ console_script() }}
 {{ odoolog_script() }}
 <script>

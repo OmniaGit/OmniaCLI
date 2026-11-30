@@ -513,13 +513,15 @@ def slowest(pages: list[dict], open_hours: dict, since: float, most: int = SLOWE
     merged: dict = {}
     for record in pages:
         if record["t"] + 3600 > since:
-            merged = odoolog.merge_pages(merged, record.get("p") or {})
+            odoolog.merge_into(merged, record.get("p") or {})
     for hour, found in (open_hours or {}).items():
         if int(hour) + 3600 > since:
-            merged = odoolog.merge_pages(merged, found)
+            odoolog.merge_into(merged, found)
     ranked = odoolog.worst(merged, most)
-    return [{"path": path, "count": count, "mean": round(total / count / 1000, 2) if count else None,
-             "max": round(top / 1000, 2)} for path, (count, total, top) in ranked.items()]
+    # an address of another program a bot scanned stays (the server spent the time on it), said not of Odoo
+    return [{"path": path, "count": v[0], "mean": round(v[1] / v[0] / 1000, 2) if v[0] else None,
+             "max": round(v[2] / 1000, 2), **({"not_odoo": True} if odoolog.not_odoo(path) else {})}
+            for path, v in ranked.items()]
 
 
 LOG_ROWS = (("errors", "e"), ("warnings", "w"), ("killed", "k"), ("db_memory", "dbo"), ("retried", "s"),

@@ -327,7 +327,8 @@ class InstanceLog:
                 spans[start] = odoolog.merge(spans.get(start, {}), tally)
                 touched.append(start)
             for hour, pages in counter.hours.items():
-                hours[hour] = odoolog.worst(odoolog.merge_pages(hours.get(hour, {}), pages))
+                hours[hour] = {p: odoolog.compact(v) for p, v in odoolog.worst(odoolog.merge_pages(hours.get(hour, {}),
+                                                                                                 pages)).items()}
             records = [{"t": t, "y": "log", **spans[t]} for t in sorted(touched)]
             if gap:
                 records.append({"t": int(now) // 300 * 300, "y": "gap", "why": gap})
@@ -337,7 +338,7 @@ class InstanceLog:
             upto = now if not more else reached
             # an hour is over 5 minutes after its end (a request is written when it ends): its pages written once
             done = [h for h in hours if h + 3600 + 300 <= upto]
-            records += [{"t": h, "y": "pages", "p": hours.pop(h)} for h in sorted(done)]
+            records += [{"t": h, "y": "pages", "p": odoolog.kept(hours.pop(h))} for h in sorted(done)]
             if records:
                 self.history.add(key, records, now)
             spans = {t: v for t, v in spans.items() if t >= upto - KEEP_OPEN}

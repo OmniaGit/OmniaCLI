@@ -175,6 +175,8 @@ ROUTES = {
         ("GET", "/api/v1/instances/{server}/{role}/backups"), ("GET", "/api/v1/openapi.json"),
         ("GET", "/api/v1/docs"))},
     **{(m, p): "logs" for m, p in (
+        # the detail of a row of the slowest pages of the monitor, read from the log of Odoo (AD-019)
+        ("GET", "/api/servers/{server}/{role}/monitor/page"), ("GET", "/api/v1/instances/{server}/{role}/monitor/page"),
         ("GET", "/servers/{server}/{role}/log"), ("GET", "/api/servers/{server}/{role}/log"),
         ("GET", "/api/servers/{server}/{role}/log/records"), ("GET", "/api/servers/{server}/{role}/database"))},
     **{(m, p): "run" for m, p in (
@@ -277,7 +279,7 @@ ROUTES = {
 }
 
 # the MCP tools (mcp_server.py) and the capability each needs; run_action's is its action's
-TOOLS = {"read_log": "logs", "database_report": "logs",
+TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page": "logs",
          "restart_instance": "run", "start_instance": "run", "stop_instance": "run", "stop_job": "run",
          "update_test": "code", "update_production": "code", "list_deploys": "code", "deploy_back": "code",
          "backup_test": "backup", "backup": "backup", "verify_backup": "backup", "full_archive": "backup",

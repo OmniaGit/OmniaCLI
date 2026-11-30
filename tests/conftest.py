@@ -130,6 +130,20 @@ def no_root_helper_for_the_mail(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def no_root_helper_for_the_profiler(monkeypatch, request):
+    """Odoo's profiler driven from the monitor (AD-019, «Dettaglio di una pagina e profilazione») never runs the real
+    root helper nor psql in the tests: its window is a write on the instance's database. The tests of the profiler
+    itself fake ops.capture in their own module."""
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_monitor_detail":
+        return
+    from omniacli import instanceprofile
+
+    async def no_database(instance, action, argument, query):
+        raise OSError("no root helper in the tests")
+    monkeypatch.setattr(instanceprofile, "_run", no_database)
+
+
+@pytest.fixture(autouse=True)
 def login_path_passed(monkeypatch):
     """The instances' nginx pass Log in as's path here (no network in the tests)."""
     from omniacli import loginas

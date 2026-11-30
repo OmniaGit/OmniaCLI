@@ -41,6 +41,19 @@ TOP = 20.0  # the upper bound the last class is read up to
 COUNTS = ("rq", "rf", "e", "w", "k", "dbo", "s", "a", "ms", "mb", "ln", "tm", "ac")
 PAGES_KEPT = 50  # the worst pages of an hour kept (AD-019 19.5)
 PATH_MOST = 120  # characters of a page's path kept
+# the detail of a page (AD-019 «Dettaglio di una pagina e profilazione»): with its count, its total and its most, each
+# page of an hour keeps its 12 classes, its slowest calls ([second of the hour, ms, ms in SQL, queries] each, flat)
+# and its split by #model.method; the hour in course keeps CALLS_OPEN calls of each page, an hour written CALLS_OPEN
+# for its CALLS_FULL slowest pages and CALLS_FEW for the others (the history's cap: 5 MB)
+CALLS_OPEN = 10
+CALLS_FULL = 10
+CALLS_FEW = 1
+METHODS_KEPT = 5  # the model.method of a page kept, by their time; the others summed under OTHERS
+OTHERS = "~"
+_METHOD = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+")
+METHOD_MOST = 100
+# an address scanned by bots looking for another program (Carlo, 30/11/2026: it stays, said «non di Odoo»)
+_NOT_ODOO = re.compile(r"\.php\d?(?:/|$)", re.I)
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _HEAD = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ \d+ ([A-Z]+) (\S+) (\S+): ?(.*)")
@@ -218,13 +231,15 @@ class Counter:
             return
         seconds = float(sql) + float(rest)
         tally["tm"] += 1
-        tally["h"][time_class(seconds)] += 1
-        ms = int(seconds * 1000)
-        pages = self.hours.setdefault(when // 3600 * 3600, {})
-        page = pages.setdefault(normalised(target), [0, 0, 0])
-        page[0] += 1
-        page[1] += ms
-        page[2] = max(page[2], ms)
+        cls = time_class(seconds)
+        tally["h"][cls] += 1
+        hour = when // 3600 * 3600
+        queries = found.group(4)
+        path = normalised(target)
+        pages = self.hours.setdefault(hour, {})
+        page = pages.setdefault(path, new_page())
+        add_call(page, when - hour, int(seconds * 1000), int(float(sql) * 1000),
+                 int(queries) if queries and queries.isdigit() else 0, cls, method_of(target, path))
 
 
 def merge(into: dict, other: dict) -> dict:
@@ -235,13 +250,121 @@ def merge(into: dict, other: dict) -> dict:
     return found
 
 
+def not_odoo(path: str) -> bool:
+    """An address of another program (a .php a bot tries): the server spent the time on it all the same."""
+    return bool(_NOT_ODOO.search(path or ""))
+
+
+def method_of(target: str, path: str) -> str | None:
+    """The model.method Odoo 19 writes after the path of an RPC (#sale.order.action_confirm), when the path does not
+    say it already (/web/dataset/call_kw/sale.order/action_confirm#sale.order.action_confirm): a name of the code,
+    never a value."""
+    if "#" not in target:
+        return None
+    found = target.rsplit("#", 1)[1]
+    if not _METHOD.fullmatch(found) or len(found) > METHOD_MOST:
+        return None
+    model, _, method = found.rpartition(".")
+    if path.endswith(f"/{model}/{method}") or path.endswith(f"/{found}"):
+        return None
+    return found
+
+
+def new_page() -> list:
+    """A page of an hour: [requests, total ms, most ms, its 12 classes, its slowest calls flat, {model.method: [
+    requests, total ms, most ms]}]."""
+    return [0, 0, 0, [0] * CLASSES, [], {}]
+
+
+def page_of(entry) -> list:
+    """A page as kept (a record of before slice 2's detail has its first three numbers only), whole."""
+    entry = list(entry or ())
+    count, total, most = (int(v or 0) for v in (entry + [0, 0, 0])[:3])
+    classes = entry[3] if len(entry) > 3 and isinstance(entry[3], list) else []
+    classes = [int(v) if isinstance(v, int) else 0 for v in classes[:CLASSES]] + [0] * max(0, CLASSES - len(classes))
+    calls = entry[4] if len(entry) > 4 and isinstance(entry[4], list) else []
+    calls = [int(v) if isinstance(v, int) else 0 for v in calls[:len(calls) // 4 * 4]]
+    methods = entry[5] if len(entry) > 5 and isinstance(entry[5], dict) else {}
+    methods = {str(k): [int(x or 0) for x in (list(v) + [0, 0, 0])[:3]] for k, v in methods.items()
+               if isinstance(v, list)}
+    return [count, total, most, classes, calls, methods]
+
+
+def _calls(flat: list) -> list[tuple]:
+    return [tuple(flat[i:i + 4]) for i in range(0, len(flat) - 3, 4)]
+
+
+def _slowest_calls(calls: list[tuple], most: int) -> list[int]:
+    ranked = sorted(calls, key=lambda c: (-c[1], c[0]))[:most]
+    return [v for c in ranked for v in c]
+
+
+def _cut_methods(methods: dict) -> dict:
+    if len(methods) <= METHODS_KEPT:
+        return methods
+    ranked = sorted(((k, v) for k, v in methods.items() if k != OTHERS), key=lambda kv: (-kv[1][1], kv[0]))
+    kept = dict(ranked[:METHODS_KEPT - 1])
+    rest = [v for _, v in ranked[METHODS_KEPT - 1:]] + ([methods[OTHERS]] if OTHERS in methods else [])
+    kept[OTHERS] = [sum(v[0] for v in rest), sum(v[1] for v in rest), max(v[2] for v in rest)]
+    return kept
+
+
+def add_call(page: list, second: int, ms: int, sql_ms: int, queries: int, cls: int, method: str | None) -> None:
+    page[0] += 1
+    page[1] += ms
+    page[2] = max(page[2], ms)
+    page[3][cls] += 1
+    page[4] = _slowest_calls(_calls(page[4]) + [(second, ms, sql_ms, queries)], CALLS_OPEN)
+    if method:
+        found = page[5].setdefault(method, [0, 0, 0])
+        found[0] += 1
+        found[1] += ms
+        found[2] = max(found[2], ms)
+        page[5] = _cut_methods(page[5])
+
+
 def merge_pages(into: dict, other: dict) -> dict:
-    found = {path: list(v) for path, v in (into or {}).items()}
-    for path, (count, total, most) in (other or {}).items():
-        page = found.setdefault(path, [0, 0, 0])
-        page[0] += count
-        page[1] += total
-        page[2] = max(page[2], most)
+    """Two hours' pages of the same hour summed (what was read before and now), or the hours of a period merged
+    (a call's second is then of its own hour: the detail reads the hours one by one)."""
+    return merge_into({path: page_of(v) for path, v in (into or {}).items()}, other)
+
+
+def merge_into(found: dict, other: dict) -> dict:
+    """merge_pages() into found itself, its pages whole (page_of): the hours of a period merged one after the other."""
+    for path, entry in (other or {}).items():
+        add = page_of(entry)
+        page = found.setdefault(path, new_page())
+        page[0] += add[0]
+        page[1] += add[1]
+        page[2] = max(page[2], add[2])
+        page[3] = [a + b for a, b in zip(page[3], add[3])]
+        page[4] = _slowest_calls(_calls(page[4]) + _calls(add[4]), CALLS_OPEN)
+        for name, (count, total, most) in add[5].items():
+            m = page[5].setdefault(name, [0, 0, 0])
+            m[0] += count
+            m[1] += total
+            m[2] = max(m[2], most)
+        page[5] = _cut_methods(page[5])
+    return found
+
+
+def compact(page: list) -> list:
+    """A page as an hour's record writes it: its classes without their zeros at the end, no empty split."""
+    classes = list(page[3])
+    while classes and not classes[-1]:
+        classes.pop()
+    found = [page[0], page[1], page[2], classes, page[4]]
+    return found + [page[5]] if page[5] else found
+
+
+def kept(pages: dict) -> dict:
+    """The pages of an hour as it is written: the PAGES_KEPT worst, the slowest calls CALLS_OPEN for its CALLS_FULL
+    slowest pages and CALLS_FEW for the others."""
+    found = {}
+    for i, (path, entry) in enumerate(worst({p: page_of(v) for p, v in (pages or {}).items()}).items()):
+        page = page_of(entry)
+        page[4] = _slowest_calls(_calls(page[4]), CALLS_OPEN if i < CALLS_FULL else CALLS_FEW)
+        found[path] = compact(page)
     return found
 
 

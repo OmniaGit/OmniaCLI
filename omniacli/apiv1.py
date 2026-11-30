@@ -55,6 +55,8 @@ V1_WORKSPACE_TOOLS = {
     ("GET", "/api/v1/instances/{server}/{role}/pitr"): ("pitr_status",),
     # the monitor of an instance (UX-018, AD-019): its verdict, its tiles and its load over a period
     ("GET", "/api/v1/instances/{server}/{role}/monitor"): ("instance_monitor",),
+    # the detail of a row of its slowest pages (AD-019, «Dettaglio di una pagina e profilazione»), as the table
+    ("GET", "/api/v1/instances/{server}/{role}/monitor/page"): ("instance_monitor_page",),
     ("POST", "/api/v1/instances/{server}/{role}/pitr/enable"): ("pitr_enable",),
     ("POST", "/api/v1/instances/{server}/{role}/pitr/disable"): ("pitr_disable",),
     ("POST", "/api/v1/instances/{server}/{role}/pitr/settings"): ("set_pitr_days",),
@@ -122,8 +124,15 @@ V1_DESTINATION_TOOLS = {
     ("GET", "/api/v1/destinations"): ("destinations_status",),
     ("POST", "/api/v1/destinations/default"): ("set_default_destination",),
 }
+# Odoo's profiler of an instance driven from the monitor (AD-019, «Dettaglio di una pagina e profilazione»): its
+# profiles hold the customer's data; the machine's admin tokens only, never a workspace's nor a CI's
+V1_PROFILING_TOOLS = {
+    ("GET", "/api/v1/instances/{server}/{role}/profiling"): ("profiling_status",),
+    ("POST", "/api/v1/instances/{server}/{role}/profiling/open"): ("profiling_open",),
+    ("POST", "/api/v1/instances/{server}/{role}/profiling/close"): ("profiling_close",),
+}
 V1_TOOLS = {**V1_WORKSPACE_TOOLS, **V1_MACHINE_TOOLS, **V1_CENTRAL_TOOLS, **V1_RELAY_TOOLS, **V1_IDENTITY_TOOLS,
-            **V1_PORTAL_TOOLS, **V1_DESTINATION_TOOLS}
+            **V1_PORTAL_TOOLS, **V1_DESTINATION_TOOLS, **V1_PROFILING_TOOLS}
 # the steps of a move and of its return as MCP's move_instance and move_back name them: what follows move/ (or
 # move/back/) in the REST path
 MOVE_STEPS = {"prepare": "", "complete": "complete", "cancel": "cancel", "delete_copy": "delete-copy"}
@@ -319,6 +328,12 @@ class DefaultDestinationBody(_Model):
 class InstanceDestinationBody(_Model):
     destination: str = Field(description="A destination the instance may use (GET .../destination lists them): its "
                                          "backups go there from the next one; \"\": the server's default")
+
+
+class ProfilingBody(_Model):
+    minutes: int = Field(description="How long the window of Odoo's profiler stays open: 15 or 30 minutes")
+    path: Optional[str] = Field(None, description="The page it is opened for, as the monitor's table gives it "
+                                                  "(only remembered with the window)")
 
 
 class PitrDaysBody(_Model):
