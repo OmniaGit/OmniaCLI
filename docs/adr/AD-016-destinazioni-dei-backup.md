@@ -304,6 +304,12 @@ Totale ≈ 20 giornate (19,5). Le fette 1-3 (9 g) danno a Carlo «ogni backup va
 3. **Le destinazioni del workspace del cliente nel centrale:** sì, sotto lo stesso interruttore per collegamento, cancellate subito quando il cliente le toglie (la raccomandata).
 4. **Il backup automatico che non aspetta la sua copia:** sì, la copia va nel suo job e la riga della pianificazione prende il suo esito (la raccomandata).
 
+### La risposta di Carlo dell'01/12/2026
+
+- **Gli archivi automatici fuori sede** (`scheduled_archive_`, l'archivio completo della pianificazione): **ruotano come
+  gli altri backup automatici**, nella stessa rotazione dell'istanza, come già sulla macchina. La risposta 2 resta per
+  quello che è fatto a mano: i backup a mano e gli archivi fatti a mano fuori sede non si cancellano mai.
+
 ## Com'è nel codice (fetta 1)
 
 Fetta 1, «La scelta», sul ramo `ad016-s1-choice` da `131847a`.
@@ -449,8 +455,8 @@ Fetta 3, «Fatti e colonna Dove», sul ramo `ad016-s3-facts` da `0cd8390` (fetta
   si scrivono la copia è fallita (serie, ricevuta) come ogni altro errore. `offsite.copies_in`: una copia è presente
   con i suoi fatti, o senza se nata (data nel nome) prima di `facts_since`; senza fatti e dopo è un caricamento
   interrotto.
-- **La rotazione** (`OffsiteQueue.rotate`, `rotate_in`). Per tipo: automatici (non gli archivi `scheduled_archive_`)
-  con la rotazione dell'istanza, gli ultimi 3 `pre-update_`; a mano e archivi mai. Nella destinazione di adesso e in
+- **La rotazione** (`OffsiteQueue.rotate`, `rotate_in`). Per tipo: automatici (dall'01/12/2026 anche gli archivi `scheduled_archive_`)
+  con la rotazione dell'istanza, gli ultimi 3 `pre-update_`; a mano e archivi fatti a mano mai. Nella destinazione di adesso e in
   quelle di prima che le ricevute dei backup ancora qui nominano (`copied`), se esistono e l'istanza le può usare. Il
   conto dei tenuti si fa fra le copie non note come di un'altra macchina; i fatti si leggono delle copie che
   cancellerebbe e di quelle che terrebbe al loro posto se le ricevute non dicono che sono sue (una volta, poi
@@ -510,8 +516,10 @@ Fetta 3, «Fatti e colonna Dove», sul ramo `ad016-s3-facts` da `0cd8390` (fetta
     ferma copie, rotazione e cancellazioni fuori sede col motivo, finché qualcuno non lo ripara o lo sposta.
   - I fatti sono legati alla loro copia: `file` + `.ocpf` è il nome della copia e `server`/`role` la sua cartella;
     altrimenti non sono i suoi fatti (mai di questa macchina, mai riportata qui).
-  - Gli archivi automatici: una costante sola, `offsite.ROTATE_AUTOMATIC_ARCHIVES` (oggi `False`, come i backup a mano),
-    in attesa della decisione di Carlo.
+  - Gli archivi automatici: una costante sola, `offsite.ROTATE_AUTOMATIC_ARCHIVES`. Era `False` (come i backup a mano)
+    in attesa della decisione di Carlo; dall'01/12/2026 è `True` (sua risposta, sopra): fuori sede ruotano con gli altri
+    automatici, nello stesso conto della rotazione dell'istanza; gli archivi e i backup fatti a mano mai
+    (`test_offsite_facts_review.py::test_the_automatic_archives_are_one_constant`).
   - **Una macchina clonata** (un'immagine della VM, un ripristino del disco su un'altra macchina) porta con sé
     `machine-id.json`: due macchine con lo stesso id e un server con lo stesso nome nella stessa cartella si ruotano a
     vicenda le copie, come prima di questa fetta. Rimedio: sulla copia si sposta `machine-id.json` prima del primo

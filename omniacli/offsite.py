@@ -301,9 +301,10 @@ def copies_in(names: dict, facts_since: str) -> dict:
 
 
 # whether the automatic full archives (scheduled_archive_) are rotated off site as the other automatic backups (True)
-# or kept as the ones by hand, never deleted by the rotation (False): Carlo's answer 2 of 25/11/2026 names «archivi»
-# with the backups by hand; to be confirmed (30/11/2026)
-ROTATE_AUTOMATIC_ARCHIVES = False
+# or kept as the ones by hand, never deleted by the rotation (False). Carlo, 01/12/2026: the automatic archives rotate
+# off site as the other automatic backups (in their pool, as they rotate on the machine); the backups and the archives
+# made by hand are never deleted (his answer 2 of 25/11/2026)
+ROTATE_AUTOMATIC_ARCHIVES = True
 
 
 def rotation_kind(name: str) -> str:

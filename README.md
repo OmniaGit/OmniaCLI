@@ -2911,7 +2911,8 @@ copies** (or those of before the facts): two machines with a server of
 the same name copying to the same folder never delete each other's, and
 the facts are read only of the copies it would delete (and, once, of a
 copy it would keep that its receipts do not say is its own). **Backups by
-hand and archives are never deleted off site** (only a person deletes
+hand and archives made by hand are never deleted off site** (the automatic
+archives rotate with the other automatic backups; only a person deletes
 them, with the box below), so their space grows. **Where each backup
 is**: the Backups page and the Backups tab have the column *Where*
 (*Machine ✓*, *<destination> ✓*, *Off site ✓* for a workspace's people,
@@ -2986,7 +2987,7 @@ before beside it (its fingerprint, the last time it was seen), as long as a
 copy at its place may need it: the machine's snapshot says the oldest copy
 of each destination's listing (from the stamps of the names), and a key
 superseded after it is kept; it goes when the place holds no copy born
-before (the backups by hand and the archives are never deleted off site, so
+before (the backups and the archives made by hand are never deleted off site, so
 no fixed time bounds it), and stays while nobody lists that place (the
 destination deleted on the machine). A destination of a workspace that
 leaves the snapshot (the customer took it away, the workspace was handed

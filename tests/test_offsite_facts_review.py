@@ -185,6 +185,10 @@ async def test_facts_are_bound_to_their_copy(client, env, rclone):  # noqa: F811
 
 
 def test_the_automatic_archives_are_one_constant():
-    assert offsite.rotation_kind("scheduled_archive_DB_20261101_020000.zip") == offsite.BY_HAND
+    # Carlo, 01/12/2026: the automatic archives rotate off site as the other automatic backups; the archives and the
+    # backups made by hand never
+    assert offsite.ROTATE_AUTOMATIC_ARCHIVES is True
+    assert offsite.rotation_kind("scheduled_archive_DB_20261101_020000.zip") == offsite.AUTOMATIC
     assert offsite.rotation_kind("scheduled_DB_20261101_020000.zip") == offsite.AUTOMATIC
-    assert offsite.ROTATE_AUTOMATIC_ARCHIVES is False
+    assert offsite.rotation_kind("archive_DB_20261101_020000.zip") == offsite.BY_HAND
+    assert offsite.rotation_kind("DB_20261101_020000.zip") == offsite.BY_HAND
