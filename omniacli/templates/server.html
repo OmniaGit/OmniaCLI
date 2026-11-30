@@ -1661,7 +1661,8 @@ dialog.sd { --dialog-w: 560px; }
                 machine: {{ _("The disk of the machine{mount}: {free} free of {total} ({percent}% taken; above {threshold}% it is to look at).") | tojson }}},
     spaceForecast: {{ _("At this pace it is full by {date}, in {days} days.") | tojson }},
     spaceForecastDisk: {{ _("At the pace of the last days of all it holds, it is full by {date}, in {days} days.") | tojson }},
-    spaceWhy: {few: {{ _("Measured for {days} days: the forecast needs 3 points, one a day.") | tojson }},
+    spaceWhy: {stale: {{ _("The disk that holds it was recorded last on {day}: its room and its forecast are not told until it is recorded again.") | tojson }},
+               few: {{ _("Measured for {days} days: the forecast needs 3 points, one a day.") | tojson }},
                not_growing: {{ _("Its space is not growing: no day the disk is full.") | tojson }},
                far: {{ _("At this pace the disk is not full within 100 years.") | tojson }},
                no_disk: {{ _("The disk that holds it is not recorded yet (once a day): the forecast comes with it.") | tojson }}},
@@ -1681,7 +1682,8 @@ dialog.sd { --dialog-w: 560px; }
   const day = (t) => new Date(t * 1000).toLocaleString(LANG, {day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit"});
   const lasting = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${s} s`;
   // the space's sizes in decimal units (3,2 GB, 180 MB) and a day of the forecast (9/12)
-  const bytes = (b) => b === null || b === undefined ? "—" : Math.abs(b) >= 1e9 ? `${num(b / 1e9, 1)} GB` : `${num(b / 1e6, 0)} MB`;
+  const bytes = (b) => b === null || b === undefined ? "—" : Math.abs(b) >= 1e9 ? `${num(b / 1e9, 1)} GB`
+    : Math.abs(b) >= 1e6 ? `${num(b / 1e6, Math.abs(b) >= 1e7 ? 0 : 1)} MB` : `${num(b / 1e3, 0)} kB`;
   const dayOf = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(LANG, {day: "numeric", month: "numeric"});
   const buttons = [...box.querySelectorAll("[data-period]")];
   let period = "24h", timer = null, busy = false, lastCauses = "";
@@ -2045,10 +2047,11 @@ dialog.sd { --dialog-w: 560px; }
       said.push(fill(M.spaceGrowth, {total: bytes(g.total), database: bytes(g.database), attachments: bytes(g.attachments), files: num(s.files || 0, 0)}));
       if (g.short) said.push(fill(M.spaceShort, {days: g.days}));
     }
-    if (disk) said.push(fill(M.spaceDisk[disk.kind] || M.spaceDisk.workspace, {free: bytes(disk.free), total: bytes(disk.used + disk.free),
+    if (disk && !disk.stale) said.push(fill(M.spaceDisk[disk.kind] || M.spaceDisk.workspace, {free: bytes(disk.free), total: bytes(disk.used + disk.free),
       percent: num(disk.percent), threshold: disk.threshold, mount: disk.mount ? ` (${disk.mount})` : ""}));
     if (f.full) said.push(fill(f.by === "disk" ? M.spaceForecastDisk : M.spaceForecast, {date: dayOf(f.full), days: f.days}));
-    else if (f.reason && s.database !== null && s.database !== undefined) said.push(fill(M.spaceWhy[f.reason] || "", {days: g.days || 0}));
+    else if (f.reason && (f.reason === "stale" || (s.database !== null && s.database !== undefined)))
+      said.push(fill(M.spaceWhy[f.reason] || "", {days: g.days || 0, day: disk && disk.day ? dayOf(disk.day) : "?"}));
     fold.querySelector(".mon-space-forecast").textContent = said.filter(Boolean).join(" ");
   }
 

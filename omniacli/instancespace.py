@@ -38,7 +38,8 @@ import statistics
 import time
 from pathlib import Path
 
-from . import ops, pgreport
+from . import disks, ops, pgreport
+from .diskhistory import forecast as disk_forecast
 from .composehelper import SPACE_QUERY
 from .jobs import JobFailed
 
@@ -189,6 +190,49 @@ class InstanceSpace:
         return point
 
 
+# --- the disk that holds an instance ---------------------------------------------------------------------------------
+
+STALE_DAYS = 2  # a disk's record older than this is not told as its state: the disks' history stopped recording
+
+
+def instance_disk(instance, workspace: str | None, history, where: str, customer: bool = False,
+                  now: float | None = None) -> tuple[dict | None, bool]:
+    """The disk that holds the instance, as the disks' history (diskhistory.DiskHistory) recorded it last: {kind,
+    used, free, total, percent, day, full}, mount for the machine's people of a machine's disk; {kind, day, stale}
+    when that record is older than STALE_DAYS (its numbers and its forecast are not told: they would stay as they
+    were for ever); None when it is not recorded. And whether its database is on it:
+    - an instance of a workspace: the workspace's disk, its database too when in its own database service or in the
+      machine's cluster (whose tablespace of a workspace is on its disk);
+    - else the machine's disk of what it writes (its plugin's disk_paths: Odoo's filestore), or of its compose
+      project's folder, which holds its volumes (stacktemplates: ./<folder> only): its own database service is
+      there; a database in the cluster or of a venv is somewhere not known, not counted.
+    where: instancemonitor.where_kind of the instance."""
+    now = now if now is not None else time.time()
+    mount = None
+    if workspace:
+        entry = history.workspaces.get(workspace)
+    else:
+        paths = [p for _, p in (instance.plugin.disk_paths(instance) if instance.plugin is not None else [])]
+        if not paths and instance.restart.type == "compose" and getattr(instance.restart, "service", None):
+            paths = [str(instance.restart.service)]
+        mount = disks.holder(paths[0], list(history.disks)) if paths else None
+        entry = history.disks.get(mount) if mount else None
+    if not entry or not entry.get("points"):
+        return None, False
+    day, used, free, total = entry["points"][-1][:4]
+    kind = "workspace" if workspace else "machine"
+    here = where in ("service", "cluster") if workspace else (where == "service" and instance.restart.type == "compose")
+    age = (datetime.date.fromtimestamp(now) - datetime.date.fromisoformat(day)).days
+    if age > STALE_DAYS:
+        return {"kind": kind, "day": day, "stale": True}, here
+    disk = {"kind": kind, "used": used, "free": free, "total": total,
+            "percent": round(used * 100.0 / (used + free), 1) if used + free else None, "day": day,
+            "full": disk_forecast(entry["points"])["full"], "stale": False}
+    if mount and not customer:
+        disk["mount"] = mount
+    return disk, here
+
+
 # --- the forecast and what the page, REST and MCP tell -------------------------------------------------------------
 
 def per_day(points: list[dict], value) -> float | None:
@@ -215,9 +259,11 @@ def growth(points: list[dict], now: float) -> dict:
 
 def forecast(grown: dict, disk: dict | None, db_on_disk: bool, now: float) -> dict:
     """The day the disk is full: {full (ISO day or None), days, by (instance: its growth; disk: the disk's own
-    forecast, all it holds), reason (few, no_disk, not_growing, far)}."""
+    forecast, all it holds), reason (few, no_disk, stale, not_growing, far)}."""
     if disk is None:
         return {"full": None, "days": None, "by": None, "reason": "no_disk"}
+    if disk.get("stale"):
+        return {"full": None, "days": None, "by": None, "reason": "stale"}
     found = []
     pace = grown["attachments"]
     if pace is not None and db_on_disk:
@@ -247,7 +293,7 @@ def space_causes(points: list[dict], disk: dict | None, db_on_disk: bool, thresh
     """The cause «Spazio» (UX-018 §3): the disk that holds the instance over the Options' disk warning, or full
     within FULL_WITHIN days by the forecast. From the points kept and the disk's last record: a day not read is
     what was read last, never a new cause."""
-    if disk is None:
+    if disk is None or disk.get("stale"):
         return []
     grown = growth(points, now)
     found = forecast(grown, disk, db_on_disk, now)

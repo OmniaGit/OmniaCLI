@@ -77,7 +77,7 @@ from . import passkeys, sso
 from . import uploads as uploads_mod
 from . import handover
 from .uploads import Uploads
-from .diskhistory import DiskHistory, DiskRecorder, forecast as disk_forecast
+from .diskhistory import DiskHistory, DiskRecorder
 from .customerview import CustomerView, hidden_from_customers
 from .auth import ROLES as ACCESS_ROLES
 from .auth import WORKSPACE_ROLE, Authenticator, Principal, hash_password, hash_token, new_token, verify_password
@@ -796,24 +796,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         people, of a machine's disk) and whether its database is on it: its workspace's disk (its own database
         service and the machine's cluster both keep it there), else the machine's disk of its filestore (its
         database's place there is not known: not counted). None when the disks' history has not recorded it."""
-        ws_name = settings.workspace_of(instance.server)
-        mount = None
-        if ws_name:
-            entry = disk_history.workspaces.get(ws_name)
-        else:
-            paths = [p for _, p in (instance.plugin.disk_paths(instance) if instance.plugin is not None else [])]
-            mount = disks.holder(paths[0], list(disk_history.disks)) if paths else None
-            entry = disk_history.disks.get(mount) if mount else None
-        if not entry or not entry.get("points"):
-            return None, False
-        day, used, free, total = entry["points"][-1][:4]
-        disk = {"kind": "workspace" if ws_name else "machine", "used": used, "free": free, "total": total,
-                "percent": round(used * 100.0 / (used + free), 1) if used + free else None, "day": day,
-                "full": disk_forecast(entry["points"])["full"]}
-        if mount and not customer:
-            disk["mount"] = mount
-        where = instancemonitor.where_kind(instance, None) if instance.restart.type == "compose" else "unknown"
-        return disk, bool(ws_name) and where in ("service", "cluster")
+        return instancespace.instance_disk(instance, settings.workspace_of(instance.server), disk_history,
+                                           instancemonitor.where_kind(instance, None)
+                                           if instance.restart.type == "compose" else "unknown", customer)
 
     def space_causes(key: str, now: float) -> list[dict]:
         server, _, role = key.partition("/")

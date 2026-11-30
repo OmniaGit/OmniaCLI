@@ -276,7 +276,7 @@ async def test_one_alert_for_two_instances_running_out_of_space(tmp_path, monkey
         await mon.instance_causes({"a1/production": [], "a2/production": []})
     assert "space" not in mon.causes
     said = notify.said("it", "\n".join([monitor_module.CAUSE_HEADS["space"], lines[1], lines[2]]))
-    assert "il database cresce di 200 MB al giorno (nuova)" in said and "il disco al 95% (avviso al 90%) (nuova)" in said
+    assert "il database cresce di 200 MB al giorno (nuova)" in said and "disco occupato 95% (avviso da 90%) (nuova)" in said
     assert "Spazio: il disco che contiene" in said
     assert notify.said("it", "OmniaCLI m: [warning] 2 instances are running out of space") == \
         "OmniaCLI m: [avviso] 2 istanze stanno finendo lo spazio"
@@ -436,9 +436,121 @@ async def test_the_space_on_the_page(workspaces, client):  # noqa: F811
     assert it["Database {database} · attachments {attachments} · {growth} a day"] == \
         "Database {database} · allegati {attachments} · {growth} al giorno"
     assert it["The disk will be full by {date}: the database grows {size} a day."] == \
-        "Il disco sarà pieno verso il {date}: il database cresce di {size} al giorno."
+        "Il disco sarà pieno il giorno {date}: il database cresce di {size} al giorno."
     assert it["Space taken"] == "Spazio occupato" and it["Attachments and files"] == "Allegati e file"
     for name in ("server.json", "alerts.json"):
         path = Path(im.__file__).parent / "i18n" / "it" / name
         text = path.read_text(encoding="utf-8")
         assert text == json.dumps(json.loads(text), ensure_ascii=False, indent=1, sort_keys=True) + "\n", name
+
+
+# --- after the review of 98f1c65 --------------------------------------------------------------------------------------
+
+def _history(disks=None, workspaces=None):
+    return type("H", (), {"disks": disks or {}, "workspaces": workspaces or {}})()
+
+
+def _compose(folder, db_service="db", paths=()):
+    plugin = type("P", (), {"disk_paths": lambda self, instance: list(paths)})()
+    return type("I", (), {"plugin": plugin, "restart": type("R", (), {"type": "compose", "service": folder})(),
+                          "options": type("O", (), {"db_service": db_service})()})()
+
+
+def test_a_compose_instance_outside_a_workspace_has_the_machine_disk_of_its_project():
+    """A compose project of the machine (no workspace): its plugin names no path, its project's folder holds its
+    volumes, its own database service too: the machine's disk of that folder, with the cause when it fills."""
+    today = time.strftime("%Y-%m-%d")
+    history = _history(disks={"/": {"points": [[today, 10 * GB, 90 * GB, 100 * GB]]},
+                              "/srv": {"points": [[today, 99 * GB, 1 * GB, 100 * GB]]}})
+    disk, here = instancespace.instance_disk(_compose("/srv/omniacli/shop/production"), None, history, "service")
+    assert disk["kind"] == "machine" and disk["mount"] == "/srv" and disk["percent"] == 99.0 and here
+    assert instancespace.space_causes([], disk, here, 90, time.time())[0]["over"]
+    hidden, _ = instancespace.instance_disk(_compose("/srv/omniacli/shop/production"), None, history, "service",
+                                            customer=True)
+    assert "mount" not in hidden
+    # in the machine's cluster or on another machine: its database is not on that disk
+    assert instancespace.instance_disk(_compose("/srv/x", "machine"), None, history, "cluster")[1] is False
+    assert instancespace.instance_disk(_compose("/srv/x", "remote"), None, history, "remote")[1] is False
+    # a plugin's own path wins (Odoo's filestore)
+    disk, _ = instancespace.instance_disk(_compose("/srv/x", paths=[("filestore", "/opt/data")]), None, history,
+                                          "service")
+    assert disk["mount"] == "/"
+
+
+def test_a_disk_record_older_than_2_days_is_stale_and_says_its_day():
+    """A disks' history that stopped recording: its percent, its free room and a «full by» day already past are not
+    told as now; no cause from it; the page says the day of its last record."""
+    now = time.time()
+    old = time.strftime("%Y-%m-%d", time.localtime(now - 5 * DAY))
+    history = _history(workspaces={"acme": {"points": [[old, 99 * GB, 1 * GB, 100 * GB]]}})
+    disk, here = instancespace.instance_disk(_compose("/w/acme/odoo"), "acme", history, "service", now=now)
+    assert disk == {"kind": "workspace", "day": old, "stale": True} and here
+    points = _points(10, start=int(now) - 9 * DAY)
+    assert instancespace.space_causes(points, disk, here, 90, now) == []
+    view = instancespace.space_view(points, {"at": now, "state": None}, disk, here, "service", 90, now)
+    assert view["forecast"]["reason"] == "stale" and view["disk"]["day"] == old and "free" not in view["disk"]
+    yesterday = time.strftime("%Y-%m-%d", time.localtime(now - DAY))
+    history.workspaces["acme"]["points"].append([yesterday, 99 * GB, 1 * GB, 100 * GB])
+    disk, _ = instancespace.instance_disk(_compose("/w/acme/odoo"), "acme", history, "service", now=now)
+    assert disk["stale"] is False and disk["percent"] == 99.0
+    template = (Path(im.__file__).parent / "templates" / "server.html").read_text(encoding="utf-8")
+    assert "spaceWhy: {stale:" in template and "disk && !disk.stale" in template
+
+
+# the Italian of the space's words with a number in them (the page's and the e-mails')
+SPACE_IT = {
+    "server.json": ("The disk will be full by {date}: the database grows {size} a day.",
+                    "The disk will be full by {date}: the attachments grow {size} a day.",
+                    "The disk will be full by {date} at the pace of the last days, with all it holds.",
+                    "Disk at {percent}%: above {threshold}% it is to look at.", "Disk at {percent}%.",
+                    "The disk of the workspace: {free} free of {total} ({percent}% taken; above {threshold}% it is to look at).",
+                    "The disk of the machine{mount}: {free} free of {total} ({percent}% taken; above {threshold}% it is to look at).",
+                    "At this pace it is full by {date}, in {days} days.",
+                    "At the pace of the last days of all it holds, it is full by {date}, in {days} days.",
+                    "Measured for {days} days: the forecast needs 3 points, one a day.",
+                    "Growth measured for {days} days.",
+                    "Space taken by {key}: database {database}, attachments {attachments} on {date}",
+                    "It grows {total} a day: the database {database}, the attachments {attachments} ({files} files).",
+                    "Database {database} · attachments {attachments} · {growth} a day"),
+    "alerts.json": tuple(line + mark for line in ("{key}: the disk at {percent}% (warning at {threshold}%)",
+                                                  "{key}: the disk will be full by {date}: the database grows {size} MB a day",
+                                                  "{key}: the disk will be full by {date}: the attachments grow {size} MB a day",
+                                                  "{key}: the disk will be full by {date} at the pace of the last days")
+                         for mark in ("", " (new)")),
+}
+
+
+def test_the_italian_words_of_the_space_need_no_article_before_a_number():
+    """«oltre il 1%», «al 8%», «verso il 11/05» are wrong Italian: no article right before a number of the space's
+    words, in the page and in the e-mails; «fra 1 giorni» neither."""
+    article = re.compile(r"\b(il|al|dal|del|nel|sul|lo|gli|i|la|le)\s+\{(percent|threshold|date|day|days|size|n|total|free)\}")
+    for name, keys in SPACE_IT.items():
+        found = json.loads((Path(im.__file__).parent / "i18n" / "it" / name).read_text(encoding="utf-8"))
+        for key in keys:
+            assert not article.search(found[key]), (key, found[key])
+            assert "{days} giorni" not in found[key], found[key]
+    said = notify.said("it", monitor_module.SPACE_LINES["over"].format(key="a/production", percent=8, threshold=1))
+    assert said == "a/production: disco occupato 8% (avviso da 1%)"
+
+
+async def test_a_growth_under_1_mb_a_day_is_not_0(tmp_path, monkeypatch):
+    """The e-mail's growth with one decimal under 10 MB (400 kB a day is 0,4 MB, never 0); the page's in kB under
+    1 MB."""
+    sent = []
+
+    async def send(options, recipients, subject, text, event=None, language=""):
+        sent.append(text)
+        return []
+    monkeypatch.setattr(notify, "send", send)
+    mon, settings = _monitor(tmp_path)
+    mon.settings, mon.causes = settings, {}
+    now = _at(10, 6)
+    disk = {"kind": "workspace", "used": 40 * GB, "free": 3 * MB, "total": 40 * GB, "percent": 99.9, "full": None}
+    causes = instancespace.space_causes(_points(11, db_day=0, att_day=400_000), disk, True, 99.95, now)
+    assert causes[0]["full"] and causes[0]["per_day"] == 400_000
+    await mon.instance_causes({"a1/production": causes})
+    assert "the attachments grow 0.4 MB a day" in sent[0]
+    assert "gli allegati crescono di 0,4 MB al giorno" in notify.said("it", sent[0].splitlines()[1])
+    assert monitor_module._megabytes(180_400_000) == 180
+    template = (Path(im.__file__).parent / "templates" / "server.html").read_text(encoding="utf-8")
+    assert "`${num(b / 1e3, 0)} kB`" in template

@@ -103,6 +103,12 @@ MAIL_REASONS = {"smtp_auth": "the mail server refuses the login", "smtp_connect"
 NEW_MARK = "(new)"
 
 
+def _megabytes(value: float) -> float | int:
+    """Bytes as MB: one decimal under 10 MB (a growth of 400 kB a day is 0.4, never 0), whole above."""
+    found = round(value / 1_000_000, 1)
+    return int(round(found)) if abs(found) >= 10 else found
+
+
 def _cause_numbers(cause: dict) -> dict:
     """The numbers of a cause its message says, never a text of the log."""
     found = {k: cause.get(k) for k in ("median", "p95", "requests", "percent", "failed", "count")}
@@ -112,7 +118,7 @@ def _cause_numbers(cause: dict) -> dict:
         # the percent whole: an e-mail's number has no reader's decimal mark
         found.update(percent=round(cause["percent"]) if cause.get("percent") is not None else None,
                      threshold=cause.get("threshold"), date=cause.get("full"),
-                     size=round((cause.get("per_day") or 0) / 1_000_000),
+                     size=_megabytes(cause.get("per_day") or 0),
                      line=("over" if not cause.get("full") else "disk" if cause.get("by") == "disk"
                            else cause.get("grows") if cause.get("grows") in SPACE_LINES else "attachments"))
     return found
