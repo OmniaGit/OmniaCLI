@@ -129,7 +129,7 @@ def test_the_detail_of_a_page_over_a_period():
     assert not monitordetail.valid_path("relative") and not monitordetail.valid_path("/" + "a" * 200)
 
 
-SPACE_MOST = 30 * 1024  # the space's daily points kept in the instance's folder (slice 4: 400 days, inside the cap)
+SPACE_MOST = 40_000  # space.jsonl at most (slice 4: 400 days and 31 more before a rewrite, test_instance_space)
 
 
 def worst_day() -> int:

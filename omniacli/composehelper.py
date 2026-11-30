@@ -143,6 +143,11 @@ command of the caller's, and runs docker with an environment of its own:
                                          (MAIL_QUERY: received and not sent
                                          by 5 minutes, counts only), read
                                          only, 10 s at most, JSON
+    pg-space <database service> <db>     the space of the instance's monitor
+                                         (SPACE_QUERY: the database's size
+                                         and the attachments' by distinct
+                                         file, aggregates only), read only,
+                                         10 s at most, JSON
     pip-freeze <odoo service>            in the running service: the Python
                                          packages installed for its user
                                          (pip freeze --user)
@@ -356,6 +361,20 @@ MAIL_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s';
               "AND write_date >= (now() AT TIME ZONE 'UTC') - interval '2 days' GROUP BY 1, 2) f))::jsonb")
 
 
+# the space of an instance's monitor (AD-019 19.4, slice 4): one JSON line, once a day. The database's size
+# (pg_database_size) and the attachments' (the sum of file_size of each distinct store_fname: a file Odoo shares
+# between attachments counts once; never du on the filestore), aggregates only: no row, no name, no path leaves.
+# Read only, 10 s at most, one scan of ir_attachment (work_mem for its hash of the files: PostgreSQL 12 sorts on
+# disk without it); the SELECT last, as MAIL_QUERY's (psql 12 to 14 print only the last command's result)
+SPACE_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; SET LOCAL work_mem = '64MB'; "
+               "SELECT json_build_object("
+               "'version', (SELECT latest_version FROM ir_module_module WHERE name = 'base' LIMIT 1), "
+               "'database', pg_database_size(current_database()), "
+               "'attachments', f.total, 'files', f.files) "
+               "FROM (SELECT coalesce(sum(g.s), 0) AS total, count(*) AS files FROM (SELECT max(file_size) AS s "
+               "FROM ir_attachment WHERE store_fname IS NOT NULL GROUP BY store_fname) g) f")
+
+
 def mail_query(from_id: int) -> str:
     """MAIL_QUERY from the id from_id (0: the bound found by the primary key): a number, never the caller's text."""
     return MAIL_QUERY.format(bound=str(int(from_id)) if int(from_id) > 0 else MAIL_BOUND)
@@ -498,7 +517,7 @@ MODULES_INFO_QUERY = (
     "FROM ir_module_module m ORDER BY m.name")
 WITH_ARGUMENTS = ("logs", "log-read", "version", "port", "dump", "load", "update", "psql", "init", "link-filestore", "login",
                   "setup", "options", "image", "verify", "pip-freeze",
-                  "pg-report", "pg-terminate", "pg-mail", "neutralize", "pip-requirements", "terminal",
+                  "pg-report", "pg-terminate", "pg-mail", "pg-space", "neutralize", "pip-requirements", "terminal",
                   "mail-list", "mail-get", "mail-clear", "pg-settings", "pg-set", "pg-reset", "db-restart",
                   "modules", "modules-info", "mail-send", "mail-inbox", "update-list",
                   "next-update", "next-start", "next-stop", "next-state", "stop-service", "crons")
@@ -627,6 +646,8 @@ SCRIPTS = {
     # the mail's counts of the monitor (MAIL_QUERY): quiet, the JSON line only; a database that does not answer
     # stops it in 5 s (a remote one, every round)
     "pg-mail": 'PGCONNECT_TIMEOUT=5 exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$2"',
+    # the space's sizes of the monitor (SPACE_QUERY), the same way
+    "pg-space": 'PGCONNECT_TIMEOUT=5 exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$2"',
     "pg-terminate": 'exec psql -X -At -U "${POSTGRES_USER:-postgres}" -d "$1" '
                     '-c "SELECT pg_terminate_backend($2) FROM pg_stat_activity WHERE pid = $2 '
                     'AND datname = current_database()"',
@@ -678,7 +699,7 @@ SCRIPTS = {
 # run in its Odoo service as the environment's own role (the PG* Odoo has),
 # never as the cluster's superuser: what they read is that database's
 MACHINE_ODOO = "odoo"
-for _name in ("pg-modules", "psql", "pg-report", "pg-terminate", "pg-mail"):
+for _name in ("pg-modules", "psql", "pg-report", "pg-terminate", "pg-mail", "pg-space"):
     SCRIPTS["machine-" + _name] = ODOO_DB + SCRIPTS[_name].replace(' -U "${POSTGRES_USER:-postgres}"', "")
 # Odoo's profiler of the monitor: as pg-mail, quiet, the JSON line only, a database that does not answer in 5 s stops it
 for _name in ("pg-profiles", "pg-profiling"):
@@ -1161,6 +1182,12 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
             raise HelperError("usage: pg-mail <service> <database> <from id, a number>")
         name, prefix, options = db_target(project, args[0])
         return [_script(name, prefix + "pg-mail", _database(args[1]), mail_query(int(args[2])), options=options)]
+    if action == "pg-space":
+        # pg-space <database service> <database>: the fixed query above, nothing of the caller's
+        if len(args) != 2:
+            raise HelperError("usage: pg-space <service> <database>")
+        name, prefix, options = db_target(project, args[0])
+        return [_script(name, prefix + "pg-space", _database(args[1]), SPACE_QUERY, options=options)]
     if action == "mail-list":
         # mail-list <start> <limit>: the caught messages, the newest first
         if len(args) != 2 or not all(a.isdigit() and len(a) <= 6 for a in args) \

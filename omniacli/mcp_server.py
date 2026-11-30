@@ -1630,7 +1630,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         (state good, look with its causes, down, stopped or none: not
         measured yet; its causes: cpu, memory, workers, database, slow,
         errors, killed, mail: e-mails not sent in 24 hours with the class of
-        their main reason), the tiles (answered: percent of the monitor's checks;
+        their main reason, space), the tiles (answered: percent of the monitor's checks;
         response: median and p95 in seconds, failed: percent of 5xx, both from
         Odoo's log read every 5 minutes, null with their reason when there is
         none; memory: its maximum against what is granted, MiB), load.points
@@ -1640,8 +1640,12 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         developer up; api for the machine's tokens and the developers) and
         mail (from the developer up: sent and bounced from the log, received
         and not sent from the database every 5 minutes, by 5 minutes, hour or
-        day; the failures by class, never their text; a staging's held). No
-        address, query string or text of the log. Read only."""
+        day; the failures by class, never their text; a staging's held) and
+        space (from the developer up: the database's size and the
+        attachments' in bytes, a point a day kept 400 days, the growth a day,
+        the disk that holds it and the day it is full; its cause space: the
+        disk over its warning or full within 14 days). No address, query
+        string, path or text of the log. Read only."""
         need(ctx, "instance_monitor")
         if api.get("monitor") is None:
             raise ToolError("This OmniaCLI has no monitor of the instances through MCP")

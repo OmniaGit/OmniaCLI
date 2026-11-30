@@ -97,6 +97,7 @@ Un punto al giorno alle 05:00, dopo i backup:
 - **Tenuta**: punti e pagine 14 giorni, spazio 400 giorni.
 - **Peso**: ≈ 2,2 MB per istanza (stima), con un tetto di 5 MB oltre il quale si tolgono i giorni più vecchi («Misurato dal…»). 20 istanze ≈ 44 MB, al più 100 MB.
 - **Peso, ridetto con la fetta 2** (27/11/2026): il tetto resta 5 MB. Al giorno, al più: 288 punti del carico (≈ 130 byte), 2 righe del log per ogni lettura di 5 minuti (≈ 160 byte: una campata si riscrive intera quando la lettura dopo ne porta altre righe), 24 righe di pagine (50 pagine, ≈ 3,4 KB). Fanno ≈ 210 KB al giorno, ≈ 2,9 MB in 14 giorni (calcolato, `test_the_history_stays_under_its_cap`). Il cursore (`cursor.json`, 600) tiene la posizione e le campate delle ultime 2 ore.
+- **Peso, ridetto con la fetta 4** (30/11/2026): il tetto comprende lo spazio (il tetto ridetto una volta sola, con il dettaglio delle pagine e lo spazio: «Il tetto, ridetto», sotto). I punti giornalieri stanno in `space.jsonl` (600), una riga al giorno di ≈ 70 byte, tenuti 400 giorni: al più ≈ 30 KB (431 righe prima di una riscrittura, `test_400_days_kept_and_inside_the_history_s_cap`). Con i ≈ 2,9 MB dei 14 giorni fanno ≈ 2,93 MB. Oltre il tetto vanno prima i giorni dei punti di 5 minuti, mai quelli dello spazio. Il file sta nella cartella dell'istanza: la segue in un cambio di nome, sparisce con lei.
 
 ### 19.6: Pagina, centrale, API
 
@@ -168,6 +169,26 @@ Prove sul lab (28/11/2026, lab4, Odoo 19, modulo `mail` installato per la prova)
 - **Il conto a mano**: su `acme-odoo` (database dedicato) 20 inviate, 2 respinte (da MAILER-DAEMON), 3 ricevute e 1 con un SMTP che rifiuta la password. Il monitor dice «Inviate 20 · non partite 1 · ricevute 4 · respinte 2». Il conto a mano: 20 nel Mailpit di prova e 20 righe «successfully sent» nel log; 2 righe «Routing mail … bounce»; 1 `mail_mail` in eccezione con 535; 4 `mail_message` di tipo email, cioè le 3 più 1 creata all'installazione di `mail`.
 - **Un avviso solo** per due istanze con l'SMTP che rifiuta l'accesso: `acme-odoo` e `acme-mach`, quest'ultima sul cluster della macchina. È partita 1 e-mail, «2 istanze hanno e-mail non partite», con le due righe «il server di posta rifiuta l'accesso (nuova)». Nessuna e-mail nelle letture dopo, nemmeno dopo due riavvii del pannello.
 - **Criterio 13**: su `acme-mach-stg-20261122`, con 6 e-mail mandate dalla staging, la sezione dice «Le e-mail di una staging sono trattenute: 6 trattenute nelle 24 ore» (il Mailpit della staging ne ha 6), e la causa Posta non c'è.
+
+## Fetta 4: spazio (30/11/2026, lab4)
+
+Costruita sul branch `monitor-s4`. Codice: `instancespace.py` (la lettura, la previsione, la causa, la sezione), `composehelper.SPACE_QUERY` e l'azione `pg-space` del helper, `instancemonitor.where_kind` (un progetto compose col database su un'altra macchina è «remote»), `monitor.py` (l'avviso «space»), `app.instance_disk`.
+
+- **La query** è una sola, fissa, in `BEGIN TRANSACTION READ ONLY` con `statement_timeout` 10 s, il SELECT per ultimo (come per la posta). Dice `pg_database_size` e la somma di `file_size` per `store_fname` distinto, con il numero dei file: una sola scansione di `ir_attachment`, solo aggregati, nessuna riga, nome o percorso esce. `work_mem` 64 MB nella transazione: senza, PostgreSQL 12 ordinava su disco (1,16 s). Il chiamante non passa niente.
+- **Misurata** su container usa e getta, 1.000.000 di righe, 810.000 file, 0,97 GB, con l'indice di Odoo su `store_fname`: 0,41-0,65 s compreso il `docker exec`, ogni versione col suo client `psql` (12.22, 13.23, 14.25, 15.20, 17.11), tutti stampano il JSON. Su lab4 con 1 GB vero (1.024 allegati da 1 MiB): 0,47-0,56 s col helper, 0,35-0,38 s sul cluster della macchina.
+- **Quando**: alle 05:00 della macchina, dopo i backup, nella coda della lettura del log. Il primo punto si legge subito, così la sezione ha un numero dal primo giorno. Una lettura fallita si riprova dopo un'ora, non a ogni giro.
+- **La crescita** è la mediana delle pendenze fra ogni coppia di punti degli ultimi 30 giorni (Theil-Sen): il giorno di un import e la pulizia del giorno dopo non la piegano. Sotto 3 punti nessuna previsione; sotto 30 giorni la pagina dice «Crescita misurata da N giorni».
+- **Il disco** è quello che contiene l'istanza, come l'ha registrato per ultimo `diskhistory`. Per un'istanza di un workspace è il disco del workspace, che tiene anche il database: il volume del servizio dedicato e il tablespace del cluster stanno lì. Per un'istanza della macchina è il disco del filestore; del suo database non si sa il disco, e la sua crescita non conta. Un database remoto non riempie questo disco. Il giorno in cui è pieno: lo spazio libero diviso la crescita di ciò che sta sul disco, o la previsione del disco stesso se arriva prima.
+- **La causa «Spazio»**: il disco oltre l'avviso di Opzioni › Monitoraggio, o pieno entro 14 giorni. Il rimedio cambia per persona; P4 legge la causa senza rimedio. L'avviso è raggruppato per causa come nelle fette 2-3, e si salva subito. La causa nasce dai punti tenuti e dal disco: un giorno non letto è l'ultima lettura, mai una causa nuova.
+- **P2** legge il suo disco (libero, totale, percentuale), mai il punto di mount, un percorso, il disco di un altro workspace o un altro database.
+
+Prove sul lab (30/11/2026, lab4, Odoo 19):
+
+- **Con 1 GB di allegati la previsione si muove.** `acme-odoo` (database dedicato) aveva un punto vero. I tre giorni prima sono stati scritti a mano, +1 MB al giorno, perché il lab non ha 3 giorni di storia. Prima: «cresce di 1 MB al giorno», pieno fra 29.297 giorni. Dopo 1.024 allegati da 1 MiB e la lettura del giro: «Cresce di 180 MB al giorno: il database 1 MB, gli allegati 179 MB (1038 file)», «sarà pieno verso il 11/05, fra 162 giorni». Lo spazio libero è quello della registrazione del giorno di `diskhistory`, presa prima del GB: la data si sposta ancora alla registrazione del giorno dopo.
+- **La causa su un disco «quasi pieno»** si è ottenuta con la soglia, non riempiendo un disco: avviso del disco all'1%, il disco di `acme` al 2%. La causa dice «Disco al 2%: oltre il 1% è da guardare», con il rimedio di P1 e di P2 e la sezione aperta.
+- **Un avviso solo** per 5 istanze (le 4 di `acme`, staging compresa, e `beta-shop`), nella prima lettura dopo il riavvio: «5 instances are running out of space», una riga ciascuna «(new)». Nessuna e-mail nel giro dopo.
+- **Il giro a piedi**: P1 e P2, 1440×900 e 390×844, chiaro e scuro, 48 controlli passati. Per P2 il DOM della scheda e il JSON non hanno nomi di macchina, percorsi, mount o altri workspace.
+- **Fuori da questa fetta**: per P2 la pagina del server mostra l'errore di GitHub con l'indirizzo `172.30.0.13:8443` (un GitHub Enterprise di prova) nella scheda dei repository.
 
 ## 8. Vincoli per il dev-lead
 
@@ -253,7 +274,7 @@ Stato: **costruito** sul branch `monitor-detail`, da `carlo_dev_2026` (`eecc098`
    - la distribuzione dei tempi nelle 12 classi;
    - le 10 chiamate più lente, ognuna con ora, durata, tempo SQL e numero di query (i campi `perf_info` della riga di werkzeug);
    - per le righe della 19 che portano `#modello.metodo` (`/xmlrpc/2/object`, `/jsonrpc`, `/web/dataset/call_button` senza percorso), la divisione per modello.metodo.
-   Il frammento si tiene solo quando il percorso non lo dice già. Il client web della 19 chiama `/web/dataset/call_kw/<modello>/<metodo>` e scrive lo stesso frammento in fondo: lì non si tiene. Si tiene solo se ha la forma di un nome del codice (`[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+`).
+   Il frammento si legge solo dopo gli endpoint RPC (`/xmlrpc/`, `/jsonrpc`, `/web/dataset/call_kw`, `/web/dataset/call_button`, `/json/2/`), e solo se ha la forma di un nome del codice in minuscolo (`modello.metodo`, al più 64 caratteri): dopo la revisione del 30/11, `/web/login#mario.rossi` dava «mario.rossi» all'admin del workspace. Non si tiene quando il percorso lo dice già: il client web della 19 chiama `/web/dataset/call_kw/<modello>/<metodo>` e scrive lo stesso frammento in fondo.
 2. **Gli indirizzi `.php` restano nella tabella**, perché il server ci ha speso il tempo comunque (Carlo). Accanto all'indirizzo c'è «non di Odoo», e nient'altro.
 3. **Mai query string, IP o testo del cliente.** I percorsi sono normalizzati come oggi. Della chiamata restano quattro numeri: il secondo dell'ora, i ms, i ms in SQL e le query.
 4. **La profilazione è solo dell'admin della macchina.** Non la vede mai un admin del workspace, né P4, né un token di workspace, di sviluppatore o di CI. Non c'è nel DOM né nel JSON, e le sue route non sono in `WORKSPACE_ROUTES`. Funziona così:
@@ -261,10 +282,11 @@ Stato: **costruito** sul branch `monitor-detail`, da `carlo_dev_2026` (`eecc098`
    - l'unica scrittura è `base.profiling_enabled_until`, fatta con un'istruzione fissa del helper; il chiamante passa solo un'ora (`2026-11-30T10:15:00`) o `-`;
    - si chiude da sola all'ora scritta; «Chiudi adesso» rimette il parametro com'era prima;
    - ogni apertura e chiusura va nel registro, con chi e fino a quando.
-5. **I profili contengono dati del cliente**: l'URL con la sua query string e l'SQL.
+5. **I profili contengono dati del cliente**: l'URL con la sua query string e l'SQL con i valori passati.
    - Si leggono a richiesta, con query fisse in `READ ONLY`, `statement_timeout` 10 s e `PGCONNECT_TIMEOUT=5`, con la riga JSON per ultima.
    - OmniaCLI non li conserva mai.
-   - Delle query si prende `query`, cioè senza i parametri (mai `full_query`): le 3 più lente di ogni profilo, tagliate a 300 caratteri.
+   - Delle query si prende `full_query`, cioè con i valori passati («i parametri passati», Carlo, 30/11), e `query` dove `full_query` è vuoto: le 3 più lente di ogni profilo, tagliate a 300 caratteri. La pagina lo dice in una riga: sono dati del cliente, letti adesso e non conservati qui. Nient'altro li riceve: né un admin del workspace né un token che non sia un admin della macchina, in REST e in MCP.
+   - Un token di CI non raggiunge un OmniaCLI collegato (`list_links`, `linked_tools`, `call_linked`): il collegamento porta solo il ruolo, e dall'altra parte i rifiuti per la CI non scatterebbero (revisione del 30/11).
    - Il resto (stack, parametri) lo mostra la vista di Odoo, `/web/speedscope/<id>`, e serve un amministratore di Odoo.
 6. **REST e MCP insieme.**
    - Il dettaglio: `GET /api/v1/instances/{server}/{role}/monitor/page`, `instance_monitor_page`. Fra le capability è `logs`.
@@ -294,23 +316,28 @@ Stato: **costruito** sul branch `monitor-detail`, da `carlo_dev_2026` (`eecc098`
 - **Le istruzioni fisse provate con psql 12, 13, 14, 15, 16, 17 e 18** sui database 16-19: apertura, elenco, query più lente e chiusura. Sono 112 esecuzioni, tutte con uscita 0 e la riga JSON letta. Il parametro torna assente dopo la chiusura, e il segnale avanza di uno a ogni scrittura.
 - **Prima della 15** non c'è `ir_profile`: la pagina dice «Questo Odoo non ha la profilazione», e non si scrive niente (l'apertura prima legge).
 
-### Cosa tiene ogni ora, dentro il tetto di 5 MB
+### Cosa tiene ogni ora, e il tetto ridetto
 
-Il tetto per istanza **resta 5 MiB** (`CAP_BYTES`): oltre, si tolgono i giorni più vecchi («Misurato dal…»). Ogni pagina delle 50 tenute per ora passa da `[richieste, ms totali, ms massimi]` a:
+Ogni pagina delle 50 tenute per ora passa da `[richieste, ms totali, ms massimi]` a:
 
-- le 12 classi, senza gli zeri in fondo;
-- le chiamate più lente, piatte, quattro numeri ciascuna: secondo dell'ora, ms, ms in SQL, query. Sono 10 per le 10 pagine più lente dell'ora e 1 per le altre 40. L'ora in corso, nel cursore, ne tiene 10 per pagina;
-- la divisione per modello.metodo, al più 5 nomi per pagina (gli altri sommati in «~»), solo dove c'è.
+- le 12 classi, senza gli zeri in fondo, per tutte le 50;
+- per le 10 pagine più lente dell'ora soltanto (le righe della tabella): le 10 chiamate più lente, piatte, quattro numeri ciascuna (secondo dell'ora, ms, ms in SQL, query), e la divisione per modello.metodo, al più 3 nomi (gli altri sommati in «~»). L'ora in corso, nel cursore, tiene chiamate e divisione per tutte le pagine.
 
-Le 10 chiamate più lente del periodo si leggono fra quelle tenute di ogni ora. Sono esatte per le pagine che nelle loro ore stanno fra le 10 più lente, cioè le righe della tabella. Un'ora in cui la pagina non era fra le 50 tenute è detta «non contata», mai 0. Un'ora con meno di 50 pagine dice 0. Mediana e «1 su 20» si leggono nelle classi e non superano mai la chiamata più lenta, che si conosce.
+Le 10 chiamate più lente del periodo si leggono fra quelle tenute di ogni ora. Sono esatte per le pagine che nelle loro ore stanno fra le 10 più lente, cioè le righe della tabella. Un'ora in cui la pagina non era fra le 50 tenute è detta «non contata», mai 0. Un'ora con meno di 50 pagine dice 0. Mediana e «1 su 20» si leggono nelle classi e non superano mai la chiamata più lenta, che si conosce. Nei 14 giorni dopo l'aggiornamento le ore scritte prima non hanno le classi: allora mediana e «1 su 20» non si dicono, e la pagina dice quante chiamate sono senza classi.
 
-**Il caso peggiore, calcolato** (`test_the_history_with_the_detail_stays_under_its_cap`): 50 pagine all'ora con tutte le 12 classi piene, 10 chiamate ciascuna e 10 nomi di modello.metodo su 4 di loro. Sono 9,3 KB per ora contro 3,4 KB di prima. Con i punti del carico e le campate del log fanno ≈ 356 KB al giorno, cioè **4,99 MB in 14 giorni**, sotto i 5 MiB. Con 2 chiamate per le 40 pagine meno lente si arrivava a 5,28 MB: per questo sono 1.
+**Il tetto, ridetto** (30/11/2026, dopo la revisione: con 5 nomi di 100 caratteri su ogni pagina il caso peggiore faceva 12,6 MB, e i 7 e 14 giorni si sarebbero accorciati da soli). Il caso peggiore vero, calcolato in `test_the_history_with_the_detail_stays_under_its_cap`:
+
+- 288 punti del carico, 2 righe del log per lettura e 288 righe della posta al giorno;
+- 24 ore di 50 pagine con percorsi di 120 caratteri (`PATH_MOST`) e ogni numero alla sua larghezza massima, con le 10 più lente a 10 chiamate e 3 nomi di 64 caratteri;
+- `space.jsonl`, al più 40.000 byte (fetta 4: 400 giorni più 31 righe prima di una riscrittura).
+
+Fanno 581.928 byte al giorno, **7,81 MiB in 14 giorni con lo spazio**. Già i percorsi di 120 caratteri della fetta 2, senza il dettaglio, facevano 4,1 MiB. Il tetto per istanza passa quindi **da 5 a 8 MiB** (`CAP_BYTES`); oltre, si tolgono i giorni più vecchi dei punti di 5 minuti, mai quelli dello spazio («Misurato dal…»). Per 20 istanze sono al più 160 MB; con il carico vero misurato (sotto) un'istanza sta sui 3,5 MB.
 
 **Misurato su lab3** (`acme-odoo`, Odoo 19), con il carico di prova: JSON-2, XML-RPC con `#modello.metodo`, l'azione lenta da 3,4 s e un bot su `/wp-login.php` e `/xmlrpc.php`. Il record delle pagine dell'ora 14 UTC pesa **4.332 byte**. Ha 50 pagine: il carico, le pagine del client web di Odoo usate per la prova e i due `.php`; per 2 pagine c'è la divisione per modello.metodo. Un punto del carico pesa ≈ 166 byte, e così una riga del log (12 righe in 25 minuti). Con questo carico tutto il giorno fanno 288 × 166 + 576 × 166 + 24 × 4.332 ≈ **247 KB al giorno**, cioè ≈ 3,5 MB in 14 giorni. Il cursore, con l'ora in corso a 10 chiamate per pagina, pesa 4,6 KB e non entra nel tetto (sono solo i file dei giorni).
 
 ### Prove
 
-- **Test**: `tests/test_monitor_detail.py`, 12 test, che falliscono su `eecc098` (il modulo non c'è) e passano qui.
+- **Test**: `tests/test_monitor_detail.py`, 12 test, che falliscono su `eecc098` (il modulo non c'è) e passano qui; altri 6 dopo la revisione del 30/11, che falliscono su `78eaa5a` (insieme a 3 dei 12, ridetti).
 - **Lab3, 30/11/2026**:
   - con il carico, il dettaglio di `/xmlrpc/<n>/object` mostra le chiamate dell'ora, le classi, le 10 più lente e la divisione `res.partner.search_read` / `ir.actions.server.run`;
   - `/wp-login.php` e `/xmlrpc.php` sono nella tabella con «non di Odoo»;
@@ -324,6 +351,5 @@ Le 10 chiamate più lente del periodo si leggono fra quelle tenute di ogni ora. 
 
 ### Da decidere con Carlo
 
-1. **Le query di un profilo nella pagina: `query`, senza parametri** (raccomandata), o `full_query`, con i valori del cliente? Esempio: con `query` la pagina mostra `WHERE partner_id = %s`, con `full_query` `WHERE partner_id = 4711`. I valori restano comunque visibili nella vista speedscope.
-2. **Le chiamate tenute per le 40 pagine meno lente: 1** (raccomandata, 4,99 MB nel caso peggiore), o 2 alzando il tetto a 6 MB.
-3. **Allo scadere della finestra il parametro resta con l'ora passata**: per Odoo la finestra è chiusa (raccomandata, nessuna scrittura in più). L'alternativa è rimetterlo com'era anche alla scadenza, con una seconda scrittura fatta da OmniaCLI.
+1. **Il tetto per istanza: 8 MiB** (raccomandata: tiene 14 giorni interi nel caso peggiore, 160 MB per 20 istanze), o 5 MiB come prima, togliendo le classi alle 40 pagine meno lente e accettando che con percorsi lunghi i 14 giorni si accorcino.
+2. **Allo scadere della finestra il parametro resta con l'ora passata**: per Odoo la finestra è chiusa (raccomandata, nessuna scrittura in più). L'alternativa è rimetterlo com'era anche alla scadenza, con una seconda scrittura fatta da OmniaCLI.

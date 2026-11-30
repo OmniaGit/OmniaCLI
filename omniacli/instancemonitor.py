@@ -41,7 +41,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import instancemail, odoolog
+from . import instancemail, instancespace, odoolog
 from .metrics import INTERVAL
 
 _logger = logging.getLogger(__name__)
@@ -258,6 +258,12 @@ class InstanceHistory:
         files = self._files(key)
         sizes = {p: p.stat().st_size for p in files if p.exists()}
         total = sum(sizes.values())
+        # the space's daily points (instancespace.FILE, 400 days, ≈ 30 KB) are inside the cap, and kept: the 5-minute
+        # days go first
+        try:
+            total += (self.folder(key) / instancespace.FILE).stat().st_size
+        except OSError:
+            pass
         for path in files[:-1]:
             if total <= CAP_BYTES:
                 break
@@ -741,7 +747,8 @@ def build(instance, period: str, *, sampler, history: InstanceHistory, state: di
           thresholds: dict, minutes: int, cores: float, memory_limit: float | None, workers: int | None,
           database: list[dict], where: str, host: str | None, workspace: list[dict] | None, customer: bool,
           log_read: dict | None = None, open_hours: dict | None = None, can_act: bool = True, api_row: bool = True,
-          mail_state: dict | None = None, now: float | None = None) -> dict:
+          mail_state: dict | None = None, space=None, disk: tuple | None = None, disk_threshold: float = 90,
+          now: float | None = None) -> dict:
     """What the page, the REST API and MCP answer of an instance's monitor
     over a period. customer: a workspace's people, who never read the
     machine's PostgreSQL shared by every database, nor a host. log_read: the
@@ -750,7 +757,10 @@ def build(instance, period: str, *, sampler, history: InstanceHistory, state: di
     and the log's counts (not a workspace's user); api_row: who reads the API
     calls (the machine's admins and the developers). mail_state: the last read of
     its mail (instancemail.InstanceMail.state): the cause «Posta» for
-    everyone, the section for who acts."""
+    everyone, the section for who acts. space: its daily points
+    (instancespace.InstanceSpace), disk: (the disk that holds it, whether its
+    database is on it), disk_threshold: the Options' disk warning: the cause
+    «Spazio» for everyone, the section for who acts."""
     now = now if now is not None else time.time()
     if period not in PERIODS:
         raise ValueError(f"the period is one of {', '.join(PERIODS)}")
@@ -764,10 +774,13 @@ def build(instance, period: str, *, sampler, history: InstanceHistory, state: di
     if live and (started is None or live[0]["t"] < started):
         started = live[0]["t"]
     read = log_read or {}
+    space_points = space.points(key) if space is not None else []
+    disk_found, db_on_disk = disk or (None, False)
     found = verdict(state, live, cores=cores, memory_limit=memory_limit, workers=workers, thresholds=thresholds,
                     minutes=minutes, database=database, workspace=workspace, has_history=bool(kept),
                     log=log_causes(log, read.get("at"), now)
-                    + instancemail.mail_causes(found_kinds["mail"], mail_state or {"state": "not_yet"}, now), now=now)
+                    + instancemail.mail_causes(found_kinds["mail"], mail_state or {"state": "not_yet"}, now)
+                    + instancespace.space_causes(space_points, disk_found, db_on_disk, disk_threshold, now), now=now)
     points, interval = series(kept, live, list(sampler.machine), period, cores, sampler.cores, now)
     shared = where == "cluster"
     if customer or not shared:
@@ -803,6 +816,9 @@ def build(instance, period: str, *, sampler, history: InstanceHistory, state: di
         answer["log"] = log_counts(log, now, api_row, read.get("state"))
         answer["mail"] = instancemail.mail_view(log, found_kinds["mail"], mail_state or {"state": "not_yet"}, period,
                                                 PERIODS[period], now, read.get("state"))
+        if space is not None:
+            answer["space"] = instancespace.space_view(space_points, space.state(key), disk_found, db_on_disk, where,
+                                                       disk_threshold, now)
     return answer
 
 
@@ -833,7 +849,9 @@ def where_kind(instance, place: dict | None) -> str:
     project's own, measured), cluster (the machine's PostgreSQL shared by
     every database), remote (another machine), unknown."""
     if instance.restart.type == "compose":
-        return "cluster" if getattr(instance.options, "db_service", "db") == "machine" else "service"
+        service = getattr(instance.options, "db_service", "db")
+        # its database on another machine (AD-003): composehelper.REMOTE_DB_SERVICE, reached from its Odoo service
+        return {"machine": "cluster", "remote": "remote"}.get(service, "service")
     if not place:
         return "unknown"
     return {"remote": "remote", "local": "cluster"}.get(place.get("where"), "unknown")

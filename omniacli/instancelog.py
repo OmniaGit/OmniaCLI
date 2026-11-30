@@ -247,6 +247,9 @@ class InstanceLog:
         # the mail's reader (instancemail.InstanceMail): its counts read in the same queue, right after the log's,
         # so its cause is in the same round's alerts (AD-019 slice 3)
         self.mail = None
+        # the space's reader (instancespace.InstanceSpace): its daily point read in the same queue, when it is due
+        # (AD-019 slice 4)
+        self.space = None
         self._locks: dict[str, asyncio.Lock] = {}
         self._task: asyncio.Task | None = None
         # {key: {"at": time, "state": None or a reason, "gap": [t, why]}}: the last read of each, for the page
@@ -364,6 +367,12 @@ class InstanceLog:
                     await self.mail.read(inst, now)
                 except Exception:  # noqa: BLE001 - nor its mail
                     _logger.exception("monitor: the mail of %s", inst.key)
+            if self.space is not None:
+                try:
+                    if self.space.due(inst.key, now if now is not None else time.time()):
+                        await self.space.read(inst, now)
+                except Exception:  # noqa: BLE001 - nor its space
+                    _logger.exception("monitor: the space of %s", inst.key)
             if self.causes is not None:
                 try:
                     causes[inst.key] = self.causes(inst.key, now)

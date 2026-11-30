@@ -165,7 +165,7 @@ from .logtail import read_since
 from .metrics import Sampler
 from . import metricshistory
 from .metricshistory import MetricsHistory, MetricsRecorder
-from . import instancelog, instancemail, instancemonitor
+from . import instancelog, instancemail, instancemonitor, instancespace
 from . import instanceprofile, monitordetail
 from .scheduler import AutoUpdater
 from .sessions import COOKIE, LIFETIME, LoginLimiter, SessionStore, device
@@ -792,11 +792,35 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # Odoo's profiler driven from a row of the slowest pages (AD-019, «Dettaglio di una pagina e profilazione»): who
     # opened its window and until when, beside the instance's history; the profiles are read on demand, never kept
     instance_profiling = instanceprofile.Profiling(instance_history)
+    # their space (AD-019 slice 4): a point a day at 05:00, in the same queue; the disk that holds each, as the disks'
+    # history recorded it last
+    instance_space = instancespace.InstanceSpace(instance_history)
+    instance_log.space = instance_space
+
+    def instance_disk(instance, customer: bool = False) -> tuple[dict | None, bool]:
+        """The disk that holds the instance ({kind, used, free, total, percent, day, full}; mount for the machine's
+        people, of a machine's disk) and whether its database is on it: its workspace's disk (its own database
+        service and the machine's cluster both keep it there), else the machine's disk of its filestore (its
+        database's place there is not known: not counted). None when the disks' history has not recorded it."""
+        return instancespace.instance_disk(instance, settings.workspace_of(instance.server), disk_history,
+                                           instancemonitor.where_kind(instance, None)
+                                           if instance.restart.type == "compose" else "unknown", customer)
+
+    def space_causes(key: str, now: float) -> list[dict]:
+        server, _, role = key.partition("/")
+        srv = settings.servers.get(server)
+        inst = srv.instances.get(role) if srv is not None else None
+        if inst is None:
+            return []
+        disk, here = instance_disk(inst)
+        return instancespace.space_causes(instance_space.points(key, now - instancespace.WINDOW_DAYS * 86400 - 86400),
+                                          disk, here, settings.options.monitor_thresholds["disk"][0], now)
+
     instance_log.causes = lambda key, now=None: instancemonitor.log_causes(
         instance_history.points(key, (now or time.time()) - 1800, "log"), instance_log.read_state(key).get("at"),
         now or time.time()) + instancemail.mail_causes(
         instance_history.points(key, (now or time.time()) - instancemail.DAY - 300, "mail"),
-        instance_mail.state(key), now or time.time())
+        instance_mail.state(key), now or time.time()) + space_causes(key, now or time.time())
     jobs.watchers.append(instance_log)
     link_clients = LinkClients(link_transport)
     # the links through SSH: their ssh -L, and OmniaCLI's key, next to the links file
@@ -3999,7 +4023,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             workers=monitor_workers(instance), database=database, where=where, host=host,
             workspace=list(sampler.workspaces.get(ws_name, ())) if ws_name else None, customer=customer,
             log_read=instance_log.read_state(instance.key), open_hours=instance_log.open_spans(instance.key)["hours"],
-            can_act=can_act, api_row=api_row, mail_state=instance_mail.state(instance.key))
+            can_act=can_act, api_row=api_row, mail_state=instance_mail.state(instance.key),
+            space=instance_space, disk=instance_disk(instance, customer),
+            disk_threshold=settings.options.monitor_thresholds["disk"][0])
 
     def monitor_audience(me: Principal) -> dict:
         """What a person or a token reads of the monitor (UX-018 §6.1): the slowest pages and the log from the
@@ -33756,7 +33782,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 "points, gaps, and for a developer up the 10 slowest pages, their paths without query "
                                 "string) and, for a developer up, the counts of its log over 24 hours and 7 days "
                                 "(log: errors, warnings, workers stopped for memory, database out of memory, retried "
-                                "conflicts, mail; api calls for the machine's tokens and the developers). period: 1h, "
+                                "conflicts, mail; api calls for the machine's tokens and the developers) and, for a developer up, its "
+                                "space (space: the database's size and the attachments' in bytes, a point a day kept "
+                                "400 days, the growth a day, the disk that holds it and the day it is full; never a "
+                                "path, a file's name or another database). period: 1h, "
                                 "24h (the default), 7d or 14d. A workspace's token never reads the machine's "
                                 "PostgreSQL shared by every database nor a host, and nobody an address, a query "
                                 "string or a text of the log.")

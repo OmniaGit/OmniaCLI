@@ -789,6 +789,18 @@ dialog.sd { --dialog-w: 560px; }
   </details>
   {% endif %}
   {% if can_act %}
+  {# its space (AD-019 slice 4): a point a day, the database and the attachments; the growth a day and the day the
+     disk that holds it is full. No path, no disk's name to a workspace's people #}
+  <details class="mon-section" data-mon="space">
+    <summary title="{{ _('How much room its database and its attachments take, read once a day, and when the disk that holds them is full') }}"><span class="mon-title">{{ _("Space") }}</span> <span class="muted mon-line" data-mon-line="space"></span></summary>
+    <p class="muted mon-space-note" hidden></p>
+    <div class="mon-space-body">
+      <h3 class="chart-title">{{ _("Space taken") }} <span class="muted mon-space-per">{{ _("a point a day, in GB") }}</span></h3>
+      <div class="chart-box"><svg class="chart" data-mon-chart="space" role="img" aria-label="{{ _('Space taken by {key}', key=inst.key) }}"></svg><div class="chart-tip" hidden></div></div>
+      <div class="chart-legend" data-mon-legend="space"></div>
+    </div>
+    <p class="mon-space-forecast"></p>
+  </details>
   {# its mail (AD-019 slice 3): sent and bounced from the log, received and not sent from its database; a staging's
      is held; the reasons of the failures by class, never their text #}
   <details class="mon-section" data-mon="mail">
@@ -826,8 +838,8 @@ dialog.sd { --dialog-w: 560px; }
 .chart-line.mon-p95 { stroke: var(--cat-3); } .key.mon-p95 { background: var(--cat-3); }
 .chart-line.mon-failed { stroke: var(--err); } .key.mon-failed { background: var(--err); }
 .chart-line.mon-bounced { stroke: var(--cat-3); } .key.mon-bounced { background: var(--cat-3); }
-.mon-mail-per { font-weight: var(--fw-regular); font-size: var(--fs-14); line-height: var(--lh-20); }
-.mon-head h2 { margin: 0; }
+.mon-mail-per, .mon-space-per { font-weight: var(--fw-regular); font-size: var(--fs-14); line-height: var(--lh-20); }
+.mon-space-note, .mon-space-forecast { margin: 8px 0; font-size: var(--fs-14); line-height: var(--lh-20); }.mon-head h2 { margin: 0; }
 .mon-period { margin: 0; }
 .mon-period button { min-height: 36px; }
 .mon-verdict { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 4px 0 8px; font-size: var(--fs-16); line-height: var(--lh-24); }
@@ -1661,6 +1673,37 @@ dialog.sd { --dialog-w: 560px; }
     receivedSeries: {{ _("Received e-mails") | tojson }}, bouncedSeries: {{ _("Bounced e-mails") | tojson }},
     mailOutLabel: {{ _("Outgoing e-mails of {key} {period}: {sent} sent, {failed} not sent") | tojson }},
     mailInLabel: {{ _("Incoming e-mails of {key} {period}: {received} received, {bounced} bounced") | tojson }},
+    // the space (AD-019 slice 4)
+    spaceFull: {database: {{ _("The disk will be full by {date}: the database grows {size} a day.") | tojson }},
+                attachments: {{ _("The disk will be full by {date}: the attachments grow {size} a day.") | tojson }},
+                disk: {{ _("The disk will be full by {date} at the pace of the last days, with all it holds.") | tojson }}},
+    spaceOver: {{ _("Disk at {percent}%: above {threshold}% it is to look at.") | tojson }},
+    spaceAt: {{ _("Disk at {percent}%.") | tojson }},
+    spaceRemedy: {machine: {{ _("Free room on the disk, or give the workspace a larger disk on its page.") | tojson }},
+                  customer: {{ _("Ask your provider for a larger disk, or remove in Odoo the attachments no longer needed.") | tojson }},
+                  acts: {{ _("Ask the administrator of the machine for a larger disk.") | tojson }}},
+    openSpace: {{ _("Space ▸") | tojson }},
+    spaceLine: {{ _("Database {database} · attachments {attachments} · {growth} a day") | tojson }},
+    spaceLineNoGrowth: {{ _("Database {database} · attachments {attachments}") | tojson }},
+    spaceLineNone: {{ _("measured once a day, at 5") | tojson }},
+    spaceNote: {no_odoo: {{ _("Its database has no attachments of Odoo: its space is not measured.") | tojson }},
+                unreadable: {{ _("Its database could not be read at the last try: the numbers are of the last read, it is tried again within an hour.") | tojson }},
+                not_yet: {{ _("The space is measured once a day, at 5 in the morning: the first point comes within 5 minutes.") | tojson }}},
+    spaceRemote: {{ _("The database is on another machine: here only the growth of the attachments counts.") | tojson }},
+    spaceUnknownDb: {{ _("Which disk holds its database is not known: only the growth of the attachments counts.") | tojson }},
+    spaceDisk: {workspace: {{ _("The disk of the workspace: {free} free of {total} ({percent}% taken; above {threshold}% it is to look at).") | tojson }},
+                machine: {{ _("The disk of the machine{mount}: {free} free of {total} ({percent}% taken; above {threshold}% it is to look at).") | tojson }}},
+    spaceForecast: {{ _("At this pace it is full by {date}, in {days} days.") | tojson }},
+    spaceForecastDisk: {{ _("At the pace of the last days of all it holds, it is full by {date}, in {days} days.") | tojson }},
+    spaceWhy: {stale: {{ _("The disk that holds it was recorded last on {day}: its room and its forecast are not told until it is recorded again.") | tojson }},
+               few: {{ _("Measured for {days} days: the forecast needs 3 points, one a day.") | tojson }},
+               not_growing: {{ _("Its space is not growing: no day the disk is full.") | tojson }},
+               far: {{ _("At this pace the disk is not full within 100 years.") | tojson }},
+               no_disk: {{ _("The disk that holds it is not recorded yet (once a day): the forecast comes with it.") | tojson }}},
+    spaceShort: {{ _("Growth measured for {days} days.") | tojson }},
+    spaceGrowth: {{ _("It grows {total} a day: the database {database}, the attachments {attachments} ({files} files).") | tojson }},
+    spaceDatabase: {{ _("Database") | tojson }}, spaceAttachments: {{ _("Attachments and files") | tojson }},
+    spaceLabel: {{ _("Space taken by {key}: database {database}, attachments {attachments} on {date}") | tojson }},
     logNote: {no_file: {{ _("Its counts come from the log of Odoo, which this instance does not write in a file.") | tojson }},
               unreadable: {{ _("The log of Odoo could not be read: the requests and its counts are not told.") | tojson }},
               not_yet: {{ _("The log of Odoo is read every 5 minutes: the first numbers come within 5 minutes.") | tojson }}},
@@ -1672,6 +1715,12 @@ dialog.sd { --dialog-w: 560px; }
   const at = (t) => new Date(t * 1000).toLocaleTimeString(LANG, {hour: "2-digit", minute: "2-digit"});
   const day = (t) => new Date(t * 1000).toLocaleString(LANG, {day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit"});
   const lasting = (s) => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${s} s`;
+  // the space's sizes in decimal units (3,2 GB, 180 MB) and a day of the forecast (9/12)
+  const bytes = (b) => b === null || b === undefined ? "—" : Math.abs(b) >= 1e9 ? `${num(b / 1e9, 1)} GB`
+    : Math.abs(b) >= 1e6 ? `${num(b / 1e6, Math.abs(b) >= 1e7 ? 0 : 1)} MB` : `${num(b / 1e3, 0)} kB`;
+  // the year said when it is not this one: «22/11» of 16 years on is not this November
+  const dayOf = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(LANG, {day: "numeric", month: "numeric",
+    ...(iso.slice(0, 4) !== String(new Date().getFullYear()) ? {year: "numeric"} : {})});
   const buttons = [...box.querySelectorAll("[data-period]")];
   let period = "24h", timer = null, busy = false, lastCauses = "";
   try { const kept = sessionStorage.getItem(KEY); if (PERIODS.includes(kept)) period = kept; } catch (e) { /* no storage: 24 hours */ }
@@ -1688,7 +1737,8 @@ dialog.sd { --dialog-w: 560px; }
   function opener(name) {
     const fold = section(name);
     if (!fold) return null;
-    const words = {load: M.openLoad, database: M.openDatabase, requests: M.openRequests, log: M.openLog, mail: M.openMail};
+    const words = {load: M.openLoad, database: M.openDatabase, requests: M.openRequests, log: M.openLog, mail: M.openMail,
+                   space: M.openSpace};
     const a = Object.assign(document.createElement("a"), {href: "#monitor", textContent: words[name] || name, title: M.openTitle});
     a.addEventListener("click", (ev) => { ev.preventDefault(); fold.open = true; fold.scrollIntoView({block: "start"}); });
     return a;
@@ -1726,6 +1776,12 @@ dialog.sd { --dialog-w: 560px; }
     if (c.kind === "workers") return fill(M.workers, {workers: c.workers, minutes: c.minutes});
     if (c.kind === "mail") return c.reason && c.reason !== "other" ? fill(c.count === 1 ? M.mailOne : M.mail, {count: num(c.count, 0), reason: M.mailReasons[c.reason] || c.reason})
       : fill(c.count === 1 ? M.mailOtherOne : M.mailOther, {count: num(c.count, 0)});
+    if (c.kind === "space") {
+      if (!c.full) return fill(M.spaceOver, {percent: num(c.percent), threshold: c.threshold});
+      const said = fill(M.spaceFull[c.by === "disk" ? "disk" : c.grows] || M.spaceFull.attachments,
+                        {date: dayOf(c.full), size: bytes(c.per_day)});
+      return c.over ? `${said} ${fill(M.spaceAt, {percent: num(c.percent)})}` : said;
+    }
     if (c.what === "slow") return fill(M.dbSlow, {count: c.count, time: lasting(c.seconds || 0)});
     if (c.what === "connections") return fill(M.dbConnections, {count: c.count, max: c.max});
     if (c.what === "cache") return fill(M.dbCache, {value: num(c.value)});
@@ -1744,7 +1800,8 @@ dialog.sd { --dialog-w: 560px; }
     const items = v.causes.map((c, i) => {
       const li = document.createElement("li");
       li.append(causeText(c));
-      const remedy = c.kind === "mail" ? (M.mailRemedy[c.smtp ? "smtp" : "address"] || {})[who] : (M.remedy[c.kind] || {})[who];
+      const remedy = c.kind === "mail" ? (M.mailRemedy[c.smtp ? "smtp" : "address"] || {})[who]
+        : c.kind === "space" ? M.spaceRemedy[who] : (M.remedy[c.kind] || {})[who];
       if (remedy) li.append(" ", Object.assign(document.createElement("span"), {className: "mon-remedy", textContent: remedy}));
       const link = opener(c.section);
       if (link) li.append(" ", link);
@@ -1994,6 +2051,49 @@ dialog.sd { --dialog-w: 560px; }
     reasons.hidden = !listed.length;
   }
 
+  // Space: the database and the attachments, a point a day; the growth and the day the disk is full (UX-018 §5)
+  function drawSpace(data) {
+    const fold = section("space");
+    if (!fold || !data.space) return;
+    const s = data.space, g = s.growth || {}, f = s.forecast || {}, disk = s.disk, key = box.dataset.key;
+    const note = fold.querySelector(".mon-space-note"), body = fold.querySelector(".mon-space-body");
+    const notes = [];
+    if (s.source && (s.source !== "not_yet" || !(s.points || []).length)) notes.push(M.spaceNote[s.source] || "");
+    if (!s.database_here) notes.push(s.where === "remote" ? M.spaceRemote : M.spaceUnknownDb);
+    note.textContent = notes.filter(Boolean).join(" ");
+    note.hidden = !note.textContent;
+    const line = fold.querySelector('[data-mon-line="space"]');
+    line.textContent = s.database === null || s.database === undefined ? M.spaceLineNone
+      : g.total === null || g.total === undefined ? fill(M.spaceLineNoGrowth, {database: bytes(s.database), attachments: bytes(s.attachments)})
+      : fill(M.spaceLine, {database: bytes(s.database), attachments: bytes(s.attachments), growth: (g.total >= 0 ? "+" : "") + bytes(g.total)});
+    const points = (s.points || []).map((p) => ({t: p.t, database: p.database / 1e9, attachments: p.attachments / 1e9}));
+    body.hidden = !points.length;
+    if (points.length) {
+      const svg = fold.querySelector('[data-mon-chart="space"]');
+      const date = (t) => new Date(t * 1000).toLocaleDateString(LANG, {day: "numeric", month: "numeric"});
+      OmniaCharts.draw(svg, points, "database", {gap: 86400 * 2.5, from: points[0].t, to: data.now, when: date,
+        // under 1 GB two decimals: an axis of 0.0 and 0.0 says nothing
+        format: (v) => v.toFixed(v === 0 ? 0 : v < 1 ? 2 : v < 10 ? 1 : 0), unit: " GB", lines: [{cls: "c2", value: (p) => p.attachments}],
+        tip: (p) => `${M.spaceDatabase} ${bytes(p.database * 1e9)} · ${M.spaceAttachments} ${bytes(p.attachments * 1e9)}`});
+      const last = s.points[s.points.length - 1];
+      svg.setAttribute("aria-label", fill(M.spaceLabel, {key, database: bytes(last.database), attachments: bytes(last.attachments), date: date(last.t)}));
+      OmniaCharts.legend(fold.querySelector('[data-mon-legend="space"]'), [
+        {label: M.spaceDatabase, cls: "s1", value: bytes(s.database)}, {label: M.spaceAttachments, cls: "c2", value: bytes(s.attachments)}]);
+    }
+    // the forecast in one line: the growth, the disk, the day it is full or why there is none
+    const said = [];
+    if (g.total !== null && g.total !== undefined) {
+      said.push(fill(M.spaceGrowth, {total: bytes(g.total), database: bytes(g.database), attachments: bytes(g.attachments), files: num(s.files || 0, 0)}));
+      if (g.short) said.push(fill(M.spaceShort, {days: g.days}));
+    }
+    if (disk && !disk.stale) said.push(fill(M.spaceDisk[disk.kind] || M.spaceDisk.workspace, {free: bytes(disk.free), total: bytes(disk.used + disk.free),
+      percent: num(disk.percent), threshold: disk.threshold, mount: disk.mount ? ` (${disk.mount})` : ""}));
+    if (f.full) said.push(fill(f.by === "disk" ? M.spaceForecastDisk : M.spaceForecast, {date: dayOf(f.full), days: f.days}));
+    else if (f.reason && (f.reason === "stale" || (s.database !== null && s.database !== undefined)))
+      said.push(fill(M.spaceWhy[f.reason] || "", {days: g.days || 0, day: disk && disk.day ? dayOf(disk.day) : "?"}));
+    fold.querySelector(".mon-space-forecast").textContent = said.filter(Boolean).join(" ");
+  }
+
   async function load() {
     if (box.hidden) return;
     // a read in flight (the first can take seconds: its database's statistics) gives way to the new one, a
@@ -2018,6 +2118,7 @@ dialog.sd { --dialog-w: 560px; }
       drawRequests(data);
       drawLog(data);
       drawMail(data);
+      drawSpace(data);
       note.textContent = data.measured_from ? fill(M.measuredFrom, {time: whenText(new Date(data.measured_from * 1000))}) : "";
       note.hidden = !note.textContent;
     } catch (e) {
