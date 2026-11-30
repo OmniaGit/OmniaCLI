@@ -27,6 +27,8 @@ SENSITIVE_READS = {
     # the monitor of an instance (UX-018, AD-019): its load and verdict, on the page and through the REST API
     "/api/servers/{server}/{role}/monitor": "monitor of the instance",
     "/api/v1/instances/{server}/{role}/monitor": "monitor of the instance (REST API)",
+    # its history, taken by the home of a placed instance at the end of its return (AD-019 slice 5)
+    "/api/placements/{workspace}/{instance}/monitor": "monitor's history of a placed instance, for its home",
     # the detail of a row of its slowest pages; Odoo's profiles of a page (their URL and SQL: the customer's data,
     # the machine's admins only), read on demand (AD-019, «Dettaglio di una pagina e profilazione»)
     "/api/servers/{server}/{role}/monitor/page": "monitor of the instance (a page's detail)",

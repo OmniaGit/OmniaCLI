@@ -43,6 +43,9 @@ EVERY = 300  # seconds between two reads of an instance's log (Carlo, 26/11/2026
 CATCH_UP = 20 * 1024 * 1024  # bytes read at most in a round
 KEEP_OPEN = 2 * 3600  # the spans kept in the cursor, to be written again whole when more of them is read
 CURSOR = "cursor.json"
+# the cursor of a history that arrived from another machine (instancemonitor.ARRIVED): no container has this id
+ARRIVED = "arrived"
+ARRIVED_CONTAINER = "0" * 64
 READ_TIMEOUT = 60
 BEGIN_MOST = 60  # seconds a job waits at most for the log of its instance to be read whole before it begins
 BEGIN_READ = 15  # seconds one read of that may take (a docker that hangs holds the job's locks no longer)
@@ -259,6 +262,10 @@ class InstanceLog:
         return [inst for srv in self.settings.servers.values() if getattr(srv, "active", True)
                 for inst in srv.instances.values() if inst.plugin is not None and self.measured(inst.key)]
 
+    def lock(self, key: str) -> asyncio.Lock:
+        """The lock of key's reading: what writes its cursor from outside (a history that arrived) takes it."""
+        return self._locks.setdefault(key, asyncio.Lock())
+
     def _cursor_path(self, key: str) -> Path:
         return self.history.folder(key) / CURSOR
 
@@ -294,8 +301,7 @@ class InstanceLog:
     async def read(self, instance, now: float | None = None) -> int:
         """Read the new lines of an instance's log and write their counts; the lines read."""
         key = instance.key
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
+        async with self.lock(key):
             now = now if now is not None else time.time()
             cursor = self.load_cursor(key)
             state = source(instance, self.role_state)
@@ -304,6 +310,11 @@ class InstanceLog:
                 self.save_cursor(key, {**cursor, "at": int(now), "state": NO_FILE})
                 return 0
             where = {k: cursor.get(k) for k in ("container", "inode", "pos") if cursor.get(k) is not None}
+            # a history that arrived from another machine (instancemonitor.ARRIVED, AD-019 slice 5): the container
+            # here is read from its start, the instance's whole life on this machine (no container has that id)
+            arrived = bool(cursor.get(ARRIVED)) and not where and instance.restart.type == "compose"
+            if arrived:
+                where = {"container": ARRIVED_CONTAINER, "inode": 1, "pos": 0}
             try:
                 if instance.restart.type == "compose":
                     lines, where, gap, more = await read_compose(instance, where)
@@ -318,7 +329,9 @@ class InstanceLog:
                 self.reads[key] = {"at": int(now), "state": UNREADABLE}
                 self.save_cursor(key, {**cursor, "at": int(now), "state": UNREADABLE})
                 return 0
-            first = not any(cursor.get(k) for k in ("inode", "container"))
+            first = not arrived and not any(cursor.get(k) for k in ("inode", "container"))
+            if arrived and gap == "recreated":
+                gap = None
             counter = odoolog.Counter(span=300)
             for line in lines:
                 counter.line(line)
