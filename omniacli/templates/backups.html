@@ -209,6 +209,15 @@
     destDown: {{ _("{name} does not answer ({why}): its copies are not here. The backups on the machines are.") | tojson }},
     destDownHidden: {{ _("Off site does not answer: its copies are not here. The backups on the machines are.") | tojson }},
     destSlow: {{ _("still read after 5 seconds") | tojson }},
+    // a machine that does not answer, its copies read here from the destinations kept for it (UX-016 §7, AD-016 §16.5)
+    stoppedDown: {{ _("{name} does not answer ({why}): here are its {n} copies off site, read from {names}.") | tojson }},
+    stoppedNone: {{ _("{name} does not answer ({why}): no copy off site of its instances in {names}.") | tojson }},
+    stoppedTitle: {{ _("Read now from the destinations this panel keeps for {name}, nothing kept here. While it does not answer, nothing rotates its copies.") | tojson }},
+    notKept: {{ _("Its copies are in its destinations: switch on «Keep its destinations here…» on the Links page to see them here when it does not answer.") | tojson }},
+    machineUnknown: {{ _("Machine ?") | tojson }},
+    machineUnknownTitle: {{ _("{name} does not answer: whether the file is still there is not known") | tojson }},
+    stoppedDownloadTitle: {{ _("Downloads the backup to this computer, read from {dest} and decrypted by this panel while it arrives, nothing written on its disk; the download fails if the copy is not whole or not the one its facts say") | tojson }},
+    stoppedRestore: {{ _("Restoring a copy of a machine that does not answer onto another server is not in this release yet: download it, or bring the machine back") | tojson }},
     fetch: {{ _("Bring back here") | tojson }},
     fetchTitle: {{ _("Brings the copy back among the backups of this machine, decrypted, and checks its SHA-256 against the one written with it: a job. Then it is restored or downloaded from here.") | tojson }},
     removeAlso: {{ _("also the copy in {names} (it cannot be recovered)") | tojson }},
@@ -305,7 +314,8 @@
   const dateOnly = (iso) => whenText(iso).slice(0, 10);
 
   function rowsOf(machine, data) {
-    const base = machine.link ? `/links/${encodeURIComponent(machine.link)}` : "";
+    // the rows of a machine that does not answer come from this panel, never through its link
+    const base = machine.link && !data.stopped ? `/links/${encodeURIComponent(machine.link)}` : "";
     // the address without its scheme, as Instances writes it (a site there is https://...)
     return (data.rows || []).map((r) => ({...r, machine, base, label: String(r.label || "").replace(/^[a-z]+:\/\//, "").replace(/\/$/, ""),
       text: [r.label, r.server, r.workspace || "", machine.name, r.file || "", r.version || "", r.database || ""].join(" ").toLowerCase()}));
@@ -330,7 +340,11 @@
       b.addEventListener("click", () => bringBack(r, b));
       items.append(b);
     }
-    if (!r.imported) {
+    if (r.stopped) {
+      const dest = ((r.places || {}).offsite || []).map((p) => p.destination).join(", ");
+      items.append(el("a", {class: "button small", href: r.download, download: r.file, title: fill(T.stoppedDownloadTitle, {dest})}, T.download),
+        el("span", {title: T.stoppedRestore}, el("button", {type: "button", class: "small", disabled: "", title: T.stoppedRestore}, T.stage)));
+    } else if (!r.imported) {
       items.append(r.download ? el("a", {class: "button small", href: r.base + r.download, download: r.file, title: T.downloadTitle}, T.download)
         : el("span", {title: r.download_refused}, el("button", {type: "button", class: "small", disabled: "", title: r.download_refused}, T.download)));
     }
@@ -378,7 +392,9 @@
     const places = r.places;
     if (!places) return el("td", {class: "bk-where"});
     const pills = [];
-    if (places.machine && places.machine.present) {
+    if (places.machine && places.machine.present === null) {
+      pills.push(el("span", {class: "bk-place wait", title: fill(T.machineUnknownTitle, {name: r.machine.name})}, T.machineUnknown));
+    } else if (places.machine && places.machine.present) {
       pills.push(el("span", {class: "bk-place here", title: r.machine.name ? fill(T.onMachineTitle, {name: r.machine.name}) : T.onMachineHidden}, T.onMachine, omniaIcon("check")));
     }
     for (const p of places.offsite || []) pills.push(offPill(r, p));
@@ -424,7 +440,22 @@
       const data = found[m.name];
       const label = m.name || T.theServer;
       if (!data) { extra.push(machineRow(m, T.waiting.replace("{name}", label))); continue; }
-      if (data.error) { extra.push(machineRow(m, (data.older ? T.older : T.down).replace("{name}", label).replace("{why}", data.error), true)); continue; }
+      if (data.error && data.stopped) {
+        // its copies off site, read here: a row saying so, then its backups among the others (UX-016 §7)
+        const names = (data.destinations || []).map((d) => d.destination).join(", ") || "—";
+        const row = machineRow(m, fill(data.count ? T.stoppedDown : T.stoppedNone, {name: label, why: data.error, n: data.count, names}), true);
+        row.title = fill(T.stoppedTitle, {name: label});
+        row.dataset.stopped = "1";
+        extra.unshift(row);
+        all = all.concat(rowsOf(m, data));
+        for (const d of data.destinations || []) {
+          if (d.state !== "error") continue;
+          extra.push(el("tr", {class: "bk-machine down", "data-destination-row": d.destination},
+            el("td", {colspan: SERVER_COLUMN ? 7 : 6}, fill(T.destDown, {name: d.destination, why: d.error}))));
+        }
+        continue;
+      }
+      if (data.error) { extra.push(machineRow(m, (data.older ? T.older : T.down).replace("{name}", label).replace("{why}", data.error) + (data.not_kept ? " " + T.notKept : ""), true)); continue; }
       all = all.concat(rowsOf(m, data));
       ok += (data.tonight || {}).ok || 0; bad += (data.tonight || {}).failed || 0;
       // a destination that does not answer: one row, the others are there (UX-016 §10)

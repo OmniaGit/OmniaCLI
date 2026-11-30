@@ -66,6 +66,10 @@ SENSITIVE_READS = {
 AUDITED_BY_ROUTE = frozenset({
     "/backups/{server}/{role}/{name}",  # download, with the file
     "/api/pullers/{name}/files/{file}",  # download, with the file
+    # a machine that does not answer (AD-016 §16.5): every listing of its destinations with the credentials kept here
+    # and every download of a copy (its start, its end whole or not), with on_behalf
+    "/offsite-copies/{link_name}/{destination}/{server}/{role}/{file}",
+    "/api/v1/links/{name}/copies",
     "/mcp",  # every MCP call, with its method and tool
     "/api/v1/instances/{server}/{role}/backups/{file}",  # download (REST API), with the file
     # a placed instance's page or answer asked of its host (AD-014): logged as the route it asks there would be

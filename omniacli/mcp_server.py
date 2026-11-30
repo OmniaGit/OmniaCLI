@@ -160,6 +160,7 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
                                       "identity_reconcile")},
               # the destinations of a linked machine kept on the central panel (AD-016 §16.4): its admins only
               "link_destinations_status": "admin", "keep_link_destinations": "admin",
+              "link_offsite_copies": "admin",
               # the portal's names and its passkeys' domain (AD-018 slice 3): the machine's admins only
               **{t: "admin" for t in ("portal_status", "portal_publish", "portal_passkeys",
                                       "portal_panel_second_factor")}}
@@ -168,7 +169,7 @@ CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_b
                  "agent_relay_status", "agent_relay_publish", "agent_relay_remove", "link_relay",
                  "identity_import_status", "identity_import", "identity_import_delete", "identity_home",
                  "identity_pass", "identity_return", "identity_factor_link", "identity_reconcile",
-                 "link_destinations_status", "keep_link_destinations"}
+                 "link_destinations_status", "keep_link_destinations", "link_offsite_copies"}
 # the tools that change something: a write in the rate limit of a token (apiguard.RateLimiter)
 WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "restart_instance", "start_instance",
                "stop_instance", "run_action", "verify_backup", "full_archive", "stop_job", "update_production",
@@ -1265,6 +1266,27 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         deleted. confirm = the link's name. Ask the user before: on a
         customer's machine only after the customer agreed."""
         return await link_destinations(ctx, "switch", link, confirm=confirm, on=on)
+
+    @server.tool()
+    async def link_offsite_copies(link: str, ctx: Context) -> dict:
+        """(admin token of the central panel) The copies off site of the
+        machine of link when it does not answer (AD-016): this panel lists
+        the destinations it keeps for it (5 s each, nothing kept) and says
+        the backups of its instances found there with their facts (server,
+        role, file, time, kind, size, the destinations holding each, and
+        download: the page's address of the decrypted download). answers:
+        true and no rows when the machine answers. In the access log. Never a
+        setting, a secret, a key or a path."""
+        if api.get("offsite_stopped") is None:
+            raise ToolError("This OmniaCLI reads no copies of linked machines through MCP")
+        if token_of(ctx) is None:
+            raise ToolError("forbidden: the copies of a machine are read on the central panel, not through a link")
+        if settings.token_servers(token_of(ctx)):
+            raise ToolError("forbidden: this token reaches some servers only, and this is the central panel's")
+        code, data = await api["offsite_stopped"](link, as_principal(ctx), "")
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
 
     @server.tool()
     async def identity_import_status(link: str, ctx: Context) -> dict:

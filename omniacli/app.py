@@ -57,7 +57,7 @@ from . import (backupcheck, backupchoices, checks, deployhooks, destinations, en
                workspaceops)
 from .accesslog import REQUEST as AUDIT_REQUEST, AccessLog
 from .accesslog import numbered as access_files
-from . import audit, centralbackup, identityimport, identitypass, offsitecentral, remotehome, siem
+from . import audit, centralbackup, identityimport, identitypass, offsitecentral, offsitestopped, remotehome, siem
 from . import apiguard, apiv1
 from .apiguard import ApiError
 from . import i18n, loginas, machines, modulecatalog, pgreport, pgtuning, stagings, workspaceweb
@@ -158,7 +158,7 @@ from .config import (
 from .jobs import FINISHED, INTERRUPTED, STARTED as JOBS_STARTED, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, needs_vector, restore_fetched,
                          vector_refusal)
-from .pullcrypto import new_key
+from .pullcrypto import PullerCryptoError, new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .monitor import FILE as MONITOR_FILE, Monitor
 from . import logtail
@@ -1770,6 +1770,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "identity": lambda *a, **k: api_hooks["identity"](*a, **k),
                                              # the destinations of a linked machine kept here (AD-016 §16.4)
                                              "offsite_link": lambda *a, **k: api_hooks["offsite_link"](*a, **k),
+                                             # a machine stopped: its copies from the destinations kept here (§16.5)
+                                             "offsite_stopped": lambda *a, **k: api_hooks["offsite_stopped"](*a, **k),
                                              # the portal's names and its passkeys' domain (AD-018 slice 3)
                                              "portal": lambda *a, **k: api_hooks["portal"](*a, **k),
                                              # AD-014 §6: a tool on an instance placed elsewhere asked there, and
@@ -19552,6 +19554,129 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return identity_answer(request, *await kept_act("switch", name, me, f"manual: {me}", central_ip(request),
                                                         payload))
 
+    # --- a machine stopped (AD-016 §16.5, slice 5; offsitestopped.py) ------------------------------------------------
+    # When a linked machine whose destinations are kept here does not answer, this panel lists those destinations
+    # itself (once each, together, 5 s each, never kept: AD-017 8.4) and makes rows «Machine ?» of the copies of its
+    # instances that have their facts; one of them is downloaded decrypted while it arrives, never a file on this disk.
+    # This panel's admins only (kept_refusal); every use of the credentials kept is in the access log with on_behalf.
+
+    # when the list of a link has not answered within this, the listing of its destinations starts beside it: a machine
+    # that does not answer at all (LIST_TIMEOUT) has its rows within STOPPED_AFTER + offsitestopped.LIST_WAIT seconds
+    STOPPED_AFTER = 2.0
+
+    def stopped_used(me: Principal, ip: str, link: str, names, why: str) -> None:
+        access_log.record("read", me.kind, me.name, ip,
+                          (f"the copies off site of {link} listed in {', '.join(names) or 'no destination'} with the "
+                           f"credentials kept here: {link} does not answer ({why})")[:300],
+                          on_behalf=me.name, server=link, what="credentials of a linked machine's destinations")
+
+    async def stopped_copies(link: str, me: Principal, ip: str, why: str, listing=None) -> dict | None:
+        """The rows of link's copies off site (offsitestopped.said_rows), or None when its destinations are not kept
+        here. listing: the task already listing them (STOPPED_AFTER)."""
+        record = offsite_store.load(link)
+        if record is None:
+            if listing is not None:
+                listing.cancel()
+            return None
+        listings = await (listing if listing is not None else offsitestopped.list_kept(record))
+        stopped_used(me, ip, link, sorted(listings), why)
+        found = offsitestopped.said_rows(record, listings, link)
+        return {**found, "read_at": (record.get("read") or {}).get("at") or ""}
+
+    async def stopped_act(name: str, me: Principal, ip: str) -> tuple[int, dict]:
+        """The copies of the machine of link name as REST and MCP ask them: {link, answers: true} when it answers (its
+        own list says where its backups are), else its rows from the destinations kept here."""
+        refused = kept_refusal(me)
+        if refused is not None:
+            return refused
+        link = settings.link_targets.get(name)
+        if link is None:
+            return 404, {"error": f"No link {name}", "code": "not_found"}
+        if not offsite_store.on(name):
+            return 409, {"error": f"The destinations of {name} are not kept on this panel: its copies off site are "
+                                  "read from here only with its switch on (Links)", "code": "not_kept"}
+        found = await probe_link(link, me.name, "admin")
+        if found["ok"]:
+            return 200, {"link": name, "answers": True}
+        rows = await stopped_copies(name, me, ip, str(found.get("error") or "it does not answer"))
+        if rows is None:
+            return 409, {"error": f"The destinations of {name} are not kept on this panel", "code": "not_kept"}
+        return 200, {"link": name, "answers": False, "error": str(found.get("error") or ""), **rows}
+
+    api_hooks["offsite_stopped"] = stopped_act
+
+    @app.get("/offsite-copies/{link_name}/{destination}/{server}/{role}/{file}")
+    async def stopped_download(request: Request, link_name: str, destination: str, server: str, role: str, file: str,
+                               me: Principal = Depends(current_user)):
+        """A copy off site of a machine that does not answer, downloaded decrypted while it arrives (AD-016 §16.5):
+        nothing on this panel's disk; the connection ends before the end when a chunk does not open or the whole is
+        not the SHA-256 and size of its facts (the browser has a download failed)."""
+        lang = request_language(request)
+        ip = central_ip(request)
+
+        def refused(code: int, text: str) -> JSONResponse:
+            return JSONResponse({"error": i18n.tr(lang, text)}, status_code=code, headers={"Cache-Control": "no-store"})
+        refusal_found = kept_refusal(me)
+        if refusal_found is not None:
+            return refused(refusal_found[0], refusal_found[1]["error"])
+        link = settings.link_targets.get(link_name)
+        record = offsite_store.load(link_name) if link is not None else None
+        if record is None:
+            return refused(404, f"No copy of the destinations of {link_name} on this panel")
+        answer = await probe_link(link, me.name, "admin")
+        if answer["ok"]:
+            return refused(409, f"{link_name} answers: download the backup from its own row")
+        # the credentials kept are used from here on: every way this ends is in the access log, with on_behalf
+        try:
+            dest, facts = await offsitestopped.facts_of(record, destination, server, role, file)
+            body = offsitestopped.decrypted(dest, server, role, file, facts)
+            # the first piece before the answer starts: a copy that cannot be read at all is an error said, not a
+            # download that fails
+            try:
+                first = await body.__anext__()
+            except StopAsyncIteration:
+                first, body = b"", None
+        except offsitestopped.Refused as exc:
+            access_log.record("download", me.kind, me.name, ip, f"{link_name}: {server}/{role}/{file} from "
+                                                                f"{destination} refused: {exc}"[:300],
+                              on_behalf=me.name, server=link_name, status=409)
+            return refused(409, str(exc))
+        except (JobFailed, PullerCryptoError) as exc:
+            access_log.record("download", me.kind, me.name, ip, f"{link_name}: {server}/{role}/{file} from "
+                                                                f"{destination} failed: {exc}"[:300],
+                              on_behalf=me.name, server=link_name, status=502)
+            return refused(502, f"{file} could not be read from {destination}: {exc}")
+        access_log.record("download", me.kind, me.name, ip,
+                          f"{link_name}: {server}/{role}/{file} from {destination}, decrypted here while it arrives "
+                          f"({facts['size']} bytes): {link_name} does not answer"[:300],
+                          on_behalf=me.name, server=link_name, what="a copy off site of a linked machine")
+
+        async def stream():
+            try:
+                if first:
+                    yield first
+                if body is not None:
+                    async for piece in body:
+                        yield piece
+            except BaseException as exc:
+                text = str(exc) or type(exc).__name__
+                access_log.record("download", me.kind, me.name, ip,
+                                  f"{link_name}: {server}/{role}/{file} from {destination} ended before its end: "
+                                  f"{text}"[:300], on_behalf=me.name, server=link_name, status=502, context=False)
+                raise
+            finally:
+                if body is not None:
+                    await body.aclose()
+            access_log.record("download", me.kind, me.name, ip,
+                              f"{link_name}: {server}/{role}/{file} from {destination} downloaded whole, its SHA-256 "
+                              "the one of its facts"[:300], on_behalf=me.name, server=link_name, context=False)
+        # Content-Length is what makes an answer ended early a download failed: without it the middleware ends a
+        # chunked answer cleanly and the browser would keep a shorter file as whole (the stand-ins, 30/11/2026)
+        return StreamingResponse(stream(), media_type="application/zip" if file.endswith(".zip") else
+                                 "application/octet-stream",
+                                 headers={"Content-Length": str(facts["size"]), "Cache-Control": "no-store",
+                                          "Content-Disposition": f'attachment; filename="{file}"'})
+
     # --- the lists of every machine: Instances and Backups (docs/ux/UX-008 §4) --
     # this machine's lists, and each link's asked through it, one request a
     # machine (the page asks them all at once: one that does not answer is a
@@ -19763,13 +19888,44 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             states = destination_states(request, me, *listed)
             return {"name": shown_name(me), "link": "", **found, "links": listed_links(me),
                     "destinations": states, "places_pending": any(d["state"] == "reading" for d in states)}
-        found, why = await link_list(request, me, link, "/api/backups" + ("?wait=1" if wait else ""))
+        # a machine whose destinations are kept here: its copies are listed from them when it does not answer, the
+        # listing started beside the list once that has not answered within STOPPED_AFTER (AD-016 §16.5)
+        stops = link in listed_links(me) and kept_refusal(me) is None and offsite_store.on(link)
+        asked = asyncio.ensure_future(link_list(request, me, link, "/api/backups" + ("?wait=1" if wait else "")))
+        listing = None
+        if stops:
+            await asyncio.wait({asked}, timeout=STOPPED_AFTER)
+            record = offsite_store.load(link) if not asked.done() else None
+            if record is not None:
+                listing = asyncio.ensure_future(offsitestopped.list_kept(record))
+        try:
+            found, why = await asked
+        except BaseException:
+            if listing is not None:
+                listing.cancel()
+            raise
         if found is not None and not (isinstance(found, dict) and isinstance(found.get("rows"), list)):
             found, why = None, "it did not answer a list"
+        if found is not None and listing is not None:
+            listing.cancel()
         if found is None:
-            return {"name": link, "link": link, "error": i18n.tr(request_language(request), why),
+            lang = request_language(request)
+            said = {"name": link, "link": link, "error": i18n.tr(lang, why),
                     # it answers, it is only older than this list
                     "older": why == LINK_LIST_OLDER}
+            if stops and why != LINK_LIST_OLDER:
+                copies = await stopped_copies(link, me, central_ip(request), why, listing)
+                if copies is not None:
+                    said.update(stopped=True, rows=copies["rows"], count=copies["count"],
+                                destinations=[{**d, "error": i18n.tr(lang, d["error"])} for d in copies["destinations"]],
+                                tonight={})
+            elif listing is not None:
+                listing.cancel()
+            if why != LINK_LIST_OLDER and link in listed_links(me) and kept_refusal(me) is None \
+                    and not offsite_store.on(link):
+                # this panel does not know its destinations: where its copies are read from, next time
+                said["not_kept"] = True
+            return said
         return {"name": link, "link": link, "rows": found["rows"], "tonight": found.get("tonight") or {},
                 **{k: found[k] for k in ("destinations", "places_pending") if k in found}}
 
@@ -34447,6 +34603,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def api_link_destinations(request: Request, name: str = PathParam(description="The link's name (Links page)"),
                                     me: Principal = Depends(api_token)):
         return api_central_answer(request, *await kept_act("status", name, me, f"api: {me}", api_ip(request)))
+
+    @api_router.get(P + "/links/{name}/copies", summary="The copies off site of a machine that does not answer",
+                    description="AD-016 §16.5: when the linked machine does not answer and its destinations are kept "
+                                "here, this panel lists them itself (5 s each, nothing kept) and says the backups of its "
+                                "instances found there with their facts: server, role, file, time, kind, size and the "
+                                "destinations holding each (places: machine present null, «Machine ?»), with download, "
+                                "the page's address of the decrypted download. answers: true and no rows when it "
+                                "answers. Each listing is in the access log. Never a setting, a secret, a key or a path.")
+    async def api_link_copies(request: Request, name: str = PathParam(description="The link's name (Links page)"),
+                              me: Principal = Depends(api_token)):
+        return api_central_answer(request, *await stopped_act(name, me, api_ip(request)))
 
     @api_router.post(P + "/links/{name}/destinations", summary="Keep a machine's destinations here, or no more",
                      description="on: true, this panel keeps a copy of the linked machine's backup destinations with "

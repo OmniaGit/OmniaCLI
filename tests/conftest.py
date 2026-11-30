@@ -139,9 +139,17 @@ def no_rclone_for_the_lists(monkeypatch, request):
     from omniacli import offsite
     from omniacli.jobs import JobFailed
 
+    from omniacli import offsitestopped
+
     async def no_rclone(dest):
         raise JobFailed("no rclone in the tests")
+
+    async def no_cat(dest, folder, name):
+        raise JobFailed("no rclone in the tests")
+        yield b""  # noqa: unreachable - an async generator, as offsitestopped.cat
     monkeypatch.setattr(offsite, "list_all", no_rclone)
+    # a machine stopped (AD-016 slice 5): the central panel's reading of a copy, never the real rclone either
+    monkeypatch.setattr(offsitestopped, "cat", no_cat)
 
 
 @pytest.fixture(autouse=True)

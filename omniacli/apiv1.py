@@ -127,6 +127,8 @@ V1_DESTINATION_TOOLS = {
 V1_LINK_DESTINATION_TOOLS = {
     ("GET", "/api/v1/links/{name}/destinations"): ("link_destinations_status",),
     ("POST", "/api/v1/links/{name}/destinations"): ("keep_link_destinations",),
+    # a machine that does not answer: its copies read from the destinations kept here (AD-016 §16.5, slice 5)
+    ("GET", "/api/v1/links/{name}/copies"): ("link_offsite_copies",),
 }
 V1_TOOLS = {**V1_WORKSPACE_TOOLS, **V1_MACHINE_TOOLS, **V1_CENTRAL_TOOLS, **V1_RELAY_TOOLS, **V1_IDENTITY_TOOLS,
             **V1_PORTAL_TOOLS, **V1_DESTINATION_TOOLS, **V1_LINK_DESTINATION_TOOLS}
