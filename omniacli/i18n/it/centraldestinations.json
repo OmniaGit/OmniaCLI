@@ -16,8 +16,8 @@
  "This panel keeps a copy of the backup destinations of this machine, with their passwords and keys, read through the link now and when they change: if the machine stops, its backups off site can be restored elsewhere. For a customer's machine, only after the customer agreed.": "Questo pannello tiene una copia delle destinazioni dei backup di questa macchina, con le password e le chiavi, letta dal collegamento adesso e quando cambiano: se la macchina si ferma, i suoi backup fuori sede si ripristinano altrove. Per la macchina di un cliente, solo dopo il suo sì.",
  "This panel stops keeping the backup destinations of this machine: its copy here, with the passwords and keys, is deleted. The machine and its copies off site are not touched.": "Questo pannello smette di tenere le destinazioni dei backup di questa macchina: la sua copia qui, con le password e le chiavi, si cancella. La macchina e le sue copie fuori sede non si toccano.",
  "on: true or false": "on: true o false",
- "read {when}": "letta il {when}",
- "{count} keys superseded": "{count} chiavi superate",
+ "read {when}": "lette il {when}",
+ "Keys superseded: {count}": "Chiavi superate: {count}",
  "{name} answered a snapshot this panel does not take: {why}": "{name} ha risposto un'istantanea che questo pannello non prende: {why}",
  "{name} has no snapshot of its destinations: its OmniaCLI is older, update it first": "{name} non ha l'istantanea delle sue destinazioni: il suo OmniaCLI è più vecchio, aggiornalo prima",
  "{name} says no revision of its destinations: its OmniaCLI is older, update it first": "{name} non dice la revisione delle sue destinazioni: il suo OmniaCLI è più vecchio, aggiornalo prima"

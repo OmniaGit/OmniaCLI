@@ -59,7 +59,7 @@
         {% else %}<span class="link-dot">{{ _("To be tried") }}</span>{% endif %}
         <span class="link-detail">{{ tr(s.status.detail) if tunnel and tunnel != "up" else "" }}</span>
         {% set kept = (offsite or {}).get(link.name) %}
-        {% if kept %}<span class="link-detail{{ ' error' if kept.error }}" data-offsite-line>{{ _("Destinations kept here: {count}", count=kept.count) }}{% if kept.superseded %} · {{ _("{count} keys superseded", count=kept.superseded) }}{% endif %}{% if kept.read_at %} · {{ _("read {when}", when=kept.read_at | moment) }}{% endif %}{% if kept.error %}<br>{{ tr(kept.error) }}{% endif %}</span>{% endif %}</td>
+        {% if kept %}<span class="link-detail{{ ' error' if kept.error }}" data-offsite-line>{{ _("Destinations kept here: {count}", count=kept.count) }}{% if kept.superseded %} · {{ _("Keys superseded: {count}", count=kept.superseded) }}{% endif %}{% if kept.read_at %} · {{ _("read {when}", when=kept.read_at | moment) }}{% endif %}{% if kept.error %}<br>{{ tr(kept.error) }}{% endif %}</span>{% endif %}</td>
       <td><div class="actions" style="margin: 0; justify-content: flex-end; flex-wrap: nowrap">
         <button type="button" class="small" data-test title="{{ _('Asks the other instance who you are there: it answers with its version and the role you have. It changes nothing. With SSH, it first looks whether the tunnel is up.') }}">{{ _("Try") }}</button>
         {% if offsite is defined and not prefix %}<button type="button" class="small{{ ' danger' if (offsite or {}).get(link.name) }}" data-offsite="{{ 'on' if (offsite or {}).get(link.name) else 'off' }}"

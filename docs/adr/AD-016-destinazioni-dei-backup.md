@@ -518,6 +518,71 @@ Fetta 3, «Fatti e colonna Dove», sul ramo `ad016-s3-facts` da `0cd8390` (fetta
   dell'elenco (≤ 10 minuti). Le copie fatte dal rilascio di prima dopo `facts_since` (un ritorno indietro) non hanno
   fatti: non sono presenti e la rotazione non le tocca.
 
+## Com'è nel codice (fetta 4)
+
+Fetta 4, «Il centrale conosce le destinazioni», sul ramo `ad016-s4-central` da `e80e3ab` (fette 2 e 3 non ancora in
+`carlo_dev_2026`).
+
+- **Il modulo.** `offsitecentral.py`: l'istantanea e la revisione (lato macchina), il controllo dell'istantanea, la
+  fusione con le chiavi superate, quello che se ne dice e i file (lato centrale).
+- **L'export.** `GET /api/offsite/v1/snapshot` sulla macchina (`offsitecentral.API`): id della macchina, destinazioni
+  intere (impostazioni, segreti, chiave), predefinita, scelte, inventario delle istanze (server, ruolo, workspace,
+  produzione, staging, versione di Odoo); nessuna copia. Risponde solo al collegamento con ruolo admin dopo
+  `X-OmniaCLI-Role-Cap` (`offsite_link_only`), `Cache-Control: no-store`, ogni lettura nel registro con `on_behalf`
+  (`identity_read`, ora con il suo `check`). Il proxy `/links/<m>/` rifiuta `api/offsite` con 404 come `api/identity` e
+  `api/pages` (anche `..` e `%6F`). Nessun gemello REST/MCP.
+- **`offsite_revision`** in `/api/info`, detto solo a un collegamento: SHA-256 di predefinita, scelte, destinazioni e
+  istanze (senza la versione di Odoo). Un segreto ci entra solo come HMAC con chiave la chiave stessa della
+  destinazione (256 bit casuali), la chiave solo con la sua impronta: cambia con una password o una chiave cambiata e
+  non dice nessuna delle due. Ricalcolato quando cambia il file o l'elenco delle istanze. **Scelta mia**: le istanze
+  nella revisione (l'ADR diceva predefinita, scelte e destinazioni), così un'istanza nuova arriva al centrale col
+  giro dopo.
+- **Il centrale.** `machine-destinations/<link>.json` in `/var/lib/omniacli` (600, cartella 700): **il file è
+  l'interruttore**; spento, si cancella. Sul centrale si rilegge (`offsite_refresh`): ogni 10 minuti (`offsite_loop`,
+  ogni `OFFSITE_TICK` 60 s guarda chi ha più di `READ_EVERY`) se `offsite_revision` è cambiata; subito, prima della
+  risposta, dopo una scrittura riuscita attraverso il collegamento (`OFFSITE_WRITES`: salva, elimina, predefinita,
+  destinazione di un'istanza, pianificazione del backup; pagine, REST della macchina, e `call_linked` con
+  `set_default_destination`/`set_instance_destination`). Una lettura fallita lascia la copia com'era e dice il motivo
+  (`read.error`, nel registro come `failed`); un'istantanea fuori forma (`offsitecentral.checked`) si rifiuta intera.
+  Una lettura che finisce dopo lo spegnimento non riscrive il file. Un collegamento eliminato cancella la copia, uno
+  rinominato la sposta.
+- **Le chiavi che cambiano** (`merge`): ogni (destinazione, chiave) con impronta, prima e ultima volta vista. Una chiave
+  superata di una destinazione della macchina (rifatta, o tolta) resta 396 giorni dall'ultima volta vista; una
+  destinazione di un workspace uscita dall'istantanea si cancella subito con tutte le sue chiavi. `keys_for` dà le
+  chiavi da provare per una copia (quella di adesso, poi le superate dello stesso posto, la più nuova prima): è per le
+  fette 5-6.
+- **L'interruttore.** Pagina Collegamenti, «Tieni qui le destinazioni…» / «Non tenere più le destinazioni…» con il
+  nome scritto (`omniaTypeName`), la riga «Destinazioni tenute qui: N · Chiavi superate: N · lette il …» o il motivo;
+  `GET|POST /api/link-destinations/{name}`; REST `GET|POST /api/v1/links/{name}/destinations` (`confirm`, `on`); MCP
+  `link_destinations_status`, `keep_link_destinations`. Admin del centrale o suo token admin, mai un CI, un
+  workspace, un collegamento (`kept_act`, `kept_refusal`). Nel registro: acceso, spento, ogni lettura con le
+  destinazioni aggiunte, superate, revocate, scadute (solo nomi). Il modello della pagina Collegamenti prende
+  `offsite` (conteggi e momenti, nessun segreto), un'aggiunta in `agent_api` 4; il pulsante si disegna solo senza
+  prefisso (mai sulla pagina di un'altra macchina disegnata qui).
+- **Backup cifrato e purge.** Slot `machine_destinations` (cartella) in `centralbackup.INVENTORY`, ripristinato 600 in
+  una cartella 700; `postrm` toglie `/var/lib/omniacli/machine-destinations`.
+- **Prova.** `tests/test_offsite_central.py` (11 test; il file non si carica su `e80e3ab`).
+- **Il lab (30/11/2026).** lab3 centrale e lab4 macchina col codice del ramo, due SFTP usa e getta (`s4-sftp-a`,
+  `s4-sftp-ws`), Playwright come admin di lab3 (schermate in `scratchpad/ad016s4/`):
+  - acceso con il nome alle 18:30:31: file 600 in cartella 700, la password di `sftp-a` dentro (1 volta), nel
+    registro di lab4 `GET /api/offsite/v1/snapshot -> 200 for admin`;
+  - `sftp-b` creata su lab4 direttamente alle 18:30:50, sul centrale alle 18:40:45 (9 min 55 s, «its revision, every
+    10 minutes», `for offsite-round` nel registro di lab4);
+  - attraverso il collegamento (la pagina Destinazioni di lab4 disegnata da lab3): `sftp-ws` di `acme` eliminata,
+    tolta dalla copia subito (revocata, nessuna chiave tenuta); `sftp-b` eliminata e rifatta con un'altra chiave:
+    la nuova corrente e la vecchia superata fino al 31/12/2027; ogni risposta in 0,10-0,11 s con la copia già
+    aggiornata;
+  - `/links/lab4/api/offsite/v1/snapshot`, con `..` e con `%6F`: 404;
+  - backup cifrato del centrale (verso `s4-sftp-a`): lo slot c'è (`lab4.json`), la password non si legge nel `.occb`,
+    il ripristino in una cartella nuova rimette il file identico byte per byte, 600 in 700;
+  - spento con il nome: il file sparisce, nel registro «no more kept»;
+  - per valore (3 password e le chiavi delle destinazioni, correnti e superate): 0 in registri, job, cronologia delle
+    pianificazioni e journal di lab3 e lab4, e nelle pagine e risposte lette dal browser.
+- **Resta per le fette dopo.** Le righe del centrale dalle destinazioni di una macchina ferma e «Scarica» (fetta 5),
+  il ripristino altrove con le credenziali nel corpo (fetta 6): leggono `Store.load` e `keys_for`, e il loro uso va
+  nel registro con `on_behalf` (vincolo 6). Il trattamento dei dati prima di accendere l'interruttore su macchine di
+  clienti resta da verificare («Non verificato»).
+
 ## 11. Alternative scartate
 
 - **B. Il centrale fa le copie.** Ogni notte 16 GB passerebbero dal VPS, e senza centrale niente andrebbe fuori sede, contro AD-017 17.4 e AD-018 18.7.1.
