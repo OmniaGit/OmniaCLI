@@ -126,7 +126,7 @@ PAGES = (
     Page("own_log", r"omniacli/log", "own_log.html", ("log_file",)),
     Page("instances", r"instances", "instances.html",
          ("here_name", "links", "quick_instance", "open_in_rows", "ni_links")),
-    Page("backups", r"backups", "backups.html", ("here_name", "links", "upload_here", "upload_links")),
+    Page("backups", r"backups", "backups.html", ("here_name", "links", "upload_here", "upload_links", "restore_links")),
     Page("machines", r"machines", "machines.html",
          ("provision_key", "package_url", "link_user", "machines", "groups")),
     Page("discover", r"config/discover", "discover.html", ("roles",)),

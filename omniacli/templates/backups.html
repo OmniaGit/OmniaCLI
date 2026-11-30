@@ -176,7 +176,7 @@
   const MACHINES = [{name: {{ here_name | tojson }}, link: ""}, ...{{ links | tojson }}.map((name) => ({name, link: name}))];
   const UPLOAD_HERE = {{ upload_here | tojson }}, UPLOAD_LINKS = {{ upload_links | tojson }};
   // the machines whose destinations are kept here: a copy of theirs is made an instance on another one (AD-016 §16.6)
-  const RESTORE_LINKS = {{ restore_links | tojson }};
+  const RESTORE_LINKS = {{ (restore_links or []) | tojson }};
   const NAME = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
   const T = {
     backup: {{ _("{n} backup") | tojson }}, backups: {{ _("{n} backups") | tojson }},

@@ -70,6 +70,9 @@ AUDITED_BY_ROUTE = frozenset({
     # and every download of a copy (its start, its end whole or not), with on_behalf
     "/offsite-copies/{link_name}/{destination}/{server}/{role}/{file}",
     "/api/v1/links/{name}/copies",
+    # a copy of it restored on another machine (AD-016 §16.6): the plan's facts read with the credentials kept here,
+    # sent to the machines, with on_behalf
+    "/api/offsite-restore",
     "/mcp",  # every MCP call, with its method and tool
     "/api/v1/instances/{server}/{role}/backups/{file}",  # download (REST API), with the file
     # a placed instance's page or answer asked of its host (AD-014): logged as the route it asks there would be
