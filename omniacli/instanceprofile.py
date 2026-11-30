@@ -197,7 +197,9 @@ class Profiling:
         base = (web_url or "").rstrip("/")
         profiles = [{"id": int(r[0]), "created": r[1], "name": r[2], "seconds": float(r[3]) if r[3] is not None else None,
                      "queries": r[4], "slowest": slow.get(int(r[0]), [])[:QUERIES],
-                     "speedscope": f"{base}/web/speedscope/{int(r[0])}"} for r in rows]
+                     # Odoo's own view at the instance's address; without one, its path only
+                     "speedscope": f"{base}/web/speedscope/{int(r[0])}" if base else None,
+                     "speedscope_path": f"/web/speedscope/{int(r[0])}"} for r in rows]
         return {"source": None if major is None or major >= FIRST_MAJOR else NO_PROFILER, "major": major,
                 "open": opened, "until": until, "opened": mine or None,
                 # 16 to 18 show the speedscope of a profile only while the window is open (web/controllers/profiling.py)

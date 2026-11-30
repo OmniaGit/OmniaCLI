@@ -241,3 +241,89 @@ Stato: **deciso**.
 - §10.3, la storia segue l'istanza che si sposta: sì.
 - §10.4, quali istanze: produzioni e staging accese.
 - §10.5, gli avvisi per le cause nuove (lenta, errori, posta): **subito**, nella stessa build (contro la raccomandata «dopo»), raggruppati per causa così che un SMTP giù su 12 produzioni sia un avviso solo; ≈ +1 g.
+
+## Dettaglio di una pagina e profilazione (30/11/2026, lab3)
+
+Stato: **costruito** sul branch `monitor-detail`, da `carlo_dev_2026` (`eecc098`). Origine: Carlo, 30/11/2026, sulla sezione Richieste di Massari_Produzione: «cliccando una riga delle pagine più lente si apre il suo dettaglio: quante chiamate, e i parametri passati». Codice: `odoolog.py` (cosa tiene ogni ora), `monitordetail.py` (il dettaglio), `instanceprofile.py` e `composehelper` `pg-profiles` / `pg-profiling` (la profilazione), `app.py`, `apiv1.py`, `mcp_server.py`, `server.html`.
+
+### Le decisioni
+
+1. **Il dettaglio di una riga** lo legge chi vede la tabella oggi: admin della macchina, admin del workspace, sviluppatore; mai l'utente del workspace (P4). Per quel percorso normalizzato e per il periodo scelto:
+   - le chiamate di ogni ora;
+   - la distribuzione dei tempi nelle 12 classi;
+   - le 10 chiamate più lente, ognuna con ora, durata, tempo SQL e numero di query (i campi `perf_info` della riga di werkzeug);
+   - per le righe della 19 che portano `#modello.metodo` (`/xmlrpc/2/object`, `/jsonrpc`, `/web/dataset/call_button` senza percorso), la divisione per modello.metodo.
+   Il frammento si tiene solo quando il percorso non lo dice già. Il client web della 19 chiama `/web/dataset/call_kw/<modello>/<metodo>` e scrive lo stesso frammento in fondo: lì non si tiene. Si tiene solo se ha la forma di un nome del codice (`[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+`).
+2. **Gli indirizzi `.php` restano nella tabella**, perché il server ci ha speso il tempo comunque (Carlo). Accanto all'indirizzo c'è «non di Odoo», e nient'altro.
+3. **Mai query string, IP o testo del cliente.** I percorsi sono normalizzati come oggi. Della chiamata restano quattro numeri: il secondo dell'ora, i ms, i ms in SQL e le query.
+4. **La profilazione è solo dell'admin della macchina.** Non la vede mai un admin del workspace, né P4, né un token di workspace, di sviluppatore o di CI. Non c'è nel DOM né nel JSON, e le sue route non sono in `WORKSPACE_ROUTES`. Funziona così:
+   - si apre da una riga, con «Profila…» e una durata di 15 o 30 minuti, confermata nella pagina con `omniaAsk`;
+   - l'unica scrittura è `base.profiling_enabled_until`, fatta con un'istruzione fissa del helper; il chiamante passa solo un'ora (`2026-11-30T10:15:00`) o `-`;
+   - si chiude da sola all'ora scritta; «Chiudi adesso» rimette il parametro com'era prima;
+   - ogni apertura e chiusura va nel registro, con chi e fino a quando.
+5. **I profili contengono dati del cliente**: l'URL con la sua query string e l'SQL.
+   - Si leggono a richiesta, con query fisse in `READ ONLY`, `statement_timeout` 10 s e `PGCONNECT_TIMEOUT=5`, con la riga JSON per ultima.
+   - OmniaCLI non li conserva mai.
+   - Delle query si prende `query`, cioè senza i parametri (mai `full_query`): le 3 più lente di ogni profilo, tagliate a 300 caratteri.
+   - Il resto (stack, parametri) lo mostra la vista di Odoo, `/web/speedscope/<id>`, e serve un amministratore di Odoo.
+6. **REST e MCP insieme.**
+   - Il dettaglio: `GET /api/v1/instances/{server}/{role}/monitor/page`, `instance_monitor_page`. Fra le capability è `logs`.
+   - La profilazione: `GET …/profiling`, `POST …/profiling/open` e `POST …/profiling/close`; in MCP `profiling_status`, `profiling_open`, `profiling_close`. È in `V1_PROFILING_TOOLS`, `MACHINE_TOOLS` e `NOT_FOR_CI`.
+   - Il registro: le letture sono in `SENSITIVE_READS`; aperture e chiusure hanno la riga «Odoo's profiling of … opened until … UTC (15 minutes)» oltre a quella del POST.
+
+### La profilazione di Odoo, letta nei sorgenti 16-19 e misurata sui loro database
+
+- **Il parametro** è `base.profiling_enabled_until`, uguale in 16, 17, 18 e 19 (`ir_profile.py`, `_enabled_until`). È un'ora UTC scritta «2026-11-30 10:15:00», confrontata come stringa con `str(fields.Datetime.now())`.
+- **L'interruttore della sessione** è `/web/set_profiling` (`auth='public'`) in 16-19. Il menu sviluppatore della 19 chiama `ir.profile.set_profiling` con `call_kw`. In italiano la voce è «Attiva Profiling», e la pagina dice come accenderla in una riga.
+- **Un admin di Odoo senza finestra aperta** riceve l'assistente `base.enable.profiling.wizard`. Un utente qualunque riceve «Profiling is not enabled on this database».
+- **La sessione tiene la sua scadenza.** Chi accende la profilazione si porta in sessione `profile_expiration`, cioè la fine della finestra in quel momento (`http.py`, 16-19).
+  - «Chiudi adesso» impedisce di accenderla a chi non l'ha ancora fatto.
+  - Chi l'ha già accesa resta registrato fino a quell'ora, al più 30 minuti. La pagina lo dice: «Chiusa alle … da …: chi aveva acceso la profilazione la tiene fino alle …».
+- **Il nome di un profilo** è `httprequest.full_path`: l'indirizzo con la query string. Un profilo si assegna alla riga della tabella normalizzando quel nome come i percorsi del log.
+- **Le colonne di `ir_profile`**, viste con `\d ir_profile` sui database fatti da `odoo:16.0`, `17.0`, `18.0` e `19` con `-i base`:
+  - 16, 17 e 18: `id`, `create_date`, `session`, `name`, `duration` (double), `sql_count`, `entry_count`, `init_stack_trace`, `sql`, `traces_async`, `traces_sync`, `qweb`;
+  - 19 aggiunge `cpu_duration` e `others`, e `duration` diventa `numeric`.
+  - `sql` è un JSON di `{query, full_query, start, time, stack}`.
+  - Odoo li cancella dopo 30 giorni (`_gc_profile`). OmniaCLI legge quelli degli ultimi 7 giorni, al più 500 e i più nuovi prima.
+- **Il link a speedscope**: in 16, 17 e 18 `/web/speedscope/<id>` dà 404 quando la finestra è chiusa, e la pagina lo dice. La 19 lo mostra sempre.
+- **La cache dei worker.** Odoo tiene `get_param` in una cache (`ormcache`), quindi un parametro scritto in SQL senza segnale lo vedono solo i worker nuovi. Per questo l'istruzione fa avanzare il segnale della cache, come fa `set_param` a fine richiesta:
+  - la sequenza `base_cache_signaling` in 16;
+  - `base_cache_signaling_default` in 17 e 18;
+  - una riga in `orm_signaling_stable` in 19: è una tabella, non più una sequenza.
+  Il blocco `DO` tocca solo quello che `to_regclass` trova. Misurato su lab3 (19): dopo la chiusura, la stessa sessione dell'utente riceve subito l'assistente, cioè la finestra è chiusa per tutti i worker.
+- **Le istruzioni fisse provate con psql 12, 13, 14, 15, 16, 17 e 18** sui database 16-19: apertura, elenco, query più lente e chiusura. Sono 112 esecuzioni, tutte con uscita 0 e la riga JSON letta. Il parametro torna assente dopo la chiusura, e il segnale avanza di uno a ogni scrittura.
+- **Prima della 15** non c'è `ir_profile`: la pagina dice «Questo Odoo non ha la profilazione», e non si scrive niente (l'apertura prima legge).
+
+### Cosa tiene ogni ora, dentro il tetto di 5 MB
+
+Il tetto per istanza **resta 5 MiB** (`CAP_BYTES`): oltre, si tolgono i giorni più vecchi («Misurato dal…»). Ogni pagina delle 50 tenute per ora passa da `[richieste, ms totali, ms massimi]` a:
+
+- le 12 classi, senza gli zeri in fondo;
+- le chiamate più lente, piatte, quattro numeri ciascuna: secondo dell'ora, ms, ms in SQL, query. Sono 10 per le 10 pagine più lente dell'ora e 1 per le altre 40. L'ora in corso, nel cursore, ne tiene 10 per pagina;
+- la divisione per modello.metodo, al più 5 nomi per pagina (gli altri sommati in «~»), solo dove c'è.
+
+Le 10 chiamate più lente del periodo si leggono fra quelle tenute di ogni ora. Sono esatte per le pagine che nelle loro ore stanno fra le 10 più lente, cioè le righe della tabella. Un'ora in cui la pagina non era fra le 50 tenute è detta «non contata», mai 0. Un'ora con meno di 50 pagine dice 0. Mediana e «1 su 20» si leggono nelle classi e non superano mai la chiamata più lenta, che si conosce.
+
+**Il caso peggiore, calcolato** (`test_the_history_with_the_detail_stays_under_its_cap`): 50 pagine all'ora con tutte le 12 classi piene, 10 chiamate ciascuna e 10 nomi di modello.metodo su 4 di loro. Sono 9,3 KB per ora contro 3,4 KB di prima. Con i punti del carico e le campate del log fanno ≈ 356 KB al giorno, cioè **4,99 MB in 14 giorni**, sotto i 5 MiB. Con 2 chiamate per le 40 pagine meno lente si arrivava a 5,28 MB: per questo sono 1.
+
+**Misurato su lab3** (`acme-odoo`, Odoo 19), con il carico di prova: JSON-2, XML-RPC con `#modello.metodo`, l'azione lenta da 3,4 s e un bot su `/wp-login.php` e `/xmlrpc.php`. Il record delle pagine dell'ora 14 UTC pesa **4.332 byte**. Ha 50 pagine: il carico, le pagine del client web di Odoo usate per la prova e i due `.php`; per 2 pagine c'è la divisione per modello.metodo. Un punto del carico pesa ≈ 166 byte, e così una riga del log (12 righe in 25 minuti). Con questo carico tutto il giorno fanno 288 × 166 + 576 × 166 + 24 × 4.332 ≈ **247 KB al giorno**, cioè ≈ 3,5 MB in 14 giorni. Il cursore, con l'ora in corso a 10 chiamate per pagina, pesa 4,6 KB e non entra nel tetto (sono solo i file dei giorni).
+
+### Prove
+
+- **Test**: `tests/test_monitor_detail.py`, 12 test, che falliscono su `eecc098` (il modulo non c'è) e passano qui.
+- **Lab3, 30/11/2026**:
+  - con il carico, il dettaglio di `/xmlrpc/<n>/object` mostra le chiamate dell'ora, le classi, le 10 più lente e la divisione `res.partner.search_read` / `ir.actions.server.run`;
+  - `/wp-login.php` e `/xmlrpc.php` sono nella tabella con «non di Odoo»;
+  - l'admin della macchina ha aperto la finestra per 15 minuti con «Profila…» e la conferma nella pagina. In Odoo il parametro valeva l'ora giusta e il segnale era avanzato;
+  - un utente di Odoo ha attivato la profilazione dal menu sviluppatore e ha fatto 4 chiamate lente;
+  - sotto `/web/dataset/call_kw/ir.actions.server/run` c'erano i 4 profili, con le loro query, e il link ha aperto la vista speedscope di Odoo (200);
+  - «Chiudi adesso» ha tolto il parametro, che prima non c'era;
+  - il registro ha le due righe;
+  - l'admin del workspace vede il dettaglio ma nessuna parte della profilazione, né nel DOM né nel JSON (403);
+  - 1440×900 e 390×844, chiaro e scuro, `scrollWidth` ≤ 390, nessun primario, titoli diversi dal testo, nessun dialogo del browser.
+
+### Da decidere con Carlo
+
+1. **Le query di un profilo nella pagina: `query`, senza parametri** (raccomandata), o `full_query`, con i valori del cliente? Esempio: con `query` la pagina mostra `WHERE partner_id = %s`, con `full_query` `WHERE partner_id = 4711`. I valori restano comunque visibili nella vista speedscope.
+2. **Le chiamate tenute per le 40 pagine meno lente: 1** (raccomandata, 4,99 MB nel caso peggiore), o 2 alzando il tetto a 6 MB.
+3. **Allo scadere della finestra il parametro resta con l'ora passata**: per Odoo la finestra è chiusa (raccomandata, nessuna scrittura in più). L'alternativa è rimetterlo com'era anche alla scadenza, con una seconda scrittura fatta da OmniaCLI.

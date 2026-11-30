@@ -118,7 +118,11 @@ def test_the_detail_of_a_page_over_a_period():
     assert [c["seconds"] for c in calls] == sorted((c["seconds"] for c in calls), reverse=True)
     assert [m["name"] for m in found["methods"]] == ["sale.order.action_confirm", "account.move.action_post"]
     assert found["methods"][1] == {"name": "account.move.action_post", "count": 1, "mean": 4.0, "max": 4.0}
-    assert 1.5 <= found["median"] <= 3.0 and found["p95"] >= 3.0
+    assert 1.5 <= found["median"] <= 3.0 and 3.0 <= found["p95"] <= found["max"]
+    # read in the classes, «1 in 20 over» never passes the slowest call (lab3: 4.11 s with the slowest at 3.48 s)
+    one = monitordetail.page_detail([{"t": HOUR, "y": "pages", "p": {path: [20, 69600, 3480, [0] * 9 + [20], []]}}], {},
+                                    path, "24h", NOW)
+    assert one["p95"] == one["median"] == 3.48
     with pytest.raises(ValueError):
         monitordetail.page_detail(records, {}, path, "2d", NOW)
     assert monitordetail.valid_path("/my/orders/<n>") and not monitordetail.valid_path("/x?a=1")
@@ -232,7 +236,10 @@ async def test_the_profiler_is_the_machine_admins_only(workspaces, client, monke
     assert state["open"] is False and state["source"] is None and state["speedscope_open_only"] is True
     # the profiles of that page only (the normalised path of their URL), the newest first, with their queries
     assert [p["id"] for p in state["profiles"]] == [3]
-    assert state["profiles"][0]["slowest"][0]["ms"] == 812.5 and state["profiles"][0]["speedscope"].endswith("/web/speedscope/3")
+    first = state["profiles"][0]
+    # Odoo's own view at the instance's address; this one has none: its path only, never the panel's address
+    assert first["slowest"][0]["ms"] == 812.5 and first["speedscope_path"] == "/web/speedscope/3"
+    assert first["speedscope"] is None
     assert ["pg-profiles", "db", "main", "3"] == fake.calls[-1][-4:]
     for minutes in (10, "15", None):
         assert (await client.post(f"{base}/open", json={"minutes": minutes}, headers=admin)).status_code == 400

@@ -727,8 +727,8 @@ dialog.sd { --dialog-w: 560px; }
           <button type="button" class="small" data-mon-page-close title="{{ _('Closes the detail of this page and goes back to the table') }}">{{ _("Close") }}</button></div>
         <p class="mon-page-line"></p>
         <div class="mon-page-body">
-          <h4 class="chart-title">{{ _("Calls an hour") }}</h4>
-          <div class="chart-box"><svg class="chart" data-mon-chart="page-hours" role="img" aria-label="{{ _('Calls an hour of the page') }}"></svg><div class="chart-tip" hidden></div></div>
+          <h4 class="chart-title" data-mon-page-hours>{{ _("Calls an hour") }}</h4>
+          <div class="chart-box" data-mon-page-hours><svg class="chart" data-mon-chart="page-hours" role="img" aria-label="{{ _('Calls an hour of the page') }}"></svg><div class="chart-tip" hidden></div></div>
           <h4 class="chart-title">{{ _("How long its calls took") }}</h4>
           <div class="scroll" data-mon-page-table="classes"></div>
           <h4 class="chart-title">{{ _("Its slowest calls") }}</h4>
@@ -2166,7 +2166,10 @@ dialog.sd { --dialog-w: 560px; }
     body.hidden = false;
     const svg = box.querySelector('[data-mon-chart="page-hours"]');
     const long = d.period !== "1h" && d.period !== "24h";
-    OmniaCharts.draw(svg, d.hours.map((h) => ({t: h.t, count: h.count})), "count", {
+    // a line needs two hours: within one hour the line above says it all
+    const counted = d.hours.filter((h) => h.count !== null).length;
+    for (const el of box.querySelectorAll("[data-mon-page-hours]")) el.hidden = counted < 2;
+    if (counted >= 2) OmniaCharts.draw(svg, d.hours.map((h) => ({t: h.t, count: h.count})), "count", {
       gap: 3600 * 1.5, from: d.now - SPAN[d.period], to: d.now, when: long ? day : at, unit: "", format: (v) => v.toFixed(0),
       tip: (p) => `${num(p.count ?? 0, 0)} ${P.perHour}`});
     svg.setAttribute("aria-label", fill(P.hoursLabel, {path: d.path, period: when, count: num(d.count, 0)}));
@@ -2245,8 +2248,9 @@ dialog.sd { --dialog-w: 560px; }
       const slow = document.createElement("div");
       slow.className = "mon-prof-sql";
       for (const q of p.slowest || []) slow.append(Object.assign(document.createElement("code"), {textContent: `${num(q.ms, 1)} ms · ${q.query}`}));
-      const view = Object.assign(document.createElement("a"), {href: p.speedscope, target: "_blank", rel: "noopener", textContent: P.profViewWord, title: P.profOpenView});
-      const name = Object.assign(document.createElement("span"), {className: "mon-prof-name", textContent: p.name});
+      const view = p.speedscope ? Object.assign(document.createElement("a"), {href: p.speedscope, target: "_blank", rel: "noopener", textContent: P.profViewWord, title: P.profOpenView})
+        : Object.assign(document.createElement("code"), {textContent: p.speedscope_path});
+      const name = Object.assign(document.createElement("span"), {className: "mon-prof-name", textContent: (p.name || "").replace(/\?$/, "")});
       return [day(p.created), secs(p.seconds), num(p.queries ?? 0, 0), name, slow, view];
     });
     const parts = [rows.length ? table([P.profCreated, P.duration, P.queries, P.profAddress, P.profSlowest, P.profView], rows, [false, true, true, false, false, false])
@@ -2279,11 +2283,13 @@ dialog.sd { --dialog-w: 560px; }
   font: inherit; text-decoration: underline; word-break: break-all; min-height: 0; }
 .mon-page-link[aria-expanded="true"] { font-weight: var(--fw-semibold); }
 .mon-not-odoo { margin-left: 4px; white-space: nowrap; }
+.mon-page td.n, .mon-page th.n { white-space: nowrap; }
 .mon-prof { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
 .mon-prof-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .mon-prof-actions select { width: auto; }
-.mon-prof-name { word-break: break-all; font-family: var(--mono); font-size: var(--fs-12); line-height: var(--lh-18); }
-.mon-prof-sql { display: grid; gap: 4px; min-width: 240px; }
+.mon-prof-name { display: inline-block; min-width: 180px; word-break: break-all; font-family: var(--mono); font-size: var(--fs-12); line-height: var(--lh-18); }
+.mon-prof-sql { display: grid; gap: 4px; }
+.mon-prof [data-mon-prof-list] table { min-width: 960px; }
 .mon-prof-sql code { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-12); line-height: var(--lh-18); }
 </style>
 {% endif %}

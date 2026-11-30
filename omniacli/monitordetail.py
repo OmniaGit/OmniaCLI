@@ -67,11 +67,15 @@ def page_detail(pages: list[dict], open_hours: dict, path: str, period: str, now
                   for c in (page[4][i:i + 4] for i in range(0, len(page[4]) - 3, 4))]
     calls.sort(key=lambda c: (-c["ms"], c["t"]))
     count, total_ms, most, classes, _calls, methods = total
+
+    def within(value):
+        # read in the classes (linear inside a class): never past the slowest call, which is known
+        return min(value, round(most / 1000, 2)) if value is not None and count else value
     return {
         "path": path, "not_odoo": odoolog.not_odoo(path), "period": period, "now": int(now),
         "count": count, "mean": round(total_ms / count / 1000, 2) if count else None,
         "max": round(most / 1000, 2) if count else None,
-        "median": odoolog.quantile(classes, 0.5), "p95": odoolog.quantile(classes, 0.95),
+        "median": within(odoolog.quantile(classes, 0.5)), "p95": within(odoolog.quantile(classes, 0.95)),
         "classes": classes, "edges": list(odoolog.EDGES),
         "hours": hours, "not_kept": not_kept,
         "calls": [{"t": c["t"], "seconds": round(c["ms"] / 1000, 3), "sql": round(c["sql"] / 1000, 3),
