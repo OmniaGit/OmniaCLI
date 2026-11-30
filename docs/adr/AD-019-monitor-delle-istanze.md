@@ -97,6 +97,7 @@ Un punto al giorno alle 05:00, dopo i backup:
 - **Tenuta**: punti e pagine 14 giorni, spazio 400 giorni.
 - **Peso**: ≈ 2,2 MB per istanza (stima), con un tetto di 5 MB oltre il quale si tolgono i giorni più vecchi («Misurato dal…»). 20 istanze ≈ 44 MB, al più 100 MB.
 - **Peso, ridetto con la fetta 2** (27/11/2026): il tetto resta 5 MB. Al giorno, al più: 288 punti del carico (≈ 130 byte), 2 righe del log per ogni lettura di 5 minuti (≈ 160 byte: una campata si riscrive intera quando la lettura dopo ne porta altre righe), 24 righe di pagine (50 pagine, ≈ 3,4 KB). Fanno ≈ 210 KB al giorno, ≈ 2,9 MB in 14 giorni (calcolato, `test_the_history_stays_under_its_cap`). Il cursore (`cursor.json`, 600) tiene la posizione e le campate delle ultime 2 ore.
+- **Peso, ridetto con la fetta 4** (30/11/2026): il tetto resta 5 MB e comprende lo spazio. I punti giornalieri stanno in `space.jsonl` (600), una riga al giorno di ≈ 70 byte, tenuti 400 giorni: al più ≈ 30 KB (431 righe prima di una riscrittura, `test_400_days_kept_and_inside_the_history_s_cap`). Con i ≈ 2,9 MB dei 14 giorni fanno ≈ 2,93 MB. Oltre il tetto vanno prima i giorni dei punti di 5 minuti, mai quelli dello spazio. Il file sta nella cartella dell'istanza: la segue in un cambio di nome, sparisce con lei.
 
 ### 19.6: Pagina, centrale, API
 
@@ -168,6 +169,26 @@ Prove sul lab (28/11/2026, lab4, Odoo 19, modulo `mail` installato per la prova)
 - **Il conto a mano**: su `acme-odoo` (database dedicato) 20 inviate, 2 respinte (da MAILER-DAEMON), 3 ricevute e 1 con un SMTP che rifiuta la password. Il monitor dice «Inviate 20 · non partite 1 · ricevute 4 · respinte 2». Il conto a mano: 20 nel Mailpit di prova e 20 righe «successfully sent» nel log; 2 righe «Routing mail … bounce»; 1 `mail_mail` in eccezione con 535; 4 `mail_message` di tipo email, cioè le 3 più 1 creata all'installazione di `mail`.
 - **Un avviso solo** per due istanze con l'SMTP che rifiuta l'accesso: `acme-odoo` e `acme-mach`, quest'ultima sul cluster della macchina. È partita 1 e-mail, «2 istanze hanno e-mail non partite», con le due righe «il server di posta rifiuta l'accesso (nuova)». Nessuna e-mail nelle letture dopo, nemmeno dopo due riavvii del pannello.
 - **Criterio 13**: su `acme-mach-stg-20261122`, con 6 e-mail mandate dalla staging, la sezione dice «Le e-mail di una staging sono trattenute: 6 trattenute nelle 24 ore» (il Mailpit della staging ne ha 6), e la causa Posta non c'è.
+
+## Fetta 4: spazio (30/11/2026, lab4)
+
+Costruita sul branch `monitor-s4`. Codice: `instancespace.py` (la lettura, la previsione, la causa, la sezione), `composehelper.SPACE_QUERY` e l'azione `pg-space` del helper, `instancemonitor.where_kind` (un progetto compose col database su un'altra macchina è «remote»), `monitor.py` (l'avviso «space»), `app.instance_disk`.
+
+- **La query** è una sola, fissa, in `BEGIN TRANSACTION READ ONLY` con `statement_timeout` 10 s, il SELECT per ultimo (come per la posta). Dice `pg_database_size` e la somma di `file_size` per `store_fname` distinto, con il numero dei file: una sola scansione di `ir_attachment`, solo aggregati, nessuna riga, nome o percorso esce. `work_mem` 64 MB nella transazione: senza, PostgreSQL 12 ordinava su disco (1,16 s). Il chiamante non passa niente.
+- **Misurata** su container usa e getta, 1.000.000 di righe, 810.000 file, 0,97 GB, con l'indice di Odoo su `store_fname`: 0,41-0,65 s compreso il `docker exec`, ogni versione col suo client `psql` (12.22, 13.23, 14.25, 15.20, 17.11), tutti stampano il JSON. Su lab4 con 1 GB vero (1.024 allegati da 1 MiB): 0,47-0,56 s col helper, 0,35-0,38 s sul cluster della macchina.
+- **Quando**: alle 05:00 della macchina, dopo i backup, nella coda della lettura del log. Il primo punto si legge subito, così la sezione ha un numero dal primo giorno. Una lettura fallita si riprova dopo un'ora, non a ogni giro.
+- **La crescita** è la mediana delle pendenze fra ogni coppia di punti degli ultimi 30 giorni (Theil-Sen): il giorno di un import e la pulizia del giorno dopo non la piegano. Sotto 3 punti nessuna previsione; sotto 30 giorni la pagina dice «Crescita misurata da N giorni».
+- **Il disco** è quello che contiene l'istanza, come l'ha registrato per ultimo `diskhistory`. Per un'istanza di un workspace è il disco del workspace, che tiene anche il database: il volume del servizio dedicato e il tablespace del cluster stanno lì. Per un'istanza della macchina è il disco del filestore; del suo database non si sa il disco, e la sua crescita non conta. Un database remoto non riempie questo disco. Il giorno in cui è pieno: lo spazio libero diviso la crescita di ciò che sta sul disco, o la previsione del disco stesso se arriva prima.
+- **La causa «Spazio»**: il disco oltre l'avviso di Opzioni › Monitoraggio, o pieno entro 14 giorni. Il rimedio cambia per persona; P4 legge la causa senza rimedio. L'avviso è raggruppato per causa come nelle fette 2-3, e si salva subito. La causa nasce dai punti tenuti e dal disco: un giorno non letto è l'ultima lettura, mai una causa nuova.
+- **P2** legge il suo disco (libero, totale, percentuale), mai il punto di mount, un percorso, il disco di un altro workspace o un altro database.
+
+Prove sul lab (30/11/2026, lab4, Odoo 19):
+
+- **Con 1 GB di allegati la previsione si muove.** `acme-odoo` (database dedicato) aveva un punto vero. I tre giorni prima sono stati scritti a mano, +1 MB al giorno, perché il lab non ha 3 giorni di storia. Prima: «cresce di 1 MB al giorno», pieno fra 29.297 giorni. Dopo 1.024 allegati da 1 MiB e la lettura del giro: «Cresce di 180 MB al giorno: il database 1 MB, gli allegati 179 MB (1038 file)», «sarà pieno verso il 11/05, fra 162 giorni». Lo spazio libero è quello della registrazione del giorno di `diskhistory`, presa prima del GB: la data si sposta ancora alla registrazione del giorno dopo.
+- **La causa su un disco «quasi pieno»** si è ottenuta con la soglia, non riempiendo un disco: avviso del disco all'1%, il disco di `acme` al 2%. La causa dice «Disco al 2%: oltre il 1% è da guardare», con il rimedio di P1 e di P2 e la sezione aperta.
+- **Un avviso solo** per 5 istanze (le 4 di `acme`, staging compresa, e `beta-shop`), nella prima lettura dopo il riavvio: «5 instances are running out of space», una riga ciascuna «(new)». Nessuna e-mail nel giro dopo.
+- **Il giro a piedi**: P1 e P2, 1440×900 e 390×844, chiaro e scuro, 48 controlli passati. Per P2 il DOM della scheda e il JSON non hanno nomi di macchina, percorsi, mount o altri workspace.
+- **Fuori da questa fetta**: per P2 la pagina del server mostra l'errore di GitHub con l'indirizzo `172.30.0.13:8443` (un GitHub Enterprise di prova) nella scheda dei repository.
 
 ## 8. Vincoli per il dev-lead
 

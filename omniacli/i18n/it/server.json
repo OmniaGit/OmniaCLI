@@ -1059,7 +1059,7 @@
  "a minute": "al minuto",
  "a new backup": "un nuovo backup",
  "a new backup of production": "un nuovo backup della produzione",
- "a point a day": "un punto al giorno",
+ "a point a day, in GB": "un punto al giorno, in GB",
  "a relay tells no weight of the backup there": "un relay non dice il peso del backup laggiù",
  "a restore into {key} on this machine": "un ripristino in {key} su questa macchina",
  "activating": "in avvio",

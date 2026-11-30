@@ -761,7 +761,7 @@ dialog.sd { --dialog-w: 560px; }
     <summary title="{{ _('How much room its database and its attachments take, read once a day, and when the disk that holds them is full') }}"><span class="mon-title">{{ _("Space") }}</span> <span class="muted mon-line" data-mon-line="space"></span></summary>
     <p class="muted mon-space-note" hidden></p>
     <div class="mon-space-body">
-      <h3 class="chart-title">{{ _("Space taken") }} <span class="muted mon-space-per">{{ _("a point a day") }}</span></h3>
+      <h3 class="chart-title">{{ _("Space taken") }} <span class="muted mon-space-per">{{ _("a point a day, in GB") }}</span></h3>
       <div class="chart-box"><svg class="chart" data-mon-chart="space" role="img" aria-label="{{ _('Space taken by {key}', key=inst.key) }}"></svg><div class="chart-tip" hidden></div></div>
       <div class="chart-legend" data-mon-legend="space"></div>
     </div>
@@ -2030,11 +2030,12 @@ dialog.sd { --dialog-w: 560px; }
     body.hidden = !points.length;
     if (points.length) {
       const svg = fold.querySelector('[data-mon-chart="space"]');
-      OmniaCharts.draw(svg, points, "database", {gap: 86400 * 2.5, from: points[0].t, to: data.now, when: day,
+      const date = (t) => new Date(t * 1000).toLocaleDateString(LANG, {day: "numeric", month: "numeric"});
+      OmniaCharts.draw(svg, points, "database", {gap: 86400 * 2.5, from: points[0].t, to: data.now, when: date,
         format: (v) => v.toFixed(v < 10 ? 1 : 0), unit: " GB", lines: [{cls: "c2", value: (p) => p.attachments}],
         tip: (p) => `${M.spaceDatabase} ${bytes(p.database * 1e9)} · ${M.spaceAttachments} ${bytes(p.attachments * 1e9)}`});
       const last = s.points[s.points.length - 1];
-      svg.setAttribute("aria-label", fill(M.spaceLabel, {key, database: bytes(last.database), attachments: bytes(last.attachments), date: day(last.t)}));
+      svg.setAttribute("aria-label", fill(M.spaceLabel, {key, database: bytes(last.database), attachments: bytes(last.attachments), date: date(last.t)}));
       OmniaCharts.legend(fold.querySelector('[data-mon-legend="space"]'), [
         {label: M.spaceDatabase, cls: "s1", value: bytes(s.database)}, {label: M.spaceAttachments, cls: "c2", value: bytes(s.attachments)}]);
     }
