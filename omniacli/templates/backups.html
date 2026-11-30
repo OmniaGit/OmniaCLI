@@ -103,8 +103,8 @@
     {# the machine it is made on (UX-016 §8): another one than the backup's reads its copy off site in the job #}
     <div class="form-grid" id="fb-server-row" hidden>
       <label for="fb-server">{{ _("Server") }}</label>
-      <div><select id="fb-server" aria-describedby="fb-server-hint" title="{{ _('The machine the new instance is made on: on another one than the backup\'s, its copy off site is brought from the destination in the job, never through this panel') }}"></select>
-        <small class="hint" id="fb-server-hint">{{ _("On another server the file comes from its copy off site, in the job") }}</small></div>
+      <div><select id="fb-server" aria-describedby="fb-server-hint"></select>
+        <small class="hint" id="fb-server-hint">{{ _("The machine the new instance is made on: on another one than the backup's, its copy off site is brought from the destination in the job, never through this panel") }}</small></div>
     </div>
     <div class="fb-ways" role="radiogroup" aria-label="{{ _('What the backup becomes') }}">
       <label class="fb-way" id="fb-way-staging-label"><input type="radio" name="fb-way" value="staging" id="fb-way-staging"> <span id="fb-staging-text"></span></label>

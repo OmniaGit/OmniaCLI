@@ -58,7 +58,6 @@
  "Off-site copy: job {id}": "Copia fuori sede: job {id}",
  "OmniaCLI on this machine restarted before the end: the credentials of the destination were in this job's memory only and are gone. Try again from the central panel": "OmniaCLI su questa macchina si è riavviato prima della fine: le credenziali della destinazione erano solo nella memoria di questo job e non ci sono più. Riprova dal centrale",
  "OmniaCLI {host}: schedule {name} off-site copy failed on {key}": "OmniaCLI {host}: pianificazione {name}, copia fuori sede non riuscita su {key}",
- "On another server the file comes from its copy off site, in the job": "Su un altro server il file arriva dalla sua copia fuori sede, nel job",
  "On the machine": "Sulla macchina",
  "On the machine {name}": "Sulla macchina {name}",
  "Opens the destinations of this server, where one is made the default": "Apre le destinazioni di questo server, dove se ne rende una predefinita",
