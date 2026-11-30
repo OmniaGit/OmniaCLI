@@ -56,6 +56,10 @@ SENSITIVE_READS = {
     # a file of an instance's backups (a dump among them) read by another machine through its link, from a byte
     # (AD-010): each range of it is a read
     "/api/treesync/v1/file": "a file of an instance's backups, copied by another machine",
+    # on the central panel, the destinations of a linked machine kept here (AD-016 §16.4): their names, kinds and
+    # the fingerprints of their keys, never a secret
+    "/api/link-destinations/{name}": "the destinations of a linked machine kept here",
+    "/api/v1/links/{name}/destinations": "the destinations of a linked machine kept here",
 }
 
 # reads the route logs itself, with more than a read would say
@@ -85,6 +89,9 @@ AUDITED_BY_ROUTE = frozenset({
     "/api/v1/links/{name}/identities",
     # the workspaces whose people the central panel serves, read by it through its link (AD-018 slice 2): every read
     "/api/identity/v1/home",
+    # the destinations of the machine with their secrets, read by the central panel through its link (AD-016 §16.4):
+    # every read with who asked through the link (on_behalf)
+    "/api/offsite/v1/snapshot",
     # a request of a person or a token of a workspace the central panel serves for a linked machine (AD-018 slice
     # 2): logged by the route with its workspace, its session or token and the link it was asked of (remote_record)
     "/.remote/{path:path}",

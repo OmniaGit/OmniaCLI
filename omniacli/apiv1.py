@@ -122,8 +122,14 @@ V1_DESTINATION_TOOLS = {
     ("GET", "/api/v1/destinations"): ("destinations_status",),
     ("POST", "/api/v1/destinations/default"): ("set_default_destination",),
 }
+# the destinations of a linked machine kept on this central panel (AD-016 §16.4, slice 4): the switch per link and
+# what it keeps, by name and fingerprint (no setting, no secret, no key); the machine's admin tokens only
+V1_LINK_DESTINATION_TOOLS = {
+    ("GET", "/api/v1/links/{name}/destinations"): ("link_destinations_status",),
+    ("POST", "/api/v1/links/{name}/destinations"): ("keep_link_destinations",),
+}
 V1_TOOLS = {**V1_WORKSPACE_TOOLS, **V1_MACHINE_TOOLS, **V1_CENTRAL_TOOLS, **V1_RELAY_TOOLS, **V1_IDENTITY_TOOLS,
-            **V1_PORTAL_TOOLS, **V1_DESTINATION_TOOLS}
+            **V1_PORTAL_TOOLS, **V1_DESTINATION_TOOLS, **V1_LINK_DESTINATION_TOOLS}
 # the steps of a move and of its return as MCP's move_instance and move_back name them: what follows move/ (or
 # move/back/) in the REST path
 MOVE_STEPS = {"prepare": "", "complete": "complete", "cancel": "cancel", "delete_copy": "delete-copy"}
@@ -351,6 +357,12 @@ class IdentityHomeBody(_Model):
     confirm: str = Field(description="The name of the link, typed")
     on: bool = Field(description="true: this panel serves the people of the machine's imported workspaces; false: no "
                                  "more")
+
+
+class LinkDestinationsBody(_Model):
+    confirm: str = Field(description="The name of the link, typed")
+    on: bool = Field(description="true: this panel keeps a copy of the machine's backup destinations, with their "
+                                 "passwords and keys; false: the copy here is deleted")
 
 
 class IdentityFactorLinkBody(_Model):

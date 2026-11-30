@@ -158,6 +158,8 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               **{t: "admin" for t in ("identity_import_status", "identity_import", "identity_import_delete",
                                       "identity_home", "identity_pass", "identity_return", "identity_factor_link",
                                       "identity_reconcile")},
+              # the destinations of a linked machine kept on the central panel (AD-016 §16.4): its admins only
+              "link_destinations_status": "admin", "keep_link_destinations": "admin",
               # the portal's names and its passkeys' domain (AD-018 slice 3): the machine's admins only
               **{t: "admin" for t in ("portal_status", "portal_publish", "portal_passkeys",
                                       "portal_panel_second_factor")}}
@@ -165,7 +167,8 @@ CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_b
                  "central_backup_confirm_key", "central_backup_run",
                  "agent_relay_status", "agent_relay_publish", "agent_relay_remove", "link_relay",
                  "identity_import_status", "identity_import", "identity_import_delete", "identity_home",
-                 "identity_pass", "identity_return", "identity_factor_link", "identity_reconcile"}
+                 "identity_pass", "identity_return", "identity_factor_link", "identity_reconcile",
+                 "link_destinations_status", "keep_link_destinations"}
 # the tools that change something: a write in the rate limit of a token (apiguard.RateLimiter)
 WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "restart_instance", "start_instance",
                "stop_instance", "run_action", "verify_backup", "full_archive", "stop_job", "update_production",
@@ -176,7 +179,7 @@ WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "rest
                "identity_home", "identity_pass", "identity_return", "identity_factor_link", "identity_reconcile",
                "portal_publish",
                "portal_passkeys", "portal_panel_second_factor", "set_instance_destination", "set_default_destination",
-               "set_pitr_days", "pitr_enable", "pitr_disable"}
+               "set_pitr_days", "pitr_enable", "pitr_disable", "keep_link_destinations"}
 # the tools of the machine's tokens only: a workspace's token never reaches them
 MACHINE_TOOLS = {"read_server", "add_draft_server", "list_links", "linked_tools", "call_linked",
                  "handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
@@ -1225,6 +1228,43 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if code >= 400:
             raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
         return data
+
+    # --- the destinations of a linked machine kept on this central panel (AD-016 §16.4, slice 4): the pages' code
+    # (app.kept_act), the same answers
+
+    async def link_destinations(ctx: Context, op: str, link: str, **body) -> dict:
+        if api.get("offsite_link") is None:
+            raise ToolError("This OmniaCLI keeps no destinations of linked machines through MCP")
+        if token_of(ctx) is None:
+            raise ToolError("forbidden: the destinations of a machine are kept on the central panel, not through a "
+                            "link")
+        if settings.token_servers(token_of(ctx)):
+            raise ToolError("forbidden: this token reaches some servers only, and this is the central panel's")
+        code, data = await api["offsite_link"](op, link, as_principal(ctx), source_of(ctx), "", body)
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
+
+    @server.tool()
+    async def link_destinations_status(link: str, ctx: Context) -> dict:
+        """(admin token of the central panel) Whether this panel keeps the
+        backup destinations of the machine of link (AD-016): on, since when
+        and by whom, when they were read last and why not, the destinations
+        (name, workspace, kind, the fingerprint of the key, first and last
+        seen) and the keys superseded kept (until when). Never a setting, a
+        secret or a key."""
+        return await link_destinations(ctx, "status", link)
+
+    @server.tool()
+    async def keep_link_destinations(link: str, confirm: str, on: bool, ctx: Context) -> dict:
+        """(admin token of the central panel, never a CI's) on=true: this
+        panel keeps a copy of the backup destinations of the machine of link,
+        with their passwords and keys (read through the link now, again when
+        they change, at most 10 minutes later), so that a machine stopped can
+        be restored elsewhere from its copies. on=false: the copy here is
+        deleted. confirm = the link's name. Ask the user before: on a
+        customer's machine only after the customer agreed."""
+        return await link_destinations(ctx, "switch", link, confirm=confirm, on=on)
 
     @server.tool()
     async def identity_import_status(link: str, ctx: Context) -> dict:

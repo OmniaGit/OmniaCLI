@@ -57,9 +57,13 @@
         {% if tunnel == "starting" %}<span class="link-dot starting">{{ _("Tunnel starting") }}</span>
         {% elif tunnel and tunnel != "up" %}<span class="link-dot down">{{ _("Does not answer") }}</span>
         {% else %}<span class="link-dot">{{ _("To be tried") }}</span>{% endif %}
-        <span class="link-detail">{{ tr(s.status.detail) if tunnel and tunnel != "up" else "" }}</span></td>
+        <span class="link-detail">{{ tr(s.status.detail) if tunnel and tunnel != "up" else "" }}</span>
+        {% set kept = (offsite or {}).get(link.name) %}
+        {% if kept %}<span class="link-detail{{ ' error' if kept.error }}" data-offsite-line>{{ _("Destinations kept here: {count}", count=kept.count) }}{% if kept.superseded %} · {{ _("{count} keys superseded", count=kept.superseded) }}{% endif %}{% if kept.read_at %} · {{ _("read {when}", when=kept.read_at | moment) }}{% endif %}{% if kept.error %}<br>{{ tr(kept.error) }}{% endif %}</span>{% endif %}</td>
       <td><div class="actions" style="margin: 0; justify-content: flex-end; flex-wrap: nowrap">
         <button type="button" class="small" data-test title="{{ _('Asks the other instance who you are there: it answers with its version and the role you have. It changes nothing. With SSH, it first looks whether the tunnel is up.') }}">{{ _("Try") }}</button>
+        {% if offsite is defined and not prefix %}<button type="button" class="small{{ ' danger' if (offsite or {}).get(link.name) }}" data-offsite="{{ 'on' if (offsite or {}).get(link.name) else 'off' }}"
+          title="{{ _('This panel stops keeping the backup destinations of this machine: its copy here, with the passwords and keys, is deleted. The machine and its copies off site are not touched.') if (offsite or {}).get(link.name) else _('This panel keeps a copy of the backup destinations of this machine, with their passwords and keys, read through the link now and when they change: if the machine stops, its backups off site can be restored elsewhere. For a customer\'s machine, only after the customer agreed.') }}">{{ _("Stop keeping its destinations…") if (offsite or {}).get(link.name) else _("Keep its destinations here…") }}</button>{% endif %}
         <a class="button small" href="{{ prefix }}/identities/{{ link.name }}" data-identities title="{{ _('The people of its workspaces, their second factors, passkeys, single sign-on and tokens: a dry run, item by item, and their import on this panel') }}">{{ _("Identities") }}</a>
         <button type="button" class="small" data-edit title="{{ _('Changes the address, the token, the SSH server and the certificate of the link. A token left empty stays the one saved.') }}">{{ _("Edit…") }}</button>
         <button type="button" class="small danger" data-delete title="{{ _('Takes the link out of this OmniaCLI: its instances leave the Dashboard and its SSH tunnel is closed. On the other instance the token stays valid until it is revoked there.') }}">{{ _("Delete…") }}</button>
@@ -191,6 +195,9 @@
     roles: {admin: {{ _("admin") | tojson }}, developer: {{ _("developer") | tojson }}, user: {{ _("user") | tojson }}},
     forgetQ: {{ _("Forget that {name} is managed from this panel? Do it only if its panel was put back to full on purpose: a machine that is not what it says would show its own pages here again.") | tojson }},
     deleteQ: {{ _("Delete link {name}? Its servers leave the Dashboard and its SSH tunnel closes; on the other instance its token stays valid until you revoke it there.") | tojson }},
+    offsiteOnQ: {{ _("Keep here the backup destinations of {name}, with their passwords and keys? They are read through the link now and when they change, and travel in this panel's encrypted backup. Type the name of the link to confirm.") | tojson }},
+    offsiteOffQ: {{ _("Stop keeping the destinations of {name}? Their copy on this panel is deleted; the machine and its copies off site are not touched. Type the name of the link to confirm.") | tojson }},
+    offsiteOn: {{ _("Keep them here") | tojson }}, offsiteOff: {{ _("Delete the copy") | tojson }},
     error: {{ _("Error {status}") | tojson }},
   };
   const errorBox = document.getElementById("error"), dialog = document.getElementById("link-dialog");
@@ -228,6 +235,23 @@
   }
   const rows = [...document.querySelectorAll("tr[data-link]")];
   for (const row of rows) {
+    // the destinations of its machine kept here (AD-016 §16.4): on or off with the link's name typed
+    const offsite = row.querySelector("[data-offsite]");
+    if (offsite) offsite.onclick = async () => {
+      const on = offsite.dataset.offsite !== "on", name = row.dataset.link;
+      if (!await omniaTypeName((on ? T.offsiteOnQ : T.offsiteOffQ).replace("{name}", name), name,
+                               on ? T.offsiteOn : T.offsiteOff, offsite.title)) return;
+      offsite.disabled = true;
+      const resp = await fetch("{{ prefix }}/api/link-destinations/" + encodeURIComponent(name), {method: "POST",
+        headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({confirm: name, on})}).catch(() => null);
+      const data = resp ? await resp.json().catch(() => ({})) : {};
+      offsite.disabled = false;
+      if (!resp || !resp.ok) {
+        errorBox.textContent = data.error || data.detail || T.error.replace("{status}", resp ? resp.status : "–");
+        errorBox.hidden = false; return;
+      }
+      location.reload();
+    };
     row.querySelector("[data-test]").onclick = () => tryLink(row);
     row.querySelector("[data-edit]").onclick = () => openDialog(row);
     row.querySelector("[data-delete]").onclick = async () => {

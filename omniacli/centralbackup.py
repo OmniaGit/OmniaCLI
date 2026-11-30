@@ -63,7 +63,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from . import centralpages, destinations, identityimport, identitypass, pullcrypto, remotehome
+from . import centralpages, destinations, identityimport, identitypass, offsitecentral, pullcrypto, remotehome
 from .config import ConfigError, invitations_file_of, load_links
 from .jobs import Job, JobFailed
 from .schedules import rotation_kept
@@ -336,6 +336,8 @@ INVENTORY = (
     Slot("oauth", "the OAuth clients and grants of MCP"),
     Slot("identity_imports", "the identities of the linked machines' workspaces imported here (AD-018)", folder=True),
     Slot("workspace_homes", "the links whose machines' workspaces this panel serves (AD-018 slice 2)"),
+    Slot("machine_destinations", "the destinations of the linked machines kept here, with their secrets, keys and "
+                                 "the keys superseded (AD-016 §16.4)", folder=True),
     Slot("second_factor_links", "the one-time links of a second step to set up again after a pass (AD-018 slice 5, "
                                 "hashes)"),
     Slot("options", "the options of this panel"),
@@ -370,6 +372,7 @@ def slot_paths(settings) -> dict[str, Path]:
         "oauth": settings.jobs_dir.parent / "oauth.json",
         "identity_imports": settings.jobs_dir.parent / identityimport.FOLDER,
         "workspace_homes": data_dir / remotehome.HOMES_FILE,
+        "machine_destinations": settings.jobs_dir.parent / offsitecentral.FOLDER,
         "second_factor_links": settings.jobs_dir.parent / identitypass.LINKS_FILE,
         "options": settings.options_file or settings.servers_file.parent / "options.yaml",
         "groups": settings.groups_file or settings.servers_file.parent / "groups.yaml",

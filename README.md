@@ -1410,7 +1410,8 @@ put it in place), the access log of the backup in `logs/before-restore-<date>/`
 token of the machine, never a CI's nor a workspace's; a save changes only what
 it is given (a time alone leaves the destination and the switch as they are).
 The backup also carries the identities imported from the linked machines
-(`identity-imports/`, the next section).
+(`identity-imports/`, the next section) and the destinations of the linked machines
+kept here (`machine-destinations/`, Backup destinations below).
 
 ### Identities of a linked machine on the central panel
 
@@ -2957,6 +2958,36 @@ gets a JSON `{"text": ..., "event": "schedule.failed", ...}`, signed when
 Options › Monitoring gave it a secret (Webhooks, below): Slack's and Teams' incoming webhooks,
 Telegram's `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>`,
 ntfy. Only a webhook's host is ever written in a log.
+
+**The central panel knows the destinations** (AD-016 §16.4), so that a
+machine that stops can be restored elsewhere from its copies off site.
+**Links › Keep its destinations here…** on a link's row (the link's name
+typed; REST `POST /api/v1/links/{name}/destinations` with `confirm` and `on`,
+`GET` for what it keeps; MCP `keep_link_destinations`,
+`link_destinations_status`; an admin of the central panel or an admin token
+of it, never a CI's nor a workspace's) switches it on for that link; it is
+off by default, and on a customer's machine it is switched on only after the
+customer agreed. On, the central panel reads the machine's snapshot through
+its admin link (`GET /api/offsite/v1/snapshot`: the destinations whole, with
+their passwords and keys, the default, the instances' choices and the
+inventory of the instances; the central panel's admin link only, never a
+person, a token or a workspace's scope, refused by the proxy `/links/<m>/`
+with 404, every read in the machine's access log with who asked) into
+`/var/lib/omniacli/machine-destinations/<link>.json` (600, in a 700
+folder): never in a page, an answer or a log, in the central panel's
+encrypted backup (its slot `machine_destinations`) and in the purge. It is
+read again when the machine's `offsite_revision` (said by `/api/info` to a
+link: a hash of the default, the choices, the destinations and the
+instances, a secret only through an HMAC keyed by its destination's own key)
+changes, looked at every 10 minutes, and at once after a write of the
+destinations or the choices made through the link (its pages, its REST API,
+`call_linked`). A destination made again with another key keeps the key of
+before beside it (its fingerprint, the last time it was seen): a key of a
+destination of the machine stays 13 months after it was last seen; a
+destination of a workspace that leaves the snapshot (the customer took it
+away, the workspace was handed over) is deleted at once with its keys.
+**Stop keeping its destinations…** deletes the file; deleting the link
+deletes it too, renaming it moves it.
 
 ### Instances and Backups of every machine
 

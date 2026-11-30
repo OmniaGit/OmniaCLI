@@ -132,6 +132,9 @@ case "$1" in
         # the one-time links of a second step to set up again after a machine passed (identitypass.py, AD-018 slice
         # 5): their hashes, 600; on the machine the pass is kept in central-home.json, above
         rm -f /var/lib/omniacli/second-factor-links.json /var/lib/omniacli/second-factor-links.json.*.tmp
+        # the destinations of the linked machines kept on a central panel (offsitecentral.py, AD-016 slice 4): their
+        # passwords and keys, 600 in a 700 folder
+        rm -rf /var/lib/omniacli/machine-destinations
         # this machine's id in the facts of its off-site copies (offsitefacts.py, AD-016 slice 3): a machine
         # installed again is another machine for the rotation of the copies it finds there
         rm -f /var/lib/omniacli/machine-id.json /var/lib/omniacli/machine-id.json.*.tmp \
