@@ -426,6 +426,71 @@ Fetta 2, «La coda», sul ramo `ad016-s2-queue` da `eecc098`.
   stesso server sulla stessa cartella si ruotano a vicenda, come prima di questa fetta. I caricati (fetta 7), la
   riga del dialogo «Backup adesso», `places`.
 
+## Com'è nel codice (fetta 3)
+
+Fetta 3, «Fatti e colonna Dove», sul ramo `ad016-s3-facts` da `0cd8390` (fetta 2 non ancora in `carlo_dev_2026`).
+
+- **L'id della macchina.** `offsitefacts.identity`: `/var/lib/omniacli/machine-id.json` (600), `{id, facts_since}`,
+  fatto alla prima partenza di questo codice (prima di ogni copia). Nel purge (`postrm`). Mai in chiaro nella
+  destinazione.
+- **I fatti.** Dopo la copia e prima della ricevuta «copied», `<copia>.ocpf.facts`, cifrati con la chiave della
+  destinazione in un contesto loro (`remote backup facts`: un file di fatti non si apre come copia né il contrario).
+  Contengono id della macchina, server, ruolo, workspace, tipo, momento del backup, SHA-256, dimensione e quello che
+  `dumpinfo.read` legge (versione, database, moduli, allegati), calcolati nel thread a priorità minima. Se i fatti non
+  si scrivono la copia è fallita (serie, ricevuta) come ogni altro errore. `offsite.copies_in`: una copia è presente
+  con i suoi fatti, o senza se nata (data nel nome) prima di `facts_since`; senza fatti e dopo è un caricamento
+  interrotto.
+- **La rotazione** (`OffsiteQueue.rotate`, `rotate_in`). Per tipo: automatici (non gli archivi `scheduled_archive_`)
+  con la rotazione dell'istanza, gli ultimi 3 `pre-update_`; a mano e archivi mai. Nella destinazione di adesso e in
+  quelle di prima che le ricevute dei backup ancora qui nominano (`copied`), se esistono e l'istanza le può usare. Il
+  conto dei tenuti si fa fra le copie non note come di un'altra macchina; i fatti si leggono delle copie che
+  cancellerebbe e di quelle che terrebbe al loro posto se le ricevute non dicono che sono sue (una volta, poi
+  `owners` in memoria). Si cancella solo quando nessuna è di un'altra macchina; se ce n'è, si tolgono dal conto e si
+  riconta. Fatti che non si aprono con la chiave (`offsitefacts.Unreadable`): di un'altra macchina. Una copia di
+  questa macchina senza fatti, con la ricevuta esaurita o fermata, si cancella.
+- **L'elenco.** `offsite.Listings`: un `rclone lsjson -R` per destinazione, tutta (`--contimeout=5s`), in memoria
+  `TTL` 600 s, riletto in background; una richiesta aspetta al più `WAIT` 5 s. Una copia, i suoi fatti o una
+  cancellazione aggiornano l'elenco in memoria senza rileggerlo. Le destinazioni lette: l'effettiva di ogni istanza e
+  quelle nominate dalle ricevute (`OffsiteQueue.used`).
+- **`places`.** `/api/backups` (pagina Backup), `/api/servers/<s>/<r>/backups?offsite=1` (scheda Backup),
+  `GET /api/v1/instances/<s>/<r>/backups` e MCP `list_backups`: `{machine: {present}, offsite: [{destination, label,
+  workspace, state, copied, job}], pending}`, stati `present`, `copying` (job in coda o in corso), `unknown` (elenco
+  non ancora letto e la ricevuta dice copiata). In testa a `/api/backups`: `destinations` (stato dell'elenco:
+  `ready`, `reading`, `slow` oltre `WAIT`, `error`) e `places_pending`; la pagina chiede subito senza aspettare e
+  poi, se serve, con `wait=1`. Per le persone di un workspace le destinazioni della macchina hanno nome, tipo ed
+  errore vuoti.
+- **Le righe solo fuori sede** (`here: false`): Scarica e Ripristina spenti con il motivo, «Riporta qui»
+  (`remote-backups/fetch` con il nome del backup, e la destinazione se data): `OffsiteQueue.fetch` legge prima i
+  fatti (una copia di un'altra macchina non si porta), controlla lo SHA-256, rimette il momento del backup e scrive la
+  ricevuta con la copia già fatta (la coda non la rifà). Nel registro «bring back an off-site copy». Le copie note
+  come di un'altra macchina non sono righe.
+- **Elimina con la casella** (`omniaAskCheck` in `base.html`): `offsite: true` in `backups/delete`, solo admin della
+  macchina (`machine_admin`); prima le copie (solo di questa macchina o di prima dei fatti, altrimenti rifiuto e il
+  file qui resta), poi il file. Nel registro «delete off-site copy» per destinazione. La riga solo fuori sede vuole la
+  casella spuntata.
+- **Pagina e scheda.** Colonna Dove (`.bk-place` in `base.html`), filtro «N produzioni con l'ultimo backup solo sulla
+  macchina» (`#only-here`: l'ultimo backup di ogni produzione non staging senza posto fuori sede, solo quando gli
+  elenchi sono letti), una riga per destinazione che non risponde. Nella scheda Backup «Copie in…» resta solo per una
+  macchina del rilascio di prima.
+- **Prova.** `tests/test_offsite_facts.py` (7 test; il file non si carica su `0cd8390`). Cambiati con la fetta:
+  `test_offsite_queue.py::test_the_rotation_there_by_kind` (gli ultimi 3 `pre-update_`),
+  `test_offsite_queue_review.py::test_the_rotation_off_site_in_the_destinations_of_before`, e i conteggi dei file
+  della destinazione (ora con i fatti) in `test_offsite_queue.py`, `test_destinations.py`, `test_offsite_review.py`.
+- **Il lab (30/11/2026).** lab4 col codice del ramo e un pannello sostituto B dal worktree su 127.0.0.1:8097, tutti e
+  due con un server `acme-mach` e la stessa `sftp-a` (stessa cartella, stessa chiave, un SFTP usa e getta), rotazione
+  1 giorno: 6 giri alternati, **0 copie dell'altra cancellate** in ognuno, ognuna tiene la sua ultima e lascia quella
+  dell'altra («a copy of another machine, left»). Criteri di UX-016 §18 con Playwright come admin della macchina e
+  come admin del workspace `acme`, 1440×900 e 390×844: 6 (`tr[data-file]` 33 righe, 33 file distinti), 10 (casella
+  «anche la copia in sftp-a» non spuntata, la riga resta con la sola pastiglia `sftp-a ✓`, «Riporta qui» la rimette
+  con le due), 11 (0 «lab4», «sftp-a», «sftp://», «/var/», «/srv/», IP nel DOM e nel JSON della pagina Backup e
+  delle schede; «sftp-ws» sì; nessuna casella in Elimina), 13 (500 backup in più, pannello riavviato, `sftp-ws`
+  fermo: prime righe in 0,18 s, riga «sftp-ws non risponde» a 5,5 s, le altre righe ci sono). `scrollWidth` 390 al
+  telefono.
+- **Resta per le fette dopo.** Il centrale e le macchine ferme (fette 4-6), i caricati in `_uploads/` (fetta 7), la
+  prova della prima domenica (fetta 8). Una destinazione che smette di rispondere si vede al prossimo rinnovo
+  dell'elenco (≤ 10 minuti). Le copie fatte dal rilascio di prima dopo `facts_since` (un ritorno indietro) non hanno
+  fatti: non sono presenti e la rotazione non le tocca.
+
 ## 11. Alternative scartate
 
 - **B. Il centrale fa le copie.** Ogni notte 16 GB passerebbero dal VPS, e senza centrale niente andrebbe fuori sede, contro AD-017 17.4 e AD-018 18.7.1.

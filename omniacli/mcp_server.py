@@ -699,12 +699,18 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                           lambda: backup_job(inst, ctx, wait_seconds, options))
 
     @server.tool()
-    def list_backups(server_name: str, role: str, ctx: Context, limit: int = 20) -> list[dict]:
+    async def list_backups(server_name: str, role: str, ctx: Context, limit: int = 20) -> list[dict]:
         """An instance's backups, newest first: file, size,
         time (Unix) and the path to download it (HTTP GET to the server's base
-        URL + that path, with the same Authorization: Bearer header)."""
+        URL + that path, with the same Authorization: Bearer header); places, where each one is (this machine, the
+        destinations off site: AD-016), and the backups only off site (here false, no download)."""
         need(ctx, "list_backups")
-        return backups_of(instance(server_name, role, ctx, drafts_too=True), min(max(limit, 1), 200))
+        inst = instance(server_name, role, ctx, drafts_too=True)
+        size = min(max(limit, 1), 200)
+        rows = backups_of(inst, size)
+        if api.get("places") is None:
+            return rows
+        return (await api["places"](None, as_principal(ctx), inst, rows))[:size]
 
     @server.tool()
     def read_server(server_name: str, ctx: Context) -> dict:

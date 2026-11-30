@@ -16,25 +16,32 @@ encrypted, to its instance's destination (destinations.effective) by a job of it
 - The receipt of each copy is in the backups' receipts (.omniacli-backups.json, beside the SHA-256): for each
   destination when it was tried, copied, the error and the tries. It is what the queue and the messages read; whether
   a copy is still there is the destination's listing's to say (slice 3).
-- The rotation there is the one of before this slice: the automatic backups (scheduled_) by the instance's rotation,
-  in its destination of now. By hand and archives are never deleted off site (Carlo, 25/11/2026). The last
-  KEEP_PRE_UPDATE of before an update and the destinations of before wait for the facts of each copy (slice 3): a
-  rotation that reads none would delete the copies of another machine with a server of the same name.
+- The facts (slice 3, offsitefacts): written after each copy, they make it present; the rotation reads them only of
+  the copies it would delete, and deletes only the copies of this machine (its id in their facts) or born before it
+  wrote facts (constraint 4). A copy of another machine is left, and the rotation counts again without it.
+- The rotation there, by kind: the automatic backups (scheduled_, not the archives) by the instance's rotation, the
+  last KEEP_PRE_UPDATE of before an update; by hand and archives never (Carlo, 25/11/2026). It runs in the destination
+  of now and in those of before that the receipts of the backups still here name (UX-016 rule 7).
+- The listing of each destination (Listings): once for the destination, recursive, kept TTL seconds in memory and read
+  again in the background; a request waits for it at most WAIT seconds (constraint 5). It is the truth on presence:
+  the receipts say tries and errors.
 """
 
 from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
 import json
 import logging
 import os
 import shutil
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import backupcheck, destinations, ops
+from . import backupcheck, destinations, instancearchive, offsitefacts, ops
 from .schedules import SCHEDULED_PREFIX, rotation_kept
 from .config import ConfigError
 from .jobs import Job, JobFailed, JobManager
@@ -155,6 +162,143 @@ def came(folder: Path, dest: str) -> None:
         _save_streaks(folder, data)
 
 
+# --- the listing of each destination (AD-016 constraint 5) -------------------------------------------------------------
+
+# how long a listing is kept in memory before it is read again (in the background)
+TTL = 600
+# what a request waits for a listing being read, at most: then the destination «does not answer» on the page
+WAIT = 5.0
+# a recursive listing of the whole destination, once: the folders of every instance in one command
+LIST_FLAGS = ("--files-only", "--no-mimetype", "-R", "--contimeout=5s", "--low-level-retries=1")
+# who a copy without facts is of: born before this machine wrote facts (the release before)
+LEGACY = "legacy"
+# who a copy is of when its facts do not open with this machine's key: never this machine
+UNREADABLE = "unreadable"
+
+
+@dataclass
+class Listed:
+    """What a destination held when it was read: {folder: {name: (size, modified)}}, or why it could not be read."""
+
+    at: float
+    when: str
+    files: dict = field(default_factory=dict)
+    error: str = ""
+
+
+def _fingerprint(dest) -> str:
+    """What changes when a destination's settings, folder or key change (in memory only)."""
+    return hashlib.sha256(json.dumps(dest.to_dict(), sort_keys=True).encode()).hexdigest()
+
+
+async def list_all(dest) -> dict:
+    """Every file of the destination, by folder: {folder: {name: (size, modified)}}; {} when its folder is not there."""
+    try:
+        out = await destinations.rclone(dest, "lsjson", *LIST_FLAGS, destinations.remote(dest))
+    except JobFailed as exc:
+        if "directory not found" in str(exc).lower():
+            return {}
+        raise
+    try:
+        rows = json.loads(out[out.index("["):]) if "[" in out else []
+    except ValueError:
+        raise JobFailed(f"rclone lsjson on {dest.name}: not a list") from None
+    files: dict = {}
+    for row in rows if isinstance(rows, list) else []:
+        path = str(row.get("Path") or row.get("Name") or "")
+        folder, _, name = path.rpartition("/")
+        if name:
+            files.setdefault(folder, {})[name] = (int(row.get("Size") or 0), str(row.get("ModTime") or ""))
+    return files
+
+
+class Listings:
+    """The listing of each destination, in memory: read once for the destination (every instance's folder in it),
+    kept TTL seconds, read again in the background; a request waits for one at most WAIT seconds."""
+
+    def __init__(self):
+        self._found: dict[str, tuple[str, Listed]] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._since: dict[str, float] = {}
+
+    def current(self, dest) -> Listed | None:
+        found = self._found.get(dest.name)
+        return found[1] if found is not None and found[0] == _fingerprint(dest) else None
+
+    def reading_for(self, dest) -> float:
+        """How long the listing of dest has been read (0: it is not read now)."""
+        task = self._tasks.get(dest.name)
+        return time.monotonic() - self._since.get(dest.name, time.monotonic()) if task and not task.done() else 0.0
+
+    def refresh(self, dest, force: bool = False) -> asyncio.Task | None:
+        """The listing of dest read again when it is older than TTL (or force): its task, None when it is fresh."""
+        listed = self.current(dest)
+        if not force and listed is not None and time.monotonic() - listed.at < TTL:
+            return None
+        task = self._tasks.get(dest.name)
+        if task is not None and not task.done():
+            return task
+        task = asyncio.get_running_loop().create_task(self._read(dest))
+        self._tasks[dest.name], self._since[dest.name] = task, time.monotonic()
+        return task
+
+    async def _read(self, dest) -> None:
+        fingerprint = _fingerprint(dest)
+        try:
+            listed = Listed(time.monotonic(), destinations.now(), await list_all(dest))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a destination that cannot be read is said on its row, never raised
+            listed = Listed(time.monotonic(), destinations.now(), {}, str(exc)[:600] or type(exc).__name__)
+        self._found[dest.name] = (fingerprint, listed)
+
+    async def ready(self, dests, wait: float = 0.0) -> dict:
+        """{name: its listing or None} of dests, those not fresh read again; waited for at most wait seconds."""
+        tasks = [t for t in (self.refresh(d) for d in dests) if t is not None]
+        if wait > 0 and tasks:
+            await asyncio.wait(tasks, timeout=wait)
+        return {d.name: self.current(d) for d in dests}
+
+    def change(self, dest, folder: str, added: dict | None = None, removed=()) -> None:
+        """What a copy, its facts or a deletion changed in a listing kept here: no reading again for it."""
+        listed = self.current(dest)
+        if listed is None or listed.error:
+            return
+        names = listed.files.setdefault(folder, {})
+        for name in removed:
+            names.pop(name, None)
+        names.update(added or {})
+
+    async def stop(self) -> None:
+        tasks = [t for t in self._tasks.values() if not t.done()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def copies_in(names: dict, facts_since: str) -> dict:
+    """The copies present in a folder's listing ({name: (size, modified)}): {backup file: {copy, size, time, facts}}:
+    a copy with its facts, or one of the release before (LEGACY, born before this machine wrote facts); a copy without
+    facts born after is an upload interrupted, not present (constraint 3)."""
+    found = {}
+    for name, (size, modified) in names.items():
+        if not name.endswith(destinations.SUFFIX) or name.startswith("."):
+            continue
+        has = offsitefacts.facts_name(name) in names
+        if has or offsitefacts.legacy(name, modified, facts_since):
+            found[name[:-len(destinations.SUFFIX)]] = {"copy": name, "size": size, "facts": has,
+                                                      "time": offsitefacts.born(name, modified)}
+    return found
+
+
+def rotation_kind(name: str) -> str:
+    """The kind the rotation off site goes by: AUTOMATIC (not an archive), PRE_UPDATE, else BY_HAND (never deleted)."""
+    kind = kind_of(name)
+    if kind == AUTOMATIC and name.startswith(SCHEDULED_PREFIX + instancearchive.PREFIX):
+        return BY_HAND
+    return kind
+
+
 @dataclass
 class Pending:
     instance: object
@@ -184,6 +328,12 @@ class OffsiteQueue:
         # (folder, file, destination) of the copies queued or running, and their job: never twice
         self._queued: dict[tuple[str, str, str], str] = {}
         self._task: asyncio.Task | None = None
+        # this machine's id and since when it writes facts (offsitefacts.identity): made at the start, before any copy
+        self.machine = offsitefacts.identity(settings.jobs_dir.parent)
+        self.listings = Listings()
+        # whose each copy is, once its facts were read ((destination, path, folder, copy) -> machine id or LEGACY):
+        # facts never change, and the rotation and the lists read them only once
+        self.owners: dict[tuple[str, str, str, str], str] = {}
 
     # --- what is to copy -------------------------------------------------------------------------------------------
 
@@ -319,7 +469,14 @@ class OffsiteQueue:
             if free < size + SPACE_MARGIN:
                 raise JobFailed(f"Not enough space on the disk of the backups to encrypt {path.name}: "
                                 f"{_gb(size + SPACE_MARGIN)} needed, {_gb(free)} free")
-            await destinations.upload(job, dest, path, destinations.instance_folder(instance), said)
+            remote_folder = destinations.instance_folder(instance)
+            name_there = await destinations.upload(job, dest, path, remote_folder, said)
+            # the facts after the copy: without them the copy is not there (constraint 3)
+            sha = str((backupcheck.load(folder).get(path.name) or {}).get("sha256") or "")
+            facts = await destinations.at_lowest(offsitefacts.of_backup, self.machine["id"], instance,
+                                                 self.settings.workspace_of(instance.server) or "", path, sha,
+                                                 kind_of(path.name))
+            await offsitefacts.put(job, dest, remote_folder, name_there, facts, said)
         except asyncio.CancelledError:
             by = self.jobs.stopping(job.id) if self.jobs is not None else None
             if by:
@@ -333,6 +490,10 @@ class OffsiteQueue:
             raise
         write_receipt(folder, path.name, name, copied=destinations.now(), error="", tries=0)
         came(folder, name)
+        modified = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        self.listings.change(dest, remote_folder, {name_there: (path.stat().st_size, modified),
+                                                   offsitefacts.facts_name(name_there): (0, modified)})
+        self.owners[(dest.name, dest.path, remote_folder, name_there)] = self.machine["id"]
         job.log(f"Copied off site: {path.name}")
         await self.rotate(job, instance, dest, said)
 
@@ -352,14 +513,221 @@ class OffsiteQueue:
             job.log(line)
 
     async def rotate(self, job: Job, instance, dest, said: str) -> None:
-        """The rotation of before this slice: the automatic backups (scheduled_) by the instance's rotation, in the
-        destination of now only. A failure is a warning: the copy came."""
-        daily, weekly, monthly = self.rotation(instance)
+        """The rotation off site after a copy, by kind (rotation_kind), in the destination of now and in those of
+        before that the receipts of the backups still here name, when they still exist and the instance may use them.
+        A failure is a warning: the copy came."""
         try:
-            await destinations.rotate(job, dest, destinations.instance_folder(instance), SCHEDULED_PREFIX,
-                                      lambda times: rotation_kept(times, daily, weekly, monthly), said=said)
+            found = destinations.load_destinations(self.settings.destinations_file)
+        except ConfigError:
+            found = {dest.name: dest}
+        named = {d for e in backupcheck.load(self.folder(instance)).values() if isinstance(e, dict)
+                 for d, m in (e.get("offsite") or {}).items() if isinstance(m, dict) and m.get("copied")}
+        places = [dest] + [found[n] for n in sorted(named - {dest.name})
+                           if n in found and destinations.usable(found[n], instance, self.settings)]
+        for place in places:
+            told = said if place is dest else destinations.said_to(self.settings, instance, place)
+            try:
+                await self.rotate_in(job, instance, place, told)
+            except JobFailed as exc:
+                job.warn(f"The rotation off site did not run in {told or place.name}: {exc}")
+
+    def mine(self, owner: str) -> bool:
+        return owner in (self.machine["id"], LEGACY)
+
+    def known_owner(self, dest, folder: str, copy: str) -> str | None:
+        return self.owners.get((dest.name, dest.path, folder, copy))
+
+    async def owner(self, dest, folder: str, copy: str, has_facts: bool) -> str:
+        """Whose copy is: the machine id of its facts (read once), LEGACY for one born before facts, "" for none."""
+        if not has_facts:
+            return LEGACY
+        key = (dest.name, dest.path, folder, copy)
+        if key not in self.owners:
+            try:
+                facts = await offsitefacts.read(dest, folder, copy)
+            except offsitefacts.Unreadable:
+                # its facts do not open with this key: another machine's, with another key for the same folder
+                facts = {"machine": UNREADABLE}
+            if facts is None:
+                return ""
+            self.owners[key] = str(facts.get("machine") or "")
+        return self.owners[key]
+
+    async def remove(self, job: Job | None, dest, folder: str, copy: str, has_facts: bool, why: str,
+                     said: str = "") -> None:
+        """A copy and its facts deleted there."""
+        if job is not None:
+            job.log(f"--- delete {copy} on {said or dest.name}: {why}")
+        try:
+            await destinations.rclone(dest, "deletefile", destinations.remote(dest, folder, copy))
+            if has_facts:
+                await destinations.rclone(dest, "deletefile",
+                                          destinations.remote(dest, folder, offsitefacts.facts_name(copy)))
         except JobFailed as exc:
-            job.warn(f"The rotation off site did not run: {exc}")
+            raise JobFailed(destinations._hidden(str(exc), dest, said) if said else str(exc)) from None
+        self.listings.change(dest, folder, removed=(copy, offsitefacts.facts_name(copy)))
+        self.owners.pop((dest.name, dest.path, folder, copy), None)
+
+    async def rotate_in(self, job: Job, instance, dest, said: str = "") -> None:
+        """The rotation in one destination. Each kind's kept copies are counted among the copies there not known to
+        be another machine's. The facts are read only of the copies it would delete, and of those it would keep in
+        their place when the receipts here do not say they are this machine's (once: then known). Only when none of
+        them is another machine's are they deleted; else those are left out and the kept counted again without
+        them (constraint 4). A copy of this machine left without facts by an upload given up goes too."""
+        folder = destinations.instance_folder(instance)
+        files = (await list_all(dest)).get(folder, {})
+        present = copies_in(files, self.machine["facts_since"])
+        here = self.folder(instance)
+        for backup, entry in made_here(here).items():
+            mark = (entry.get("offsite") or {}).get(dest.name) or {}
+            copy = backup + destinations.SUFFIX
+            if copy in files and backup not in present and not mark.get("copied") \
+                    and (str(here), backup, dest.name) not in self._queued \
+                    and (mark.get("stopped") or int(mark.get("tries") or 0) >= TRIES):
+                await self.remove(job, dest, folder, copy, False, "an upload interrupted, without its facts", said)
+        # this machine's for sure: the copies its receipts say it made of the backups still here (their facts unread)
+        for backup, entry in made_here(here).items():
+            if backup in present and ((entry.get("offsite") or {}).get(dest.name) or {}).get("copied"):
+                self.owners.setdefault((dest.name, dest.path, folder, present[backup]["copy"]), self.machine["id"])
+        daily, weekly, monthly = self.rotation(instance)
+        policies = {AUTOMATIC: lambda times: rotation_kept(times, daily, weekly, monthly),
+                    PRE_UPDATE: lambda times: set(sorted(times, key=times.get, reverse=True)[:ops.KEEP_PRE_UPDATE])}
+        for kind, kept in policies.items():
+            # a copy whose owner is not known yet counts as this machine's until its facts say otherwise
+            pool = {b: datetime.datetime.fromisoformat(p["time"]) for b, p in present.items()
+                    if p["time"] and rotation_kind(b) == kind
+                    and self.mine(self.known_owner(dest, folder, p["copy"]) or LEGACY)}
+            while True:
+                keep = kept(pool)
+                out = sorted(set(pool) - keep, key=pool.get)
+                # whose are the ones it would delete, and the ones it would keep in their place when not known (a
+                # copy of another machine kept would let one of this machine go): read once, then known
+                unsure = [b for b in keep if self.known_owner(dest, folder, present[b]["copy"]) is None]
+                others = [b for b in [*out, *unsure]
+                          if not self.mine(await self.owner(dest, folder, present[b]["copy"], present[b]["facts"]))]
+                if not others:
+                    for backup in out:
+                        await self.remove(job, dest, folder, present[backup]["copy"], present[backup]["facts"],
+                                          "out of the rotation", said)
+                    break
+                # another machine's (a server of the same name, the same folder): left, and the kept counted again
+                # without them, before anything is deleted
+                for backup in others:
+                    pool.pop(backup)
+                    job.log(f"--- {present[backup]['copy']} on {said or dest.name}: a copy of another machine, left")
+
+    # --- where each backup is (places, UX-016 §7) ---------------------------------------------------------------
+
+    def used(self, found: dict, choices=None, staging=None) -> dict:
+        """The destinations the lists read: each instance's effective one, and those the receipts of its backups
+        still here name (a destination of before keeps its copies, UX-016 rule 7)."""
+        names = set()
+        for srv in self.settings.servers.values():
+            for inst in srv.instances.values():
+                if not inst.plugin.has_backup:
+                    continue
+                eff = destinations.effective(self.settings, inst, found, choices, staging)
+                if eff.destination is not None:
+                    names.add(eff.name)
+                for entry in backupcheck.load(self.folder(inst)).values():
+                    if isinstance(entry, dict):
+                        names |= {d for d, m in (entry.get("offsite") or {}).items()
+                                  if isinstance(m, dict) and m.get("copied")}
+        return {n: found[n] for n in sorted(names) if n in found}
+
+    def read_state(self, dest, listed: Listed | None) -> dict:
+        """How the listing of dest is: ready (when it was read), reading (not yet, for less than WAIT), slow (it does
+        not answer: read for longer than WAIT) or error (with why)."""
+        if listed is not None and listed.error:
+            return {"state": "error", "error": listed.error, "when": listed.when}
+        if listed is not None:
+            return {"state": "ready", "when": listed.when}
+        return {"state": "slow" if self.listings.reading_for(dest) >= WAIT else "reading"}
+
+    def places_of(self, instance, dests: dict, listed: dict) -> dict:
+        """{backup: [{destination, state, copied, job}]} of instance, for the destinations dests ({name: dest}) it may
+        use: present (its copy and facts in the listing, not a copy known to be another machine's), copying (its
+        job queued or running), unknown (the listing not read yet and the receipt says it was copied). A backup only
+        off site is here too: the rows without a file on the machine."""
+        folder = self.folder(instance)
+        receipts = backupcheck.load(folder)
+        remote_folder = destinations.instance_folder(instance)
+        out: dict[str, list] = {}
+        for name, dest in dests.items():
+            if not destinations.usable(dest, instance, self.settings):
+                continue
+            got = listed.get(name)
+            copies = copies_in(got.files.get(remote_folder, {}), self.machine["facts_since"]) \
+                if got is not None and not got.error else {}
+            for backup, copy in copies.items():
+                owner = self.known_owner(dest, remote_folder, copy["copy"])
+                if owner is not None and not self.mine(owner):
+                    continue
+                mark = ((receipts.get(backup) or {}).get("offsite") or {}).get(name) or {}
+                out.setdefault(backup, []).append({"destination": name, "state": "present",
+                                                   "copied": str(mark.get("copied") or ""), "size": copy["size"],
+                                                   "time": copy["time"], "copy": copy["copy"]})
+            for backup, entry in receipts.items():
+                mark = ((entry or {}).get("offsite") or {}).get(name) if isinstance(entry, dict) else None
+                job = self._queued.get((str(folder), backup, name))
+                if job and backup not in copies:
+                    out.setdefault(backup, []).append({"destination": name, "state": "copying", "job": job})
+                elif got is None and isinstance(mark, dict) and mark.get("copied"):
+                    out.setdefault(backup, []).append({"destination": name, "state": "unknown",
+                                                       "copied": str(mark["copied"])})
+        return out
+
+    async def fetch(self, job: Job, instance, dest, copy: str, said: str = "") -> Path:
+        """A copy brought back among the backups here («Bring back here»): its facts read first (one of another
+        machine is not brought), then the copy, decrypted; its SHA-256 checked against the facts; its time and its
+        receipt as when it was made (the queue does not copy it again where it is)."""
+        folder = destinations.instance_folder(instance)
+        here = self.folder(instance)
+        try:
+            facts = await offsitefacts.read(dest, folder, copy)
+        except JobFailed as exc:
+            raise JobFailed(destinations._hidden(str(exc), dest, said) if said else str(exc)) from None
+        if facts is not None:
+            self.owners[(dest.name, dest.path, folder, copy)] = str(facts.get("machine") or "")
+            if not self.mine(str(facts.get("machine") or "")):
+                raise JobFailed(f"{copy} is a copy of another machine with a server of the same name in the same "
+                                "folder: it is not brought here")
+        elif not offsitefacts.legacy(copy, "", self.machine["facts_since"]):
+            raise JobFailed(f"{copy} has no facts: an upload interrupted, not a whole copy")
+        target = await destinations.fetch(job, dest, folder, copy, here, said)
+        sha = await asyncio.to_thread(backupcheck._sha256, target)
+        if facts is not None and facts.get("sha256") and facts["sha256"] != sha:
+            target.unlink(missing_ok=True)
+            raise JobFailed(f"{target.name}: its SHA-256 is not the one written when it was copied (a damaged copy)")
+        job.log("its SHA-256 is the one written when it was copied" if facts and facts.get("sha256") else
+                "no SHA-256 written with it (a copy of before the facts): written now")
+        when = str((facts or {}).get("time") or offsitefacts.born(copy, ""))
+        if when:
+            stamp = datetime.datetime.fromisoformat(when).timestamp()
+            os.utime(target, (stamp, stamp))
+        data = backupcheck.load(here)
+        data[target.name] = {"sha256": sha, "here": True,
+                             "offsite": {dest.name: {"copied": str((facts or {}).get("copied") or destinations.now()),
+                                                     "error": "", "tries": 0, "fetched": destinations.now()}}}
+        backupcheck.save(here, data)
+        return target
+
+    async def delete_copies(self, instance, backup: str, dests: dict, listed_now: bool = True) -> list[str]:
+        """The copies of backup in dests ({name: dest}) deleted, when they are this machine's (its facts) or of before
+        the facts; the names of the destinations it was deleted from. JobFailed for one of another machine."""
+        folder = destinations.instance_folder(instance)
+        gone = []
+        for name, dest in dests.items():
+            files = (await list_all(dest)).get(folder, {})
+            copy = copies_in(files, self.machine["facts_since"]).get(backup)
+            if copy is None:
+                continue
+            whose = await self.owner(dest, folder, copy["copy"], copy["facts"])
+            if not self.mine(whose):
+                raise JobFailed(f"The copy of {backup} in {name} is of another machine: not deleted")
+            await self.remove(None, dest, folder, copy["copy"], copy["facts"], "deleted")
+            gone.append(name)
+        return gone
 
     # --- the round ------------------------------------------------------------------------------------------------
 
@@ -367,6 +735,7 @@ class OffsiteQueue:
         self._task = asyncio.get_running_loop().create_task(self._loop())
 
     async def stop(self) -> None:
+        await self.listings.stop()
         if self._task:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)

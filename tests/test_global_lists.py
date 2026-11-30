@@ -63,7 +63,9 @@ async def test_the_backups_of_every_machine(mine):
     here = (await mine.get("/api/backups", headers=as_user("dev"))).json()
     assert here["rows"] == [] and here["tonight"] == {"ok": 0, "failed": 0} and here["links"] == ["cliente", "down"]
     there = (await mine.get("/api/backups?link=cliente", headers=as_user("dev"))).json()
-    assert there == {"name": "cliente", "link": "cliente", "rows": [], "tonight": {"ok": 0, "failed": 0}}
+    # (AD-016 slice 3) the state of the listings of its destinations, none
+    assert there == {"name": "cliente", "link": "cliente", "rows": [], "tonight": {"ok": 0, "failed": 0},
+                     "destinations": [], "places_pending": False}
     assert "error" in (await mine.get("/api/backups?link=down", headers=as_user("dev"))).json()
     # a user has no Backups page
     assert (await mine.get("/backups", headers=as_user("viewer"))).status_code == 403

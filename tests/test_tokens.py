@@ -309,7 +309,7 @@ def test_menus_close_and_reading_shows_its_place():
     assert 'setTimeout(() => note.classList.add("reading-slow"), 5000)' in base
     assert "skeleton-pulse var(--dur-400) var(--ease-in-out) 12 alternate" in base
     for name, marker in (("_machine_database.html", 'id="pg-loading" data-skeleton='), ("_modules_tab.html", 'id="mods-line" data-skeleton='),
-                         ("backups.html", '<tbody id="bk-rows"><tr aria-hidden="true"><td colspan="6"><span class="skeleton-line')):
+                         ("backups.html", '<tbody id="bk-rows"><tr aria-hidden="true"><td colspan="7"><span class="skeleton-line')):
         assert marker in (TEMPLATES / name).read_text(encoding="utf-8"), name
 
 

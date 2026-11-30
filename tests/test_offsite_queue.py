@@ -65,7 +65,8 @@ async def test_every_backup_of_a_production_is_copied_by_a_job_of_its_own(client
     assert copy["title"].startswith("Off-site copy of ") and copy["title"].endswith(f" to {NAME}")
     assert copy["instances"] == ["srv/production"] and copy["source"] == offsite.SOURCE
     [made] = [p for p in (settings.backup_dir / "srv" / "production").iterdir() if p.suffix == ".zip"]
-    assert [p.name for p in _there(rclone).iterdir()] == [made.name + destinations.SUFFIX]
+    assert sorted(p.name for p in _there(rclone).iterdir()) == [made.name + destinations.SUFFIX,
+                                                                made.name + destinations.SUFFIX + ".facts"]
     # the receipt beside its SHA-256: made here, copied there
     entry = backupcheck.load(made.parent)[made.name]
     assert entry["here"] and entry["sha256"] and entry["offsite"][NAME]["copied"] and not entry["offsite"][NAME]["error"]
@@ -236,13 +237,14 @@ async def test_the_rotation_there_by_kind(client, env, rclone):  # noqa: F811
     resp = await client.post("/api/schedules/backup.srv.production/run", headers=POST)
     job = await wait_job(client, resp.json()["job"])
     assert (await wait_job(client, job["result"]["offsite_jobs"][0]))["status"] == "success"
-    left = sorted(p.name for p in there.iterdir())
+    left = sorted(p.name for p in there.iterdir() if p.name.endswith(destinations.SUFFIX))
 
     def count(prefix):
         return len([n for n in left if n.startswith(prefix)])
     # today's and the old ones by the rotation (3 days, 2 weeks, 1 month): at most 6, at least the new one
     assert 1 <= count("scheduled_") <= 6 and count("scheduled_") < 41
-    assert count("pre-update_") == 40
+    # (slice 3: the copies of before the facts are this machine's) the last 3 before an update
+    assert count("pre-update_") == 3
     assert count("DB_production_") == 40 and count("archive_") == 40
 
 
@@ -263,7 +265,7 @@ async def test_the_round_takes_what_the_end_of_a_job_did_not(client, env, rclone
     started = client.app.state.offsite_queue.scan()
     assert [j.result["offsite_copy"] for j in started] == [lost.name]
     assert (await wait_job(client, started[0].id))["status"] == "success"
-    assert [p.name for p in _there(rclone).iterdir()] == [lost.name + destinations.SUFFIX]
+    assert [p.name for p in _there(rclone).glob("*.ocpf")] == [lost.name + destinations.SUFFIX]
     # a staging's production folder is never read: none
     assert client.app.state.offsite_queue.scan() == []
 

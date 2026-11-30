@@ -217,7 +217,12 @@ class BackupRow(BaseModel):
     size: int = Field(description="Its size in bytes")
     time: int = Field(description="When it was made (Unix seconds)")
     kind: str = Field(description="manual, scheduled or pre-update (made before an update)")
-    download: str = Field(description="Its download path: GET it with the same token")
+    download: str = Field(description="Its download path: GET it with the same token (empty for one only off site)")
+    here: Optional[bool] = Field(None, description="false: only off site (bring it back first, on the pages)")
+    places: Optional[dict] = Field(None, description="Where it is: {machine: {present}, offsite: [{destination, "
+                                                     "label, workspace, state (present, copying, unknown), copied}], "
+                                                     "pending (a listing not read yet)}; a person or token of "
+                                                     "workspaces reads no name of the machine's destinations")
 
 
 class DeployRepository(BaseModel):

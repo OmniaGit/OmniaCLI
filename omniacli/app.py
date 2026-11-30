@@ -1742,6 +1742,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "central_backup": lambda *a, **k: api_hooks["central_backup"](*a, **k),
                                              # the destinations of the backups (AD-016 §16.1): the pages' code
                                              "offsite": lambda *a, **k: offsite_act(*a, **k),
+                                             # list_backups with places (AD-016 slice 3): the REST API's code
+                                             "places": lambda *a, **k: rows_placed(*a, **k),
                                              # the recovery at a minute of a production: the pages' code
                                              "pitr": lambda *a, **k: pitr_act(*a, **k),
                                              # the monitor of an instance (UX-018): the pages' code
@@ -4270,12 +4272,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return settings.backup_dir / instance.server / instance.role
 
     @app.get("/api/servers/{server}/{role}/backups")
-    async def backup_list(request: Request, server: str, role: str, dumps: bool = False,
-                          me: Principal = Depends(current_user)):
+    async def backup_list(request: Request, server: str, role: str, dumps: bool = False, offsite: bool = False,
+                          wait: bool = False, me: Principal = Depends(current_user)):
         """The backup zips of the instance, newest first; with dumps the SQL
         dumps uploaded for a restore too (the restore dialog, the server
-        page: a link's copy and the MCP list take zips only)."""
+        page: a link's copy and the MCP list take zips only). With offsite (the Backups tab, AD-016 slice 3): where
+        each one is (places), and the backups only off site as entries with here false (Bring back here); wait: a
+        listing of a destination being read waited for, at most offsite.WAIT seconds."""
         instance = get_instance(server, role)
+        if offsite:
+            rows = await backup_list(request, server, role, dumps, False, False, me)
+            rows = rows + await instance_places(request, me, instance, rows, wait)
+            return sorted(rows, key=lambda r: r["time"], reverse=True)
         can_delete = me.can(backup_role(instance))
         # a custom role without Download backups: the files listed, not their links (capabilities.py)
         no_download = refusal(me, "download", None, [server])
@@ -17287,21 +17295,42 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/servers/{server}/{role}/backups/delete")
     async def backup_delete(request: Request, server: str, role: str, payload: dict = Body(...),
                             me: Principal = Depends(current_user)):
-        """A backup of the instance deleted (an admin's for a production)."""
+        """A backup of the instance deleted (an admin's for a production). With offsite (the box «also the copy in
+        …», an admin of the machine only, UX-016 §10): its copies off site too, those of this machine (their facts)
+        or of before the facts; first, so that a copy of another machine refused leaves the backup here."""
         instance = get_instance(server, role)
         if not me.can(backup_role(instance)):
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"The {backup_role(instance)} role is required")
         name = str(payload.get("file") or "")
+        also = bool(payload.get("offsite"))
+        if also and not machine_admin(me):
+            return refuse("An admin of the machine deletes a copy off site", status.HTTP_403_FORBIDDEN)
         folder = backup_folder(instance).resolve()
         path = (folder / name).resolve()
-        if not _BACKUP_NAME.fullmatch(name) or path.parent != folder or not path.is_file():
+        if not _BACKUP_NAME.fullmatch(name) or path.parent != folder or not (path.is_file() or also):
             return refuse("No such backup", status.HTTP_404_NOT_FOUND)
         if jobs.is_busy(instance.key):
             return refuse(f"A job is running on {instance.key}: try again when it ends")
-        path.unlink()
-        access_log.record("delete backup", me.kind, me.name, request.client.host if request.client else "",
-                          f"{instance.key}/{name}")
-        return {"ok": True}
+        ip = request.client.host if request.client else ""
+        gone: list = []
+        if also:
+            dests = {n: d for n, d in offsite_queue.used(load_destinations(), load_choices(),
+                                                         destinations.staging_servers(settings)).items()
+                     if destinations.usable(d, instance, settings)}
+            try:
+                gone = await asyncio.wait_for(offsite_queue.delete_copies(instance, name, dests), LIST_TIMEOUT)
+            except JobFailed as exc:
+                return refuse(str(exc))
+            except asyncio.TimeoutError:
+                return refuse("The destination did not answer: nothing was deleted there", status.HTTP_504_GATEWAY_TIMEOUT)
+            for dest in gone:
+                access_log.record("delete off-site copy", me.kind, me.name, ip, f"{instance.key}/{name} in {dest}")
+            if not gone and not path.is_file():
+                return refuse("No such backup", status.HTTP_404_NOT_FOUND)
+        if path.is_file():
+            path.unlink()
+            access_log.record("delete backup", me.kind, me.name, ip, f"{instance.key}/{name}")
+        return {"ok": True, "offsite": gone}
 
     async def remote_of(instance: Instance) -> "destinations.Destination | None":
         """The destination the instance's backups go to now (destinations.effective)."""
@@ -17331,24 +17360,162 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/servers/{server}/{role}/remote-backups/fetch")
     async def remote_backup_fetch(request: Request, server: str, role: str, payload: dict = Body(...),
                                   me: Principal = Depends(current_user)):
-        """A copy brought back into the instance's backups, decrypted: a job.
-        Restoring it is then the Backups tab's Restore."""
+        """A copy brought back into the instance's backups, decrypted: a job («Bring back here»). file: the
+        backup's name (or its copy's, .ocpf); destination: where (empty: the first where its listing has it, the
+        destination of now first). Its facts are read first: a copy of another machine is not brought, and the
+        SHA-256 is checked against them. Restoring it is then the Backups tab's Restore."""
         instance = get_instance(server, role)
         if not me.can(backup_role(instance)):
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"The {backup_role(instance)} role is required")
-        dest = await remote_of(instance)
         name = str(payload.get("file") or "")
-        if dest is None:
-            return refuse("The automatic backups of this instance have no destination")
-        if not name.endswith(destinations.SUFFIX) or not _BACKUP_NAME.fullmatch(name[:-len(destinations.SUFFIX)]):
+        backup = name[:-len(destinations.SUFFIX)] if name.endswith(destinations.SUFFIX) else name
+        if not _BACKUP_NAME.fullmatch(backup):
             return refuse("No such copy", status.HTTP_404_NOT_FOUND)
-        folder = backup_folder(instance)
+        if (backup_folder(instance) / backup).exists():
+            return refuse(f"{backup} is already in the backups here")
+        dests, listed = await offsite_listed(offsite.WAIT)
+        usable = {n: d for n, d in dests.items() if destinations.usable(d, instance, settings)}
+        now = await remote_of(instance)
+        if now is not None and destinations.usable(now, instance, settings):
+            usable = {now.name: now, **usable}
+        wanted = str(payload.get("destination") or "")
+        if wanted:
+            if wanted not in usable or (hides_machine_destinations(me) and not usable[wanted].workspace):
+                return refuse(f"No destination {wanted} for {instance.key}", status.HTTP_404_NOT_FOUND)
+            dest = usable[wanted]
+        else:
+            where = offsite_queue.places_of(instance, usable, listed).get(backup, [])
+            present = [e["destination"] for e in where if e["state"] == "present"]
+            dest = usable[present[0]] if present else now
+        if dest is None:
+            return refuse("No destination of this instance has a copy of it")
         # a workspace's job (its people read it, and its access log the title) never names the machine's destination
         said = destinations.said_to(settings, instance, dest)
-        job = jobs.submit(f"Bring back {name[:-len(destinations.SUFFIX)]} from {said or dest.name}", [instance.key],
-                          f"manual: {me}", lambda job: destinations.fetch(
-                              job, dest, destinations.instance_folder(instance), name, folder, said))
+        job = jobs.submit(f"Bring back {backup} from {said or dest.name}", [instance.key], f"manual: {me}",
+                          lambda job: offsite_queue.fetch(job, instance, dest, backup + destinations.SUFFIX, said))
+        access_log.record("bring back an off-site copy", me.kind, me.name,
+                          request.client.host if request.client else "",
+                          f"{instance.key}/{backup} from {said or dest.name}", server=instance.server,
+                          workspace=settings.workspace_of(instance.server) or "")
         return {"job": job.id}
+
+    async def instance_places(request: Request, me: Principal, instance: Instance, rows: list,
+                              wait: bool = False) -> list:
+        """The Backups tab's list told where each backup is (places, in rows), and its backups only off site."""
+        dests, listed = await offsite_listed(offsite.WAIT if wait else 0.0)
+        view, found, pending = offsite_places(me, instance, dests, listed)
+        local = set()
+        for row in rows:
+            local.add(row["file"])
+            row["places"] = {"machine": {"present": True}, "offsite": view.get(row["file"], []), "pending": pending}
+            row["here"] = True
+            row["can_delete_offsite"] = bool(row.get("can_delete")) and machine_admin(me)
+        lang = request_language(request) if request is not None else "en"
+        fetch = me.can(backup_role(instance))
+        extra = []
+        for backup, entries in found.items():
+            there = [e for e in entries if e["state"] == "present"]
+            if backup in local or not there or not _BACKUP_NAME.fullmatch(backup):
+                continue
+            when = there[0]["time"]
+            extra.append({"file": backup, "size": there[0]["size"],
+                          "time": int(datetime.datetime.fromisoformat(when).timestamp()) if when else 0,
+                          "kind": ("scheduled" if backup.startswith(schedules.SCHEDULED_PREFIX)
+                                   else "pre-update" if backup.startswith(ops.PRE_UPDATE_PREFIX) else "manual"),
+                          "archive": archive_named(backup), "here": False, "download": "",
+                          "download_refused": i18n.tr(lang, ONLY_OFF_SITE), "can_fetch": fetch,
+                          "can_delete": fetch and machine_admin(me), "can_delete_offsite": fetch and machine_admin(me),
+                          "can_verify": False, "sha256": False,
+                          "verified": None,
+                          "places": {"machine": {"present": False}, "offsite": view.get(backup, []),
+                                     "pending": pending}})
+        extra.sort(key=lambda r: r["time"], reverse=True)
+        return extra
+
+    # --- where each backup is (AD-016 §16.5, slice 3): from the listing of each destination, kept in memory on the
+    # machine (offsite.Listings) and never waited for beyond offsite.WAIT; the facts are read only to bring a copy
+    # back, to delete it and by the rotation (constraint 5)
+
+    async def offsite_listed(wait: float = 0.0) -> tuple[dict, dict]:
+        """(the destinations the lists read {name: dest}, their listings {name: Listed or None})."""
+        found = load_destinations()
+        if not found:
+            return {}, {}
+        dests = offsite_queue.used(found, load_choices(), destinations.staging_servers(settings))
+        return dests, await offsite_queue.listings.ready(list(dests.values()), wait)
+
+    def offsite_places(me: Principal, instance: Instance, dests: dict, listed: dict) -> tuple[dict, dict, bool]:
+        """({backup: [its off-site places as me reads them]}, the places as the queue gives them, whether a listing of
+        a destination of instance is still to be read). A person of workspaces reads no name of the machine's
+        destinations: «off site» (constraint 8)."""
+        hide = hides_machine_destinations(me)
+        found = offsite_queue.places_of(instance, dests, listed)
+
+        def shown(entry: dict) -> dict:
+            dest = dests[entry["destination"]]
+            secret = hide and not dest.workspace
+            out = {"destination": "" if secret else dest.name, "label": "" if secret else dest.label,
+                   "workspace": dest.workspace, "state": entry["state"]}
+            out.update({k: entry[k] for k in ("copied", "job") if entry.get(k)})
+            return out
+        view = {b: sorted((shown(e) for e in entries), key=lambda e: (bool(e["workspace"]), e["destination"]))
+                for b, entries in found.items()}
+        pending = any(listed.get(n) is None for n, d in dests.items() if destinations.usable(d, instance, settings))
+        return view, found, pending
+
+    ONLY_OFF_SITE = "It is only off site: bring it back here first (Bring back here)"
+
+    def placed_rows(request: Request, me: Principal, inst: Instance, rows: list, listed: tuple, common: dict,
+                    mine: str | None) -> list:
+        """rows (inst's, of backup_rows) told where each backup is; the rows of its backups only off site."""
+        lang = request_language(request)
+        view, found, pending = offsite_places(me, inst, *listed)
+        local = set()
+        expected = inst.role == "production" and not common["staging"]
+        for row in rows:
+            local.add(row.get("file"))
+            row["places"] = {"machine": {"present": True}, "offsite": view.get(row.get("file"), []),
+                             "pending": pending}
+            row["offsite_expected"] = expected
+            row["can_delete_offsite"] = bool(row.get("can_delete")) and machine_admin(me)
+        extra = []
+        for backup, entries in sorted(found.items()):
+            there = [e for e in entries if e["state"] == "present"]
+            if backup in local or not there or not _BACKUP_NAME.fullmatch(backup):
+                continue
+            fetch = reaches(mine, backup_role(inst))
+            extra.append({**common, "file": backup, "size": there[0]["size"], "time": there[0]["time"],
+                          "kind": ("scheduled" if backup.startswith(schedules.SCHEDULED_PREFIX)
+                                   else "pre-update" if backup.startswith(ops.PRE_UPDATE_PREFIX) else "manual"),
+                          "archive": archive_named(backup), "here": False, "download": "",
+                          "download_refused": i18n.tr(lang, ONLY_OFF_SITE), "verified": None,
+                          "can_fetch": fetch, "can_delete": fetch and machine_admin(me),
+                          "can_delete_offsite": fetch and machine_admin(me), "can_stage": False, "stage_refused": i18n.tr(lang, ONLY_OFF_SITE),
+                          "can_instance": False, "instance_refused": i18n.tr(lang, ONLY_OFF_SITE),
+                          "places": {"machine": {"present": False}, "offsite": view.get(backup, []),
+                                     "pending": pending},
+                          "offsite_expected": expected})
+        return extra
+
+    def destination_states(request: Request, me: Principal, dests: dict, listed: dict) -> list:
+        """How the listing of each destination of the instances me sees is: ready, reading, slow (it does not
+        answer), error (with why); a person of workspaces reads no name nor reason of the machine's ones."""
+        lang = request_language(request)
+        hide = hides_machine_destinations(me)
+        shown = visible_servers(me)
+        instances = [i for srv in settings.active_servers() if shown is None or srv.name in shown
+                     for i in srv.instances.values() if i.plugin.has_backup]
+        out = []
+        for name, dest in dests.items():
+            if not any(destinations.usable(dest, i, settings) for i in instances):
+                continue
+            state = offsite_queue.read_state(dest, listed.get(name))
+            secret = hide and not dest.workspace
+            out.append({"destination": "" if secret else name, "label": "" if secret else dest.label,
+                        "workspace": dest.workspace, "state": state["state"],
+                        "error": "" if secret else i18n.tr(lang, state.get("error") or ""),
+                        "when": state.get("when", "")})
+        return out
 
     # --- remote destinations of the backups -----------------------------
 
@@ -19127,10 +19294,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     "older": why == LINK_LIST_OLDER}
         return {"name": link, "link": link, "servers": found}
 
-    def backup_rows(request: Request, me: Principal) -> dict:
+    def backup_rows(request: Request, me: Principal, listed: tuple | None = None) -> dict:
         """The backups of this machine me may see, the newest first, with the
         automatic runs that did not end well as rows of their own, and the
-        count of the runs of the last day."""
+        count of the runs of the last day. listed: (destinations, their listings) of offsite_listed: each row says
+        where it is (places), and the backups only off site are rows too (AD-016 §16.5)."""
         lang = request_language(request)
         known = stagings.load(stagings_file)
         since = (datetime.datetime.now() - TONIGHT).isoformat(timespec="seconds")
@@ -19158,6 +19326,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 stage = not not_staged
                 not_made = instance_from_backup_refused(me, inst, usable)
                 no_download = refusal(me, "download", None, [srv.name])
+                first = len(rows)
+                # its SHA-256 and its last restore, read once for the folder
+                receipts = backupcheck.load(folder)
                 for p in (sorted(folder.glob("*.zip")) if folder.is_dir() else []):
                     stat = p.stat()
                     archived = archive_named(p.name)
@@ -19170,12 +19341,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                  "download": "" if no_download else f"/backups/{srv.name}/{role}/{p.name}",
                                  **({"download_refused": i18n.tr(request_language(request), no_download)}
                                     if no_download else {}),
-                                 "verified": backupcheck.state(folder, p.name).get("verified"),
+                                 "verified": (receipts.get(p.name) or {}).get("verified"),
                                  "can_delete": reaches(mine, backup_role(inst)), "can_stage": stage,
                                  **({"stage_refused": i18n.tr(lang, not_staged)} if not_staged else {}),
                                  # its absence tells an OmniaCLI older than the page's New instance from a backup
                                  "can_instance": not why_not,
                                  **({"instance_refused": i18n.tr(lang, why_not)} if why_not else {})})
+                if listed is not None:
+                    rows.extend(placed_rows(request, me, inst, rows[first:], listed, common, mine))
                 sch = scheduler.schedules.get(backup_schedule_name(inst))
                 for run in scheduler.history.runs(sch.name, jobs) if sch is not None else []:
                     done = run.get("status")
@@ -19196,23 +19369,30 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return _TEMPLATES.TemplateResponse(request, "backups.html", await page_context("backups", request))
 
     @app.get("/api/backups")
-    async def backups_list(request: Request, link: str = "", me: Principal = Depends(current_user)):
-        """The backups of this machine ({name, rows, tonight, links}), or of
-        one link ({name, link, rows, tonight} or {name, link, error})."""
+    async def backups_list(request: Request, link: str = "", wait: bool = False,
+                           me: Principal = Depends(current_user)):
+        """The backups of this machine ({name, rows, tonight, links, destinations, places_pending}), or of
+        one link ({name, link, rows, tonight} or {name, link, error}). Each row says where it is (places): the
+        listings of the destinations are the ones in memory; wait: a listing being read is waited for, at most
+        offsite.WAIT seconds (the page asks again so when places_pending)."""
         if not sees_backups(me):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "The developer role is required")
         if not link:
-            found = backup_rows(request, me)
+            listed = await offsite_listed(offsite.WAIT if wait else 0.0)
+            found = backup_rows(request, me, listed)
             found["rows"] = await placed_backup_rows(request, me, found["rows"])
-            return {"name": shown_name(me), "link": "", **found, "links": listed_links(me)}
-        found, why = await link_list(request, me, link, "/api/backups")
+            states = destination_states(request, me, *listed)
+            return {"name": shown_name(me), "link": "", **found, "links": listed_links(me),
+                    "destinations": states, "places_pending": any(d["state"] == "reading" for d in states)}
+        found, why = await link_list(request, me, link, "/api/backups" + ("?wait=1" if wait else ""))
         if found is not None and not (isinstance(found, dict) and isinstance(found.get("rows"), list)):
             found, why = None, "it did not answer a list"
         if found is None:
             return {"name": link, "link": link, "error": i18n.tr(request_language(request), why),
                     # it answers, it is only older than this list
                     "older": why == LINK_LIST_OLDER}
-        return {"name": link, "link": link, "rows": found["rows"], "tonight": found.get("tonight") or {}}
+        return {"name": link, "link": link, "rows": found["rows"], "tonight": found.get("tonight") or {},
+                **{k: found[k] for k in ("destinations", "places_pending") if k in found}}
 
     # --- the map of the infrastructure (docs/ux/UX-009) ----------------------
     # One route, read only: what the lists above already say (the instances,
@@ -33117,16 +33297,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "offset": offset, "next_offset": offset + len(given), "lines": given}
 
     @api_router.get(P + "/instances/{server}/{role}/backups", response_model=List[apiv1.BackupRow],
-                    summary="List the backups", description="An instance's backup zips, newest first.")
-    async def api_backups(server: str = PathParam(description="The server's name"),
+                    summary="List the backups",
+                    description="An instance's backup zips, newest first, each with where it is (places: this "
+                                "machine, the destinations off site, AD-016); the backups only off site too (here "
+                                "false, no download: bring one back first). The listings of the destinations are "
+                                "the machine's of the last 10 minutes, waited for at most 5 s.")
+    async def api_backups(request: Request, server: str = PathParam(description="The server's name"),
                           role: str = PathParam(description="production or test"), me: Principal = Depends(api_token)):
         inst = api_instance(me, server, role)
         folder = backup_folder(inst)
         found = sorted(folder.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.is_dir() else []
-        return [{"file": p.name, "size": p.stat().st_size, "time": int(p.stat().st_mtime),
+        rows = [{"file": p.name, "size": p.stat().st_size, "time": int(p.stat().st_mtime),
                  "kind": ("scheduled" if p.name.startswith(schedules.SCHEDULED_PREFIX)
                           else "pre-update" if p.name.startswith(ops.PRE_UPDATE_PREFIX) else "manual"),
                  "download": f"{P}/instances/{server}/{role}/backups/{p.name}"} for p in found]
+        return await rows_placed(request, me, inst, rows)
+
+    async def rows_placed(request: Request | None, me: Principal, inst: Instance, rows: list) -> list:
+        """The REST API's and MCP's list of backups with places, and the backups only off site (here false)."""
+        extra = await instance_places(request, me, inst, rows, True)
+        keep = ("file", "size", "time", "kind", "download", "places", "here")
+        return sorted(rows + [{k: r[k] for k in keep if k in r} for r in extra], key=lambda r: r["time"], reverse=True)
 
     @api_router.get(P + "/instances/{server}/{role}/backups/{file}", summary="Download a backup",
                     response_class=FileResponse,

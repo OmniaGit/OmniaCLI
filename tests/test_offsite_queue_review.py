@@ -162,9 +162,9 @@ async def test_a_backup_gone_before_its_copy_is_no_failure(env):
     assert any("no longer in the backups" in line for line in job.lines)
 
 
-async def test_the_rotation_off_site_is_the_one_of_before(client, env, rclone):  # noqa: F811
-    """Only scheduled_ copies, only in the destination of now: the copies of another machine with the same server
-    name are not deleted by a rotation that reads no facts (slice 3)."""
+async def test_the_rotation_off_site_in_the_destinations_of_before(client, env, rclone):  # noqa: F811
+    """(Slice 3: the facts tell this machine's copies) the rotation by kind in the destination of now and in the one of
+    before the receipts name: the copies of before the facts are this machine's."""
     settings = env["settings"]
     old = _dest(rclone["root"] / "old", name="old-one")
     (rclone["root"] / "old").mkdir()
@@ -183,9 +183,8 @@ async def test_the_rotation_off_site_is_the_one_of_before(client, env, rclone): 
     offsite.write_receipt(made.parent, made.name, "old-one", copied="2026-11-01T00:00:00")
     [copy] = client.app.state.offsite_queue.scan()
     assert (await wait_job(client, copy.id))["status"] == "success"
-    assert len(list(there.glob("pre-update_*"))) == 8
-    assert len(list(before.iterdir())) == 16
-    assert len(list(there.glob("scheduled_*"))) < 9
+    assert len(list(there.glob("pre-update_*.ocpf"))) == 3 and len(list(before.glob("pre-update_*.ocpf"))) == 3
+    assert len(list(there.glob("scheduled_*.ocpf"))) < 9 and len(list(before.glob("scheduled_*.ocpf"))) <= 8
 
 
 async def test_a_workspace_never_reads_the_name_of_a_destination_gone(env):

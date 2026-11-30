@@ -55,8 +55,9 @@ FAKE_RCLONE = textwrap.dedent('''\
         folder = local(paths[0])
         if not folder.is_dir():
             print("ERROR : directory not found"); sys.exit(3)
-        print(json.dumps([{{"Name": p.name, "Size": p.stat().st_size, "ModTime": "2026-11-20T03:00:00Z"}}
-                          for p in sorted(folder.iterdir()) if p.is_file()]))
+        found = sorted(folder.rglob("*")) if "-R" in args else sorted(folder.iterdir())
+        print(json.dumps([{{"Name": p.name, "Path": str(p.relative_to(folder)), "Size": p.stat().st_size,
+                           "ModTime": "2026-11-20T03:00:00Z"}} for p in found if p.is_file()]))
     ''')
 
 
@@ -277,7 +278,7 @@ async def test_the_automatic_backups_copied_out_and_told(client, env, rclone, mo
     assert f"Off-site copy: job {copy_job}" in "\n".join(job["lines"])
     assert (await wait_job(client, copy_job))["status"] == "success"
     there = rclone["root"] / "backups" / "odoo" / "srv" / "production"
-    [copy] = list(there.iterdir())
+    [copy] = list(there.glob("*.ocpf"))
     assert copy.name.startswith(schedules.SCHEDULED_PREFIX) and pullcrypto.is_encrypted_file(copy)
     listing = (await client.get("/api/servers/srv/production/remote-backups", headers={"Authorization": AUTH})).json()
     assert [(f["name"], f["here"]) for f in listing["files"]] == [(copy.name, True)] and listing["can_fetch"]

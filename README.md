@@ -2895,12 +2895,37 @@ again; a backup whose copy was stopped or failed its 3 tries is one thing
 to look at (*N backups are not off site*); a backup deleted here before
 its turn (the rotation) is no failure. The copy runs at the lowest CPU and
 disk priority (`nice -n 19`, `ionice -c3`, the encryption in a thread of
-its own at the same). **The rotation there**, after each copy: the
-automatic backups by the instance's rotation, in the destination of now,
-as before; the backups before an update and the destinations of before
-wait for the facts of each copy (AD-016 slice 3), and **backups by hand
-and archives are never deleted off site** (only a person deletes them), so
-their space grows. **Never
+its own at the same). **The facts of each copy** (AD-016 slice 3) are a file
+beside it, `<copy>.ocpf.facts`, encrypted with the destination's key and
+written after the copy: this machine's id (a random id kept in
+`/var/lib/omniacli/machine-id.json`, removed by the purge), server, role,
+kind, the SHA-256 and what the dump says (Odoo version, database,
+modules). A copy is there only with its facts; one without is an upload
+interrupted, unless it was born before this machine wrote facts (a copy
+of the release before). **The rotation there**, after each copy, by kind:
+the automatic backups by the instance's rotation, the last 3 before an
+update; it runs in the destination of now and in those of before that the
+receipts of the backups still here name. It deletes **only this machine's
+copies** (or those of before the facts): two machines with a server of
+the same name copying to the same folder never delete each other's, and
+the facts are read only of the copies it would delete (and, once, of a
+copy it would keep that its receipts do not say is its own). **Backups by
+hand and archives are never deleted off site** (only a person deletes
+them, with the box below), so their space grows. **Where each backup
+is**: the Backups page and the Backups tab have the column *Where*
+(*Machine ✓*, *<destination> ✓*, *Off site ✓* for a workspace's people,
+*…* while a copy runs or a destination is read); a backup only off site
+is a row with *Bring back here* (its facts read first: a copy of another
+machine is never brought; its SHA-256 checked). The machine lists each
+destination once, the whole of it, keeps the listing 10 minutes in memory
+and reads it again in the background: a list never waits for it more
+than 5 s, and a destination that does not answer is one row (*<name> does
+not answer*). The head of the Backups page has the filter *N productions
+with their last backup only on the machine*. *Delete…* on a backup with a
+copy off site has the box *also the copy in <destination>* (not ticked;
+admins of the machine only), which deletes the copy and its facts when
+they are this machine's. `GET /api/v1/instances/{server}/{role}/backups`
+and MCP `list_backups` give the same `places`. **Never
 refused**: a production without a destination makes its backup, the job
 ends *with warnings* (*No off-site copy: …*) and the production is one
 thing to look at in the bell and on the map (*the backups stay on the
