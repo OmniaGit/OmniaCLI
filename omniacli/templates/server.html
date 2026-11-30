@@ -743,7 +743,7 @@ dialog.sd { --dialog-w: 560px; }
           <p class="muted mon-prof-how">{{ _("Only the sessions of the users who switch profiling on in Odoo are recorded: in debug mode, the bug icon › Enable profiling.") }}</p>
           <p class="mon-prof-state" role="status"></p>
           <div class="mon-prof-actions" hidden>
-            <select data-mon-prof-minutes aria-label="{{ _('How long the profiling stays open') }}" title="{{ _('How long the profiling stays open: then it closes by itself') }}">
+            <select data-mon-prof-minutes aria-label="{{ _('How long the profiling stays open') }}">
               <option value="15">{{ _("15 minutes") }}</option><option value="30">{{ _("30 minutes") }}</option></select>
             <button type="button" class="small" data-mon-prof-open title="{{ _('Lets the users of Odoo switch the profiler on for the chosen minutes: their requests are saved in Odoo with their SQL') }}">{{ _("Profile…") }}</button>
           </div>
@@ -2284,6 +2284,7 @@ dialog.sd { --dialog-w: 560px; }
 .mon-page-link[aria-expanded="true"] { font-weight: var(--fw-semibold); }
 .mon-not-odoo { margin-left: 4px; white-space: nowrap; }
 .mon-page td.n, .mon-page th.n { white-space: nowrap; }
+{% if machine_admin %}
 .mon-prof { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
 .mon-prof-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .mon-prof-actions select { width: auto; }
@@ -2291,6 +2292,7 @@ dialog.sd { --dialog-w: 560px; }
 .mon-prof-sql { display: grid; gap: 4px; }
 .mon-prof [data-mon-prof-list] table { min-width: 960px; }
 .mon-prof-sql code { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-12); line-height: var(--lh-18); }
+{% endif %}
 </style>
 {% endif %}
 {{ console_script() }}
