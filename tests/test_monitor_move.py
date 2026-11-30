@@ -124,6 +124,9 @@ def test_the_machine_that_has_history_of_the_same_key_merges_it(tmp_path):
     # this machine reads the log of the instance here already: where it is stays, the spans of both are summed
     assert cursor["container"] == "b" * 64 and cursor["pos"] == 10 and instancemonitor.ARRIVED not in cursor
     assert cursor["spans"][str(NOW // 300 * 300)]["rq"] == 5
+    # its first read here (just before it started) is no «not yet» once the history came: the page shows its counts
+    first = instancemonitor.arrived_cursor({"container": "b" * 64, "inode": 5, "pos": 10, "state": "not_yet"}, {})
+    assert first["state"] is None and first["pos"] == 10
 
 
 def test_what_arrives_stays_within_the_cap(tmp_path, monkeypatch):

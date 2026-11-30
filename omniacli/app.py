@@ -5588,6 +5588,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         try:
             async with instance_log.lock(key):
                 came = await asyncio.to_thread(instance_history.arrive, key, data)
+                instance_log.reads.pop(key, None)  # what the page says of its reading: the cursor that arrived
         except (OSError, ValueError) as exc:
             job.warn(f"The monitor's history of {key.partition('/')[0]} did not arrive ({exc}): it starts here")
             return False

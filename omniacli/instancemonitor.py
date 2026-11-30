@@ -400,6 +400,7 @@ TRAVELLING = (instancespace.FILE, instancemail.FILE, CURSOR_FILE)
 MACHINE_FIELDS = ("pc", "pcx", "pm", "pmx")
 # the log's cursor of a history that arrived: the log of the instance here read from its start, once
 ARRIVED = "arrived"
+NOT_YET = "not_yet"  # instancelog.NOT_YET
 # what arrives at most, unpacked: a history within CAP_BYTES, its JSON written larger
 ARRIVE_MOST = 2 * CAP_BYTES
 
@@ -511,7 +512,9 @@ def arrived_cursor(mine: dict, theirs: dict) -> dict:
             odoolog.merge_pages(hours.get(str(h)) or {}, pages if isinstance(pages, dict) else {})).items()}
     reached = max(int(mine.get("reached") or 0), int(theirs.get("reached") or 0))
     if any(mine.get(k) for k in ("container", "inode")):
-        return {**mine, "spans": spans, "hours": hours, "reached": reached}
+        # its first read here found where to go on: with the history that came, the counts are not «not yet»
+        state = None if mine.get("state") == NOT_YET else mine.get("state")
+        return {**mine, "state": state, "spans": spans, "hours": hours, "reached": reached}
     return {"spans": spans, "hours": hours, "reached": reached, ARRIVED: 1}
 
 
