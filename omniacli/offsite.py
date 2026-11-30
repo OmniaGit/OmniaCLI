@@ -19,8 +19,9 @@ encrypted, to its instance's destination (destinations.effective) by a job of it
 - The facts (slice 3, offsitefacts): written after each copy, they make it present; the rotation reads them only of
   the copies it would delete, and deletes only the copies of this machine (its id in their facts) or born before it
   wrote facts (constraint 4). A copy of another machine is left, and the rotation counts again without it.
-- The rotation there, by kind: the automatic backups (scheduled_, not the archives) by the instance's rotation, the
-  last KEEP_PRE_UPDATE of before an update; by hand and archives never (Carlo, 25/11/2026). It runs in the destination
+- The rotation there, by kind: the automatic backups (scheduled_) by the instance's rotation, the
+  last KEEP_PRE_UPDATE of before an update, the automatic archives (scheduled_archive_) with the automatic backups
+  (Carlo, 01/12/2026); the backups and the archives made by hand never (Carlo, 25/11/2026). It runs in the destination
   of now and in those of before that the receipts of the backups still here name (UX-016 rule 7).
 - The listing of each destination (Listings): once for the destination, recursive, kept TTL seconds in memory and read
   again in the background; a request waits for it at most WAIT seconds (constraint 5). It is the truth on presence:

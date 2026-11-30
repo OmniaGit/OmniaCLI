@@ -129,7 +129,10 @@ async def cat(dest: destinations.Destination, folder: str, name: str) -> AsyncIt
     if destinations.rclone_path() is None:
         raise JobFailed("rclone is not installed on this machine (apt install rclone)")
     with tempfile.TemporaryDirectory(prefix="omniacli-rclone-") as tmp:
-        env = await destinations.environment(dest, Path(tmp))
+        try:
+            env = await destinations.environment(dest, Path(tmp))
+        except JobFailed as exc:
+            raise JobFailed(hidden(str(exc), dest)[:600]) from None
         proc = await asyncio.create_subprocess_exec(
             destinations.RCLONE, "cat", "--contimeout=5s", "--low-level-retries=3",
             destinations.remote(dest, folder, name), env=env, stdin=asyncio.subprocess.DEVNULL,
@@ -146,10 +149,20 @@ async def cat(dest: destinations.Destination, folder: str, name: str) -> AsyncIt
             ended = True
             if code:
                 lines = [line for line in said.splitlines() if line.strip()]
-                raise JobFailed(f"rclone cat on {dest.name}: " + " | ".join(lines[-3:])[:600])
+                raise JobFailed(hidden(f"rclone cat on {dest.name}: " + " | ".join(lines[-3:]), dest)[:600])
         finally:
             if not ended and proc.returncode is None:
                 await ops._terminate(proc)
+
+
+def hidden(text: str, dest: destinations.Destination) -> str:
+    """What rclone said with the destination's name in place of where it is: its host, bucket, folder and every
+    setting's value (an S3 access key's id among them), never said in an answer or a log (the review of b0922e3)."""
+    words = destinations.places(dest) | {str(v) for v in dest.settings.values() if len(str(v)) >= 3}
+    words.discard(dest.name)
+    for word in sorted(words, key=len, reverse=True):
+        text = text.replace(word, dest.name)
+    return text
 
 
 async def _read_small(dest: destinations.Destination, folder: str, name: str, most: int) -> bytes | None:
@@ -223,7 +236,11 @@ async def decrypted(dest: destinations.Destination, server: str, role: str, file
             if plain:
                 digest.update(plain)
                 size += len(plain)
-                if size > facts["size"]:
+                # the last chunk of a whole copy is never empty (pullcrypto.encrypt_file): the chunks before it are
+                # less than the facts' size. As much or more is another copy, and its bytes never reach the size the
+                # answer says before the SHA-256 is checked (the review of b0922e3: a bigger copy under this name gave
+                # a download whole and wrong)
+                if size >= facts["size"]:
                     raise Refused(f"{copy} is longer than its facts say")
                 yield plain
     finally:

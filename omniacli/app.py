@@ -12813,16 +12813,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             found["error"] = i18n.tr(request_language(request), found["error"])
         return found
 
-    async def probe_link(link: LinkTarget, who: str, role: str) -> dict:
-        """The other instance's /api/info through the link: {"ok", ...}."""
+    async def probe_link(link: LinkTarget, who: str, role: str, timeout: float = LIST_TIMEOUT) -> dict:
+        """The other instance's /api/info through the link: {"ok", ...}, within timeout seconds."""
         name = link.name
         tunnel = ssh_tunnels.status(name) if link.ssh is not None else None
         if tunnel is not None and tunnel["state"] != "up":
             return {"ok": False, "tunnel": tunnel["state"],
                     "error": f"SSH tunnel {tunnel['state']}: {tunnel['detail'] or 'starting'}"}
         try:
-            resp = await link_clients.client(link).get(
-                "/api/info", headers=link_headers(link, who, role), timeout=LIST_TIMEOUT)
+            resp = await asyncio.wait_for(link_clients.client(link).get(
+                "/api/info", headers=link_headers(link, who, role), timeout=timeout), timeout)
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": f"no answer within {timeout:g} s"}
         except httpx.HTTPError as exc:
             return {"ok": False, "error": describe_error(exc)}
         if resp.status_code == 401:
@@ -19474,6 +19476,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                   "token never reaches them", "code": "machine_token_required"}
         if me.ci or (me.kind == "token" and settings.token_ci(me.name)):
             return 403, {"error": "A CI token never keeps the destinations of a machine", "code": "forbidden"}
+        if me.kind == "token" and settings.token_servers(me.name):
+            # a token limited to some servers never reaches another machine's destinations nor its copies (the
+            # review of b0922e3: the REST list of a machine's copies answered one)
+            return 403, {"error": "This token reaches some servers only: a machine's destinations and copies need a "
+                                  "token of the whole machine", "code": "forbidden"}
         if not me.can("admin"):
             return 403, {"error": f"The destinations of a machine need the admin role; this one is {me.role}",
                          "code": "forbidden"}
@@ -19563,6 +19570,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # when the list of a link has not answered within this, the listing of its destinations starts beside it: a machine
     # that does not answer at all (LIST_TIMEOUT) has its rows within STOPPED_AFTER + offsitestopped.LIST_WAIT seconds
     STOPPED_AFTER = 2.0
+    # its /api/info asked beside the listing, at most this: a machine that hangs has its rows within the 7 s still
+    STOPPED_PROBE = LIST_TIMEOUT - STOPPED_AFTER
 
     def stopped_used(me: Principal, ip: str, link: str, names, why: str) -> None:
         access_log.record("read", me.kind, me.name, ip,
@@ -19892,28 +19901,44 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # listing started beside the list once that has not answered within STOPPED_AFTER (AD-016 §16.5)
         stops = link in listed_links(me) and kept_refusal(me) is None and offsite_store.on(link)
         asked = asyncio.ensure_future(link_list(request, me, link, "/api/backups" + ("?wait=1" if wait else "")))
-        listing = None
+        listing = probing = None
         if stops:
             await asyncio.wait({asked}, timeout=STOPPED_AFTER)
             record = offsite_store.load(link) if not asked.done() else None
             if record is not None:
                 listing = asyncio.ensure_future(offsitestopped.list_kept(record))
+                # whether it answers is what the download and REST decide by (its /api/info): asked beside, so a
+                # machine whose list fails but that answers never has rows «Machine ?» whose download says «it answers»
+                probing = asyncio.ensure_future(probe_link(settings.link_targets[link], me.name, "admin",
+                                                           STOPPED_PROBE))
         try:
             found, why = await asked
         except BaseException:
-            if listing is not None:
-                listing.cancel()
+            for task in (listing, probing):
+                if task is not None:
+                    task.cancel()
             raise
         if found is not None and not (isinstance(found, dict) and isinstance(found.get("rows"), list)):
             found, why = None, "it did not answer a list"
-        if found is not None and listing is not None:
-            listing.cancel()
+        if found is not None:
+            for task in (listing, probing):
+                if task is not None:
+                    task.cancel()
         if found is None:
             lang = request_language(request)
             said = {"name": link, "link": link, "error": i18n.tr(lang, why),
                     # it answers, it is only older than this list
                     "older": why == LINK_LIST_OLDER}
+            answers = False
             if stops and why != LINK_LIST_OLDER:
+                probed = await (probing if probing is not None else
+                                probe_link(settings.link_targets[link], me.name, "admin", STOPPED_PROBE))
+                answers = bool(probed.get("ok"))
+            elif probing is not None:
+                probing.cancel()
+            if answers and listing is not None:
+                listing.cancel()
+            if stops and why != LINK_LIST_OLDER and not answers:
                 copies = await stopped_copies(link, me, central_ip(request), why, listing)
                 if copies is not None:
                     said.update(stopped=True, rows=copies["rows"], count=copies["count"],

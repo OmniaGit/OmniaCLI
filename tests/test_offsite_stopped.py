@@ -261,7 +261,9 @@ async def test_a_machine_that_hangs_has_its_rows_within_seven_seconds(stopped, m
 
     class Hanging:
         async def handle_async_request(self, request):
-            if request.url.path == "/api/backups":
+            # a machine that hangs: its list and its /api/info (the review of b0922e3: the list decides «stopped» by
+            # /api/info too, as the download)
+            if request.url.path in ("/api/backups", "/api/info"):
                 await asyncio.sleep(30)
             return await asgi.handle_async_request(request)
     stopped.machine.asgi = Hanging()

@@ -207,8 +207,8 @@ def _iso(moment: datetime.datetime) -> str:
 
 
 def still_needed(entry: dict, current: dict) -> bool:
-    """Whether a superseded key may still open a copy (16.4 point 4, as decided on 30/11/2026: the backups by hand and
-    the archives are never deleted off site, so no fixed time bounds it). Its copies were all made before it was
+    """Whether a superseded key may still open a copy (16.4 point 4, as decided on 30/11/2026: the backups and the
+    archives made by hand are never deleted off site, so no fixed time bounds it). Its copies were all made before it was
     superseded (entry["superseded"], the machine's clock); so it is needed while its place holds a copy born then or
     before, as the machine's listing of that place says (the oldest copy there, whoever made it, from the names'
     stamps). Kept when nobody lists the place for this panel (no destination of the machine is there any more) or its
