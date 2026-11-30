@@ -741,6 +741,7 @@ dialog.sd { --dialog-w: 560px; }
         <div class="mon-prof" data-mon-prof>
           <h4 class="chart-title">{{ _("Odoo's profiler") }}</h4>
           <p class="muted mon-prof-how">{{ _("Only the sessions of the users who switch profiling on in Odoo are recorded: in debug mode, the bug icon › Enable profiling.") }}</p>
+          <p class="muted mon-prof-how">{{ _("The queries are shown with the values passed: they are the customer's data, read now and kept nowhere here.") }}</p>
           <p class="mon-prof-state" role="status"></p>
           <div class="mon-prof-actions" hidden>
             <select data-mon-prof-minutes aria-label="{{ _('How long the profiling stays open') }}">
@@ -2048,6 +2049,8 @@ dialog.sd { --dialog-w: 560px; }
     notOdoo: {{ _("not of Odoo") | tojson }},
     notOdooTitle: {{ _("An address of another program, asked by a bot looking for it: Odoo answered it all the same and spent the time") | tojson }},
     line: {{ _("{count} calls {period}: half within {median}, 1 in 20 over {p95}; the slowest {max}.") | tojson }},
+    lineNoTimes: {{ _("{count} calls {period}; the slowest {max}.") | tojson }},
+    unclassed: {{ _("{n} of its calls are of hours measured before their times were kept by class: half and 1 in 20 are not told.") | tojson }},
     none: {{ _("No call of this page {period}.") | tojson }},
     periods: {"1h": {{ _("in the last hour") | tojson }}, "24h": {{ _("in the last 24 hours") | tojson }},
               "7d": {{ _("in the last 7 days") | tojson }}, "14d": {{ _("in the last 14 days") | tojson }}},
@@ -2161,8 +2164,9 @@ dialog.sd { --dialog-w: 560px; }
   function draw(d) {
     if (d.not_odoo) title.append(" ", notOdoo());
     const when = P.periods[d.period];
-    line.textContent = d.count ? fill(P.line, {count: num(d.count, 0), period: when, median: secs(d.median), p95: secs(d.p95), max: secs(d.max)})
-      : fill(P.none, {period: when});
+    line.textContent = !d.count ? fill(P.none, {period: when})
+      : d.unclassed ? fill(P.lineNoTimes, {count: num(d.count, 0), period: when, max: secs(d.max)})
+      : fill(P.line, {count: num(d.count, 0), period: when, median: secs(d.median), p95: secs(d.p95), max: secs(d.max)});
     body.hidden = false;
     const svg = box.querySelector('[data-mon-chart="page-hours"]');
     const long = d.period !== "1h" && d.period !== "24h";
@@ -2195,7 +2199,8 @@ dialog.sd { --dialog-w: 560px; }
       box.querySelector('[data-mon-page-table="methods"]').replaceChildren(table([P.method, P.calls, P.mean, P.max],
         d.methods.map((m) => [m.name === "~" ? P.others : m.name, num(m.count, 0), secs(m.mean), secs(m.max)]), [false, true, true, true]));
     }
-    note.textContent = d.not_kept ? fill(P.notKept, {n: num(d.not_kept, 0)}) : "";
+    note.textContent = [d.not_kept ? fill(P.notKept, {n: num(d.not_kept, 0)}) : "",
+                        d.unclassed ? fill(P.unclassed, {n: num(d.unclassed, 0)}) : ""].filter(Boolean).join(" ");
     note.hidden = !note.textContent;
   }
 

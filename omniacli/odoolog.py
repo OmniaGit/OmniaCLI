@@ -42,16 +42,19 @@ COUNTS = ("rq", "rf", "e", "w", "k", "dbo", "s", "a", "ms", "mb", "ln", "tm", "a
 PAGES_KEPT = 50  # the worst pages of an hour kept (AD-019 19.5)
 PATH_MOST = 120  # characters of a page's path kept
 # the detail of a page (AD-019 «Dettaglio di una pagina e profilazione»): with its count, its total and its most, each
-# page of an hour keeps its 12 classes, its slowest calls ([second of the hour, ms, ms in SQL, queries] each, flat)
-# and its split by #model.method; the hour in course keeps CALLS_OPEN calls of each page, an hour written CALLS_OPEN
-# for its CALLS_FULL slowest pages and CALLS_FEW for the others (the history's cap: 5 MB)
+# page of an hour keeps its 12 classes; the hour in course keeps for each page its CALLS_OPEN slowest calls
+# ([second of the hour, ms, ms in SQL, queries] each, flat) and its split by #model.method; an hour written keeps
+# them for its CALLS_FULL slowest pages only, the rows of the table (the history's cap, AD-019 19.5)
 CALLS_OPEN = 10
 CALLS_FULL = 10
-CALLS_FEW = 1
-METHODS_KEPT = 5  # the model.method of a page kept, by their time; the others summed under OTHERS
+CALLS_FEW = 0
+METHODS_KEPT = 3  # the model.method of a page kept, by their time; the others summed under OTHERS
 OTHERS = "~"
-_METHOD = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+")
-METHOD_MOST = 100
+# a name of the code: model (lower case, dotted) and method; METHOD_MOST characters at most
+_METHOD = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*\.[a-z_][a-z0-9_]*")
+METHOD_MOST = 64
+# the endpoints whose #model.method is the RPC's own (Odoo 19): the only ones read
+RPC_PATHS = ("/xmlrpc/", "/jsonrpc", "/web/dataset/call_kw", "/web/dataset/call_button", "/json/2/")
 # an address scanned by bots looking for another program (Carlo, 30/11/2026: it stays, said «non di Odoo»)
 _NOT_ODOO = re.compile(r"\.php\d?(?:/|$)", re.I)
 
@@ -259,7 +262,7 @@ def method_of(target: str, path: str) -> str | None:
     """The model.method Odoo 19 writes after the path of an RPC (#sale.order.action_confirm), when the path does not
     say it already (/web/dataset/call_kw/sale.order/action_confirm#sale.order.action_confirm): a name of the code,
     never a value."""
-    if "#" not in target:
+    if "#" not in target or not target.split("#", 1)[0].split("?", 1)[0].startswith(RPC_PATHS):
         return None
     found = target.rsplit("#", 1)[1]
     if not _METHOD.fullmatch(found) or len(found) > METHOD_MOST:
@@ -358,12 +361,14 @@ def compact(page: list) -> list:
 
 
 def kept(pages: dict) -> dict:
-    """The pages of an hour as it is written: the PAGES_KEPT worst, the slowest calls CALLS_OPEN for its CALLS_FULL
-    slowest pages and CALLS_FEW for the others."""
+    """The pages of an hour as it is written: the PAGES_KEPT worst with their classes; the slowest calls (CALLS_OPEN)
+    and the split by model.method for its CALLS_FULL slowest pages only."""
     found = {}
     for i, (path, entry) in enumerate(worst({p: page_of(v) for p, v in (pages or {}).items()}).items()):
         page = page_of(entry)
         page[4] = _slowest_calls(_calls(page[4]), CALLS_OPEN if i < CALLS_FULL else CALLS_FEW)
+        if i >= CALLS_FULL:
+            page[5] = {}
         found[path] = compact(page)
     return found
 

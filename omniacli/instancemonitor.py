@@ -50,7 +50,9 @@ FOLDER = "monitor"
 BUCKET = 300  # seconds a point covers
 KEEP_DAYS = 14
 KEEP_SECONDS = KEEP_DAYS * 86400
-CAP_BYTES = 5 * 1024 * 1024  # an instance's history at most (AD-019 19.5)
+# an instance's history at most (AD-019 19.5, re-stated with the detail of the pages: its real maximum, 14 days and the
+# space's points, is 7.8 MiB)
+CAP_BYTES = 8 * 1024 * 1024
 CHECK_EVERY = 30  # seconds between two looks at the sampler
 SETTLE = INTERVAL + 2  # a span is written once its last sample is surely in
 PERIODS = {"1h": 3600, "24h": 86400, "7d": 7 * 86400, "14d": 14 * 86400}

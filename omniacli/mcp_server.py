@@ -193,7 +193,8 @@ HOME_TOOLS = {"move_status", "move_instance", "move_back"}
 # the tools a CI's token never uses, whatever its role (apiguard.machine_refusal): not in its list
 NOT_FOR_CI = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
               "move_status", "move_instance", "move_back", *CENTRAL_TOOLS, "destinations_status",
-              "set_default_destination", "profiling_status", "profiling_open", "profiling_close"}
+              "set_default_destination", "profiling_status", "profiling_open", "profiling_close",
+              "list_links", "linked_tools", "call_linked"}
 # the tools that act on a whole workspace or on the machine (a handover, a reception, a switch): never for a token
 # limited to some servers, which reaches the move of its own servers only (app.machine_act says why)
 NOT_FOR_LIMITED = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
@@ -777,6 +778,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         """A JSON-RPC call to the /mcp of a linked OmniaCLI, through its link,
         as this token (its role caps the link's there)."""
         machine_only(ctx, "a linked OmniaCLI")
+        # the link carries the role only: on the far side a CI token would be an admin's, its refusals lost
+        if ci_of(ctx):
+            raise ToolError("A CI token reaches no linked OmniaCLI")
         if link_call is None:
             raise ToolError("This OmniaCLI reaches no linked one")
         user = re.sub(r"[^A-Za-z0-9._@-]", "-", f"mcp-{caller(ctx)}")[:64]
@@ -791,6 +795,8 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         """The other OmniaCLI this one is linked to: call their tools with
         linked_tools and call_linked, as if they were here."""
         machine_only(ctx, "list_links")
+        if ci_of(ctx):
+            raise ToolError("A CI token reaches no linked OmniaCLI")
         return [{"name": t.name, "url": t.url} for t in settings.link_targets.values()]
 
     @server.tool()

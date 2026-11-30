@@ -65,12 +65,12 @@ def test_each_hour_keeps_the_detail_of_its_pages():
     assert odoolog.page_of(pages["/xmlrpc/<n>/object"])[5] == {"res.partner.read": [1, 50, 50]}
     # the path says it already; a fragment that is no name of the code is never kept
     assert odoolog.page_of(pages["/web/dataset/call_kw/res.partner/web_read"])[5] == {}
-    # written: the 10 slowest pages keep 10 calls, the others 1; the classes without their zeros at the end
+    # written: the 10 slowest pages keep 10 calls, the others none; the classes without their zeros at the end
     many = {f"/p{i}": [3, 3000 * (60 - i), 1000 * (60 - i), [0, 0, 0, 0, 0, 0, 0, 3], [1, 1000 * (60 - i), 5, 2] * 10]
             for i in range(60)}
     kept = odoolog.kept(many)
     assert len(kept) == odoolog.PAGES_KEPT
-    assert [len(v[4]) // 4 for v in kept.values()] == [10] * odoolog.CALLS_FULL + [1] * (odoolog.PAGES_KEPT - 10)
+    assert [len(v[4]) // 4 for v in kept.values()] == [10] * odoolog.CALLS_FULL + [0] * (odoolog.PAGES_KEPT - 10)
     assert kept["/p0"][3] == [0, 0, 0, 0, 0, 0, 0, 3] and len(kept["/p0"]) == 5
 
 
@@ -129,29 +129,40 @@ def test_the_detail_of_a_page_over_a_period():
     assert not monitordetail.valid_path("relative") and not monitordetail.valid_path("/" + "a" * 200)
 
 
-def test_the_history_with_the_detail_stays_under_its_cap():
-    """AD-019 19.5 re-stated with the detail: 14 days of load points, log spans and 24 pages' hours a day, each hour's
-    50 pages with all their classes, their slowest calls (10 for the 10 slowest, 1 for the others) and a split by
-    model.method on 4 of them (10 names, 5 kept), stay under 5 MB (the worst case: lab3's day under load is in
-    the ADR)."""
+SPACE_MOST = 30 * 1024  # the space's daily points kept in the instance's folder (slice 4: 400 days, inside the cap)
+
+
+def worst_day() -> int:
+    """The bytes of a day of an instance's history at its real maximum: 288 load points, two log records a read, 288
+    mail records, 24 hours of 50 pages of PATH_MOST characters with every number at its widest, the 10 slowest with
+    their 10 calls and METHODS_KEPT names of METHOD_MOST characters."""
     point = json.dumps({"t": NOW, "n": 60, "oc": 25.5, "ocx": 40.1, "om": 410.2, "omx": 450.3, "dc": 3.1, "dcx": 9.2,
                         "dm": 120.4, "dmx": 130.5, "w": 3, "ck": 5, "up": 5}, separators=(",", ":"))
     span = json.dumps({**_points(1200, slow3=30, failed=4), "e": 2, "w": 14, "a": 30, "ln": 1500}, separators=(",", ":"))
-    page = [120, 4800000, 90000, [0]]
+    mail = json.dumps({"t": NOW, "y": "mail", "mr": 99999, "mx": 99999,
+                       "mc": {c: 99999 for c in composehelper.MAIL_CLASSES}}, separators=(",", ":"))
     many = {}
     for i in range(odoolog.PAGES_KEPT):
         entry = odoolog.new_page()
-        entry[0:3] = [120, 4_800_000 + i, 95_000]
-        entry[3] = [11, 22, 13, 14, 15, 16, 17, 2, 3, 4, 2, 1]
-        entry[4] = [v for c in range(10) for v in (3599 - c, 95_000 - c, 41_234, 1_234)]
-        if i < 4:
-            entry[5] = {f"some.long.model.name_{m}.action_method_{m}": [120, 4_800_000, 95_000] for m in range(10)}
-            entry[5] = odoolog._cut_methods(entry[5])
-        many[f"/web/dataset/call_kw/model.{i}/method_name_{i}"] = entry
+        entry[0:3] = [99_999, 999_999_999, 999_999]
+        entry[3] = [99_999] * odoolog.CLASSES
+        entry[4] = [v for c in range(odoolog.CALLS_OPEN) for v in (3599, 999_999 - c, 999_999, 99_999)]
+        entry[5] = {("m" * odoolog.METHOD_MOST + f".x{k}")[-odoolog.METHOD_MOST:]: [99_999, 999_999_999, 999_999]
+                    for k in range(odoolog.METHODS_KEPT)}
+        many[("/" + f"{i:03d}" + "a" * 200)[:odoolog.PATH_MOST]] = entry
     pages = json.dumps({"t": NOW, "y": "pages", "p": odoolog.kept(many)}, separators=(",", ":"))
-    assert len(pages) > len(json.dumps({"p": {k: page for k in many}}))
-    day = 288 * (len(point) + 1) + 288 * 2 * (len(span) + 1) + 24 * (len(pages) + 1)
-    assert 14 * day < im.CAP_BYTES, 14 * day
+    return 288 * (len(point) + 1) + 288 * 2 * (len(span) + 1) + 288 * (len(mail) + 1) + 24 * (len(pages) + 1)
+
+
+def test_the_history_with_the_detail_stays_under_its_cap():
+    """AD-019 19.5 re-stated with the detail and the space: 14 days of the real maximum, and the space's points, stay
+    under the cap, so the 7 and 14 days never shrink by themselves (the review of 30/11: 5 methods of 100 characters
+    on every page made 12.6 MB)."""
+    kept = odoolog.kept({f"/p{i}": [1, 1000 * (60 - i), 1, [1], [1, 1, 1, 1] * 10, {"a.b": [1, 1, 1]}] for i in range(60)})
+    assert [len(v) for v in kept.values()] == [6] * odoolog.CALLS_FULL + [5] * (odoolog.PAGES_KEPT - odoolog.CALLS_FULL)
+    assert all(v[4] == [] for v in list(kept.values())[odoolog.CALLS_FULL:])
+    total = 14 * worst_day() + SPACE_MOST
+    assert total < im.CAP_BYTES, total
 
 
 async def test_the_route_rest_and_mcp_of_a_pages_detail(workspaces, client):  # noqa: F811
@@ -383,8 +394,10 @@ def test_the_helper_takes_fixed_statements_with_a_time_or_ids(tmp_path, monkeypa
         assert "PGCONNECT_TIMEOUT=5" in composehelper.SCRIPTS["machine-" + name]
     for read in (composehelper.PROFILES_QUERY, composehelper.PROFILE_SQL_QUERY):
         assert read.startswith("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; SELECT json_build_object(")
-        assert read.endswith(")::jsonb") and read.count(";") == 2 and "full_query" not in read
-    assert "left(e->>'query', 300)" in composehelper.PROFILE_SQL_QUERY and "LIMIT 500" in composehelper.PROFILES_QUERY
+        assert read.endswith(")::jsonb") and read.count(";") == 2
+    # the values passed (Carlo: «i parametri passati»), the statement without them where Odoo wrote none; 300 at most
+    assert "left(coalesce(nullif(e->>'full_query', ''), e->>'query'), 300)" in composehelper.PROFILE_SQL_QUERY
+    assert "LIMIT 500" in composehelper.PROFILES_QUERY
     for write in (composehelper.PROFILING_SET, composehelper.PROFILING_DELETE):
         assert write.startswith("SET statement_timeout = '10s'; DO $$BEGIN") and write.rstrip().endswith(")::jsonb")
         for signal in ("base_cache_signaling'", "base_cache_signaling_default'", "orm_signaling_stable"):
@@ -436,3 +449,97 @@ async def test_the_page_of_the_detail(workspaces, client):  # noqa: F811
     assert it["not of Odoo"] == "non di Odoo" and it["Profile…"] == "Profila…" and it["Close now"] == "Chiudi adesso"
     assert "Attiva Profiling" in it["Only the sessions of the users who switch profiling on in Odoo are recorded: in debug "
                                     "mode, the bug icon › Enable profiling."]
+
+
+def test_a_model_method_is_read_only_after_an_rpc_and_only_as_a_name_of_the_code():
+    """The review of 30/11: method_of("/web/login#mario.rossi") gave «mario.rossi» to a workspace's admin. Only the RPC
+    endpoints' fragment is read, and only a lower-case model.method of METHOD_MOST characters."""
+    assert odoolog.method_of("/web/login#mario.rossi", "/web/login") is None
+    assert odoolog.method_of("/my/orders/7#section.two", "/my/orders/<n>") is None
+    assert odoolog.method_of("/xmlrpc/2/object#res.partner.read", "/xmlrpc/<n>/object") == "res.partner.read"
+    assert odoolog.method_of("/jsonrpc#sale.order.action_confirm", "/jsonrpc") == "sale.order.action_confirm"
+    assert odoolog.method_of("/web/dataset/call_button#sale.order.action_confirm",
+                             "/web/dataset/call_button") == "sale.order.action_confirm"
+    assert odoolog.method_of("/xmlrpc/2/object#Mario.Rossi", "/xmlrpc/<n>/object") is None
+    assert odoolog.method_of("/xmlrpc/2/object#" + "a" * 60 + ".read", "/xmlrpc/<n>/object") is None
+    assert odoolog.method_of("/xmlrpc/2/object#nodot", "/xmlrpc/<n>/object") is None
+
+
+async def test_a_ci_token_reaches_no_linked_omniacli(workspaces, client):  # noqa: F811
+    """The link carries the role only: through call_linked a CI token would be an admin on the far side, where its
+    refusals (NOT_FOR_CI, token_ci) never fire. It reaches no linked OmniaCLI, and its list does not show them."""
+    found = await tokens(client)
+    ci = {**HEADERS, **found["ci"]}
+    listed = {t["name"] for t in (await rpc(client, "tools/list", headers=ci)).json()["result"]["tools"]}
+    assert not {"list_links", "linked_tools", "call_linked"} & listed
+    for tool, args in (("call_linked", {"link": "lab4", "tool": "profiling_open",
+                                        "arguments": {"server_name": "srv", "role": "production", "minutes": 15}}),
+                       ("linked_tools", {"link": "lab4"}), ("list_links", {})):
+        # call_linked's own argument «tool» clashes with call()'s: the JSON-RPC by hand
+        answer = (await rpc(client, "tools/call", {"name": tool, "arguments": args}, headers=ci)).json()
+        assert answer["result"]["isError"] and "A CI token reaches no linked OmniaCLI" in json.dumps(answer), (tool, answer)
+    admin = {**HEADERS, **found["admin"]}
+    assert {"list_links", "linked_tools", "call_linked"} <= {
+        t["name"] for t in (await rpc(client, "tools/list", headers=admin)).json()["result"]["tools"]}
+    assert "error" not in json.dumps(await call(client, "list_links", headers=admin))
+
+
+async def test_an_expired_window_never_taken_for_the_customers_value(tmp_path, monkeypatch):
+    """The review of 30/11: after a window of OmniaCLI's that ended by itself, never closed, a second opening read that
+    expired time as the value before, and the close wrote it back instead of taking the parameter away."""
+    profiling = instanceprofile.Profiling(InstanceHistory(tmp_path / "monitor"))
+    written = []
+    values = {"v": None}
+
+    async def run(instance, action, argument, query):
+        if action == "pg-profiles":
+            return {"version": "18.0.1.3", "until": values["v"], "now": "2026-11-30 12:00:00", "profiles": []}
+        written.append(argument)
+        before, values["v"] = values["v"], None if argument == "-" else argument.replace("T", " ")
+        return {"before": before, "until": values["v"]}
+    monkeypatch.setattr(instanceprofile, "_run", run)
+
+    class Inst:
+        key = "acme/production"
+    now = instanceprofile.utc_time("2026-11-30 10:00:00")
+    await profiling.open(Inst, 15, "carlo", now=now)
+    await profiling.open(Inst, 15, "carlo", now=now + 7200)  # the first ended by itself at 10:15, never closed
+    assert profiling.load(Inst.key)["before"] is None
+    await profiling.close(Inst, "carlo", now=now + 7260)
+    assert written[-1] == "-" and values["v"] is None
+
+
+async def test_closing_an_odoo_before_15_writes_nothing(tmp_path, monkeypatch):
+    """The review of 30/11: the close wrote the parameter on an Odoo without a profiler (REST, MCP); it asks first."""
+    calls = []
+
+    async def run(instance, action, argument, query):
+        calls.append(action)
+        raise instanceprofile.NoProfiler()
+    monkeypatch.setattr(instanceprofile, "_run", run)
+
+    class Inst:
+        key = "acme/production"
+    with pytest.raises(instanceprofile.NoProfiler):
+        await instanceprofile.Profiling(InstanceHistory(tmp_path / "monitor")).close(Inst, "carlo")
+    assert calls == ["pg-profiles"]
+
+
+def test_the_times_are_not_told_from_part_of_the_calls():
+    """The review of 30/11: in the 14 days after the upgrade the hours written before have no classes; the median and
+    1 in 20 read from the others alone would be told as the page's. Not told, and the calls without classes said."""
+    path = "/web/dataset/call_button"
+    old = {"t": HOUR - 7200, "y": "pages", "p": {path: [40, 120000, 9000]}}
+    new = {"t": HOUR, "y": "pages", "p": {path: [10, 1000, 200, [10], []]}}
+    found = monitordetail.page_detail([old, new], {}, path, "24h", NOW)
+    assert found["count"] == 50 and found["unclassed"] == 40 and found["median"] is None and found["p95"] is None
+    only_new = monitordetail.page_detail([new], {}, path, "24h", NOW)
+    assert only_new["unclassed"] == 0 and only_new["median"] is not None
+
+
+def test_the_page_says_the_values_are_the_customers():
+    template = (Path(im.__file__).parent / "templates" / "server.html").read_text(encoding="utf-8")
+    machine = template[template.index('<div class="mon-prof" data-mon-prof>'):]
+    machine = machine[:machine.index("{% endif %}")]
+    assert "they are the customer's data" in machine
+    assert "unclassed" in template and "lineNoTimes" in template

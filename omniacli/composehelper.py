@@ -365,8 +365,9 @@ def mail_query(from_id: int) -> str:
 # window is the parameter base.profiling_enabled_until (UTC, «2026-11-30 10:15:00», compared as a string with the time
 # of Odoo's process, which runs in UTC); each user who switches profiling on in Odoo's debug menu has each request of
 # that session saved in ir_profile. The reads are READ ONLY, 10 s at most, their JSON SELECT last (psql 12 to 14 print
-# only the last result of a -c string); the names of the profiles are their URL with the query string, the SQL is
-# without its parameters ('query', never 'full_query'), at most 300 characters a query.
+# only the last result of a -c string); the names of the profiles are their URL with the query string, the SQL with
+# the values passed ('full_query', 'query' where it is empty: Carlo, 30/11/2026, «i parametri passati»), at most 300
+# characters a query: the customer's data, for the machine's admins only, never kept by OmniaCLI.
 PROFILING_KEY = "base.profiling_enabled_until"
 PROFILES_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; SELECT json_build_object("
                   "'version', (SELECT latest_version FROM ir_module_module WHERE name = 'base' LIMIT 1), "
@@ -381,7 +382,7 @@ PROFILE_IDS = re.compile(r"[1-9][0-9]{0,9}(?:,[1-9][0-9]{0,9}){0,19}")
 PROFILE_SQL_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; SELECT json_build_object("
                      "'queries', (SELECT coalesce(json_agg(json_build_array(r.id, q.ms, q.query) ORDER BY r.id, q.ms DESC), "
                      "'[]') FROM ir_profile r CROSS JOIN LATERAL (SELECT round(((e->>'time')::numeric) * 1000, 1) AS ms, "
-                     "left(e->>'query', 300) AS query FROM json_array_elements(("
+                     "left(coalesce(nullif(e->>'full_query', ''), e->>'query'), 300) AS query FROM json_array_elements(("
                      "CASE WHEN r.sql IS NULL OR r.sql = '' THEN '[]' ELSE r.sql END)::json) e "
                      "ORDER BY (e->>'time')::numeric DESC LIMIT 3) q WHERE r.id IN ({ids})))::jsonb")
 # the window opened until a time, or the parameter taken away; Odoo's workers keep the parameter in a cache, so its

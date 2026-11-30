@@ -139,8 +139,9 @@ class Profiling:
         found = await set_window(instance, utc_text(until).replace(" ", "T"))
         kept = self.load(instance.key)
         before = found.get("before")
-        # opened again while still open by OmniaCLI: the value before is still the one of the first opening
-        if kept.get("until") and kept.get("until") > now and before == utc_text(kept["until"]):
+        # opened again while OmniaCLI's own window is the parameter (still open, or ended by itself and never closed):
+        # the value before is still the one of the first opening
+        if kept.get("until") and not kept.get("closed") and before == utc_text(kept["until"]):
             before = kept.get("before")
         state = {"until": until, "before": before, "by": who, "at": int(now), "minutes": minutes,
                  **({"path": path} if path else {})}
@@ -151,6 +152,7 @@ class Profiling:
         """The window closed now: the parameter as it was before the opening (taken away when there was none), or,
         when it was already open before it or OmniaCLI did not open it, its end now."""
         now = now if now is not None else time.time()
+        await ask_profiles(instance)  # NoProfiler before Odoo 15: nothing is written
         kept = self.load(instance.key)
         before = kept.get("before") if kept.get("until") else None
         before_time = utc_time(before) if before else None
