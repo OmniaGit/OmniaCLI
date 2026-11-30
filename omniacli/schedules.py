@@ -27,7 +27,7 @@ from croniter import croniter
 
 from . import backupcheck, deploys, destinations, instancearchive, linkcopy, notify, ops
 from .config import ROLES, SERVER_NAME, ConfigError, LinkSource, parse_link_source, parse_notify
-from .jobs import FINISHED, Job, JobFailed, JobManager
+from .jobs import FAILED, FINISHED, SUCCESS, Job, JobFailed, JobManager
 from .plugin_api import restore_fetched
 from .links import link_headers
 
@@ -470,16 +470,43 @@ class ScheduleHistory:
         self._save()
 
     def runs(self, name: str, jobs: JobManager) -> list[dict]:
-        """The runs, with the status of their jobs now (kept once finished)."""
+        """The runs, with the status of their jobs now (kept once finished). A run whose backup was copied off site by
+        a job of its own (offsite.py) has the worse of the two (AD-016 §16.2): a copy that failed fails the row, and
+        "offsite" says it was the copy; a copy still running leaves the run's own status."""
         changed = False
         for entry in self.data.get(name, []):
             job = jobs.get(entry.get("job") or "")
-            if job is not None and entry.get("status") != job.status:
-                entry["status"], entry["message"] = job.status, job.error or entry.get("message", "")
-                changed = changed or job.status in FINISHED
+            if not entry.get("copy"):
+                if job is not None and entry.get("status") != job.status:
+                    entry["status"], entry["message"] = job.status, job.error or entry.get("message", "")
+                    changed = changed or job.status in FINISHED
+                continue
+            own, own_message = entry.get("own_status", entry.get("status")), entry.get("own_message", "")
+            if job is not None and own != job.status:
+                own, own_message = job.status, job.error or own_message
+            copy = jobs.get(entry["copy"])
+            if copy is not None and copy.status in FINISHED:
+                entry["copy_status"], entry["copy_error"] = copy.status, copy.error or ""
+            status, message = own, own_message
+            if own == SUCCESS and entry.get("copy_status") not in (None, SUCCESS):
+                status, message = FAILED, f"Off-site copy failed: {entry.get('copy_error') or entry['copy_status']}"
+            found = {"own_status": own, "own_message": own_message, "status": status, "message": message,
+                     "offsite": status != own}
+            if any(entry.get(k) != v for k, v in found.items()):
+                entry.update(found)
+                changed = changed or status in FINISHED
         if changed:
             self._save()
         return self.data.get(name, [])
+
+    def copied(self, job_id: str, copy_id: str) -> None:
+        """The off-site copy of the backup a run's job made (offsite.OffsiteQueue): the run's row takes its outcome."""
+        for runs in self.data.values():
+            for entry in runs:
+                if entry.get("job") == job_id and not entry.get("copy"):
+                    entry["copy"] = copy_id
+                    self._save()
+                    return
 
     def keep_only(self, names) -> None:
         if set(self.data) - set(names):
@@ -617,21 +644,8 @@ class Scheduler:
         if schedule.backup:
             made = await scheduled_backup(job, instance, folder, schedule.backup)
             step = schedule.backup
-            # the instance's destination (AD-016 §16.1), not the one the step names: that one is the release
-            # before's (mirror_offsite)
-            found = destinations.effective(self.settings, instance)
-            dest = found.destination
-            if found.why == destinations.FROM_NONE:
-                # (the name it chose is not said: one of the machine's would reach a workspace's people)
-                job.log(f"--- no off-site copy: {instance.key} has no destination"
-                        + (" it may use" if found.chosen else "") + " and this machine has no default one")
-            if dest is not None:
-                where = destinations.instance_folder(instance)
-                said = destinations.said_to(self.settings, instance, dest)
-                await destinations.upload(job, dest, made, where, said)
-                await destinations.rotate(job, dest, where, SCHEDULED_PREFIX,
-                                          lambda times: rotation_kept(times, step.daily, step.weekly, step.monthly),
-                                          said=said)
+            # its off-site copy is a job of its own (offsite.py, AD-016 §16.2), started at the end of this one: the
+            # instance is not held while it copies, and the Git pull of this schedule does not wait for it
             if step.verify_weekday is not None and datetime.date.today().weekday() == step.verify_weekday \
                     and instance.plugin.has_verify:
                 await backupcheck.verify(job, instance, made)

@@ -67,6 +67,7 @@ from . import deploys, zerodowntime
 from . import github
 from . import moduleupload, selfupdate, sshkeys
 from . import bell, brand, osupdates
+from . import offsite
 from . import dumpinfo
 from . import centralpages
 from . import totp
@@ -821,6 +822,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 scheduler.schedules = mirrored
         except (OSError, ConfigError) as exc:
             _logger.warning("the destinations of the backups were not carried to their instances: %s", exc)
+    # the off-site copies (AD-016 §16.2, offsite.py): a job of their own for each backup of a production, under a lock
+    # of the machine, started at the end of every job on a production and by a round every 10 minutes
+
+    def offsite_rotation(instance) -> tuple[int, int, int]:
+        sch = scheduler.schedules.get(f"backup.{instance.server}.{instance.role}")
+        step = sch.backup if sch is not None and sch.backup is not None else None
+        rotation = schedules.DEFAULT_ROTATION
+        return (step.daily, step.weekly, step.monthly) if step else (rotation["daily"], rotation["weekly"],
+                                                                     rotation["monthly"])
+
+    async def offsite_tell(instance, what: str, detail: str) -> str:
+        """The «If it fails, tell» of the instance's automatic backups told: the line of the job that says so."""
+        sch = scheduler.schedules.get(f"backup.{instance.server}.{instance.role}")
+        if sch is None or not sch.notify:
+            return ""
+        problems = await scheduler.tell(sch, what, detail)
+        return "--- notified: " + ", ".join(sch.notify) if not problems else "--- not notified: " + "; ".join(problems)
+
+    offsite_queue = offsite.OffsiteQueue(settings, jobs, instance_of_key, offsite_rotation, offsite_tell,
+                                         scheduler.history.copied)
+    jobs.watchers.append(offsite_queue)
     access_log = AccessLog(settings.logs_dir / "access.jsonl")
 
     def audit_fields(scope: dict) -> dict:
@@ -1785,6 +1807,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         consumers.start()
         # the nightly backup of this panel's own state (defined further down)
         central_backup_nightly.start()
+        offsite_queue.start_rounds()
         # not nullcontext(): it is an async context manager only from Python 3.10
         if mcp_manager:
             async with mcp_manager.run():
@@ -1804,6 +1827,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                            # defined further down, with the map's code
                            ("the map's readings", lambda: stop_map()),
                            ("auto update", updater.stop), ("schedules", scheduler.stop),
+                           ("the off-site queue", offsite_queue.stop),
                            ("the nightly backup of this panel", lambda: central_backup_nightly.stop()),
                            ("link clients", link_clients.close)):
             # a task of its own, waited for and never cancelled from here: a
@@ -1826,6 +1850,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         openapi_url=None,
     )
     app.state.settings, app.state.jobs, app.state.updater = settings, jobs, updater
+    app.state.offsite_queue = offsite_queue
     app.state.link_clients = link_clients
     app.state.sampler = sampler
     app.state.disk_history, app.state.disk_recorder = disk_history, disk_recorder
@@ -19000,6 +19025,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"scheduled": bool(sch is not None and sch.enabled and sch.backup),
                 "last": None if last is None else {
                     "time": last.get("time"), "status": last.get("status"), "ok": last.get("status") == SUCCESS,
+                    # failed for its off-site copy (schedules.ScheduleHistory.runs): the backup itself was made
+                    "offsite": bool(last.get("offsite")),
                     "job": last.get("job"), "message": i18n.tr(lang, last.get("message") or "")}}
 
     def odoo_version(server: str) -> str:
@@ -19384,16 +19411,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             tonight["failed"] += night["failed"]
             if not state["scheduled"]:
                 tonight["unscheduled"] += 1
-            # where its backups go (destinations.effective); a customer reads no name of the machine's destinations
-            dest = destinations.effective(settings, prod, found_dest or None, staging=set(known)).destination \
-                if state["scheduled"] else None
+            # where its backups go (destinations.effective): every backup of a production, not only the automatic
+            # ones (AD-016 §16.2); a customer reads no name of the machine's destinations
+            eff = destinations.effective(settings, prod, found_dest or None, staging=set(known))
+            dest = eff.destination
             name = dest.name if dest is not None and not (view is not None and not dest.workspace) else ""
             last = state["last"]
+            # its copies that failed since the last one that came (offsite.failing): one thing to look at a streak
+            failed = offsite.failing(settings.backup_dir / prod.server / prod.role, dest.name) if dest else None
+
+            folder = settings.backup_dir / prod.server / prod.role
             return {"scheduled": state["scheduled"], "time": at if state["scheduled"] else None,
                     "destination": name or None, "destination_id": f"{inframap.HERE}/dest:{name}" if name else None,
                     # its runs of the last day: what the counts of the head light
                     "tonight": night,
-                    "last": last and {"time": last.get("time"), "ok": bool(last.get("ok")), "job": last.get("job")}}
+                    "last": last and {"time": last.get("time"), "ok": bool(last.get("ok")), "job": last.get("job"),
+                                      # the run failed for its off-site copy: the copy's thing to look at says it
+                                      "offsite": bool(last.get("offsite"))},
+                    # without a destination, from its first backup made here: one thing to look at (UX-016 §6)
+                    "offsite": {"none": eff.why == destinations.FROM_NONE and bool(offsite.made_here(folder)),
+                                "failed": failed and {"since": failed["since"], "job": failed["job"],
+                                                      "error": scrub(i18n.tr(lang, failed["error"]))}}}
 
         def light(srv: Server) -> dict:
             """What is in memory of an instance: its states, names, monitor, backup, certificate."""
@@ -19544,6 +19582,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             earlier = again in redone
             redone.add(again)
             if (job.finished or "") < since or job.outcome == SUCCESS or job.id in backups_failed or earlier:
+                continue
+            # an off-site copy, and a backup whose only warning is its missing destination: the production's own
+            # thing to look at says them, once (AD-016 constraint 7), not a job each night
+            if offsite.is_copy(job) or offsite.warned_for_none_only(job):
                 continue
             server = job.servers[0] if job.servers else ""
             if server and server != MACHINE_KEY and server not in settings.servers:

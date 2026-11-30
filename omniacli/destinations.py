@@ -130,8 +130,9 @@ class Destination:
     kind: str
     path: str
     workspace: str = ""  # empty: the machine's
-    settings: dict = field(default_factory=dict)
-    key: str = ""  # pullcrypto's text form
+    # never in a repr (a log line, an assertion's message): they hold its passwords, tokens and key
+    settings: dict = field(default_factory=dict, repr=False)
+    key: str = field(default="", repr=False)  # pullcrypto's text form
 
     @property
     def label(self) -> str:
@@ -349,6 +350,9 @@ class Effective:
     destination: Destination | None
     why: str
     chosen: str = ""
+    # when the destination became the instance's (its choice's, or the default's): the backups born before are not
+    # copied there (D2, «from the next backup»); "" for none
+    since: str = ""
 
     @property
     def name(self) -> str:
@@ -389,10 +393,11 @@ def effective(settings, instance, found: dict | None = None, choices: Choices | 
     choices = choices if choices is not None else load_choices(path)
     chosen = choices.choice(instance.key)
     if chosen and usable(found.get(chosen), instance, settings):
-        return Effective(found[chosen], FROM_INSTANCE, chosen)
+        return Effective(found[chosen], FROM_INSTANCE, chosen,
+                         str((choices.instances.get(instance.key) or {}).get("since") or ""))
     default = found.get(choices.default) if choices.default else None
     if default is not None and not default.workspace:
-        return Effective(default, FROM_DEFAULT, chosen)
+        return Effective(default, FROM_DEFAULT, chosen, choices.default_since)
     return Effective(None, FROM_NONE, chosen)
 
 

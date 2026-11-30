@@ -272,6 +272,10 @@ async def test_the_automatic_backups_copied_out_and_told(client, env, rclone, mo
     resp = await client.post("/api/schedules/backup.srv.production/run", headers=POST)
     job = await wait_job(client, resp.json()["job"])
     assert job["status"] == "success", job["lines"]
+    # the copy is a job of its own (AD-016 §16.2), named in the log of the backup's
+    [copy_job] = job["result"]["offsite_jobs"]
+    assert f"Off-site copy: job {copy_job}" in "\n".join(job["lines"])
+    assert (await wait_job(client, copy_job))["status"] == "success"
     there = rclone["root"] / "backups" / "odoo" / "srv" / "production"
     [copy] = list(there.iterdir())
     assert copy.name.startswith(schedules.SCHEDULED_PREFIX) and pullcrypto.is_encrypted_file(copy)
@@ -298,7 +302,8 @@ async def test_the_automatic_backups_copied_out_and_told(client, env, rclone, mo
     # the destination in use is not deleted
     resp = await client.post("/api/destinations/delete", headers=POST, json={"name": "nas"})
     assert resp.status_code == 400 and "srv/production" in resp.json()["error"]
-    # unreachable: the run fails, whom it names is told
+    # unreachable: the backup is made, its copy fails, whom the schedule names is told (once), and the run's row
+    # takes the worse of the two
     told = []
 
     async def send(options, recipients, subject, text, **kwargs):
@@ -309,9 +314,13 @@ async def test_the_automatic_backups_copied_out_and_told(client, env, rclone, mo
     destinations.save_destinations(env["settings"].destinations_file, {"nas": broken})
     resp = await client.post("/api/schedules/backup.srv.production/run", headers=POST)
     job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success", job["lines"]
+    job = await wait_job(client, job["result"]["offsite_jobs"][0])
     assert job["status"] == "failed" and told and told[0][0] == ["ops@acme.it"]
     assert "failed on srv/production" in told[0][1] and "no such host" in told[0][2]
     assert any("notified: ops@acme.it" in line for line in job["lines"])
+    runs = (await client.get(url, headers={"Authorization": AUTH})).json()["last"]
+    assert runs["status"] == "failed" and runs["message"].startswith("Off-site copy failed") and runs["offsite"]
 
 
 async def test_the_mail_of_the_options(client, env):

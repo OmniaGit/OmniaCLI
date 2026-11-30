@@ -2867,13 +2867,41 @@ same: `GET /api/v1/destinations` and `POST /api/v1/destinations/default`
 tokens, never a CI's; `key_saved: true` when its key was never shown
 here), `GET|POST /api/v1/instances/{server}/{role}/destination`
 (`instance_destination`, `set_instance_destination`, `""` the default).
-Today the copies are those of the automatic backups, made to the
-instance's destination; every other kind of backup follows with the queue
-(AD-016 slice 2). At its first start this release carries each «Copy also
+At its first start this release carries each «Copy also
 to» of the automatic backups into `instances`, once, and from then writes
 the instance's destination back into each backup step of
 `schedules.yaml`: the release before reads only that, so going back to it
 copies where this one does.
+
+**Every backup of a production goes off site** (AD-016 §16.2, slice 2):
+the automatic ones, *Back up now*, the backup before an update, a full
+archive, each one made by this machine (a zip brought from a link is not).
+The copy is a job of its own, *Off-site copy of <file> to <destination>*,
+never a step of the job that made the backup: it holds one lock of the
+machine (one copy at a time: the outgoing line is one) and never the
+instance's, so an update with a backup before starts as soon as the backup
+is here and ends while its copy runs, and the Git pull of a schedule does
+not wait for it. The job that made the backup says *Off-site copy: job
+<id>* in its log. The copies start at the end of every job on a production
+and in a round every 10 minutes (and at the start, which takes a copy lost
+to a stop of OmniaCLI); a backup born before its instance's destination was
+chosen is not copied (from the next backup). Before encrypting, the disk of
+the backups must hold the backup's size and 1 GB more, or the copy does not
+start, with the reason. The receipt of each copy is in the backups'
+`.omniacli-backups.json` beside the SHA-256 (when tried, when copied, the
+error); a copy that failed is tried again by a round after 30 minutes, at
+most 3 times, then the next backup is. **The rotation there**, after each
+copy: the automatic backups by the instance's rotation, the last 3 of
+before an update; **backups by hand and archives are never deleted off
+site** (only a person deletes them), so their space grows. **Never
+refused**: a production without a destination makes its backup, the job
+ends *with warnings* (*No off-site copy: …*) and the production is one
+thing to look at in the bell and on the map (*the backups stay on the
+machine only*) until it has one, never an email. A copy that fails is
+one thing to look at too, for as long as the copies fail (one, however
+many nights), the row of the automatic backups takes the worse of the
+backup and its copy (*Off-site copy failed: …*), and *When it fails,
+tell* is told once, at the first failure after a copy that came.
 
 **Notifications**: *When it fails, tell* of the automatic backups (the
 schedule's `notify`: emails and `https://` webhook URLs) is told when a run

@@ -355,6 +355,57 @@ Fetta 1, «La scelta», sul ramo `ad016-s1-choice` da `131847a`.
 - **Resta per le fette dopo.** La coda e gli altri tipi di backup (fetta 2), gli avvisi «da guardare» e la
   campanella, `places`.
 
+## Com'è nel codice (fetta 2)
+
+Fetta 2, «La coda», sul ramo `ad016-s2-queue` da `eecc098`.
+
+- **Il modulo.** `offsite.py`, `OffsiteQueue`: `pending` (cosa c'è da copiare), `start` (il job), `end` (l'osservatore
+  della fine dei job, come `deploys.Recorder`), `scan` (il giro: all'avvio dopo 30 s e ogni 10 minuti), `copy`,
+  `rotate`. Il job «Off-site copy of <file> to <destinazione>» (per una persona di workspace: «to a destination of
+  the server») porta l'istanza in `instances`, per chi lo vede, e tiene `offsite.LOCK` (`JobManager.submit(locks=)`):
+  il lock dell'istanza resta libero, `running_on` non lo conta, gli osservatori (deploy, log dell'istanza) non lo
+  guardano.
+- **Chi entra.** Un file della cartella dei backup di una produzione con la ricevuta «here» (`backupcheck.record` la
+  scrive ora), nato (mtime) non prima del `since` della destinazione effettiva (`Effective.since`), non già copiato
+  lì, non in coda. Una copia fallita torna dopo `RETRY_AFTER` (30 minuti), al più `TRIES` (3) volte; poi il backup
+  dopo. Una copia interrotta (OmniaCLI fermato) ha `tried` e niente esito: il giro la riprende.
+- **La ricevuta** in `.omniacli-backups.json`: `offsite: {<destinazione>: {tried, copied, error, tries, job}}`. La
+  serie di copie fallite di una destinazione sta a parte, `.omniacli-offsite.json` (600) nella stessa cartella:
+  la rotazione locale toglie un backup e la sua ricevuta, non la serie.
+- **Avvisi.** Il job che ha fatto il backup ha «Off-site copy: job <id>», o l'avviso «No off-site copy: …» e finisce
+  «con avvisi». La mappa e la campanella hanno `offsite_none` (una produzione con almeno un backup fatto qui e senza
+  destinazione, `warning`) e `offsite_failed` (la serie, `critical`, chiave sul momento della prima copia fallita).
+  Non diventano cose da guardare un job di copia, né un backup il cui solo avviso è la destinazione mancante; un
+  automatico fallito per la sua copia non è anche «The automatic backup … failed».
+- **La pianificazione.** `Scheduler.run` non copia più. `ScheduleHistory.copied` lega la riga al job della copia,
+  `runs` le dà il peggiore dei due (`offsite: true` quando è la copia). «Se fallisce, avvisa» parte alla prima copia
+  fallita di una serie di un automatico, non a ogni notte.
+- **Rotazione fuori sede** dopo la copia: automatici con la rotazione dell'istanza, `pre-update_` gli ultimi 3, a mano
+  e archivi mai (risposta 2 di Carlo). Gira anche nelle destinazioni di prima nominate dalle ricevute; un errore è
+  un avviso del job.
+- **Prova.** `tests/test_offsite_queue.py` (11 test, il file non si carica su `eecc098`), più
+  `test_destinations.py::test_the_automatic_backups_copied_out_and_told` e
+  `test_offsite_review.py::test_a_workspaces_people_never_read_the_machines_destination`, rossi su `eecc098`.
+- **Il lab (30/11/2026).** lab5 non è nato: il PC non ha più istanze inotify per root (128, prese da lab1-4 e dagli
+  altri container) e systemd del container esce con «Too many open files»; alzare `fs.inotify.max_user_instances` è
+  una modifica dell'host, da fare a mano. Al suo posto: il pannello del worktree su 127.0.0.1:8097 con un workspace
+  `acme` (produzione `acme-odoo`, staging `acme-stg`), Odoo finto (click-odoo che scrive 2,5 GB a caso, o 200 MB),
+  rclone vero e un SFTP vero usa e getta (`lab5-sftp`, 172.30.0.25).
+  - Aggiornamento con backup prima: 14,0 s senza destinazione; 15,3 s con la destinazione (la copia parte alla sua
+    fine: +9,5%). Un secondo aggiornamento partito 2 s dopo l'inizio della copia del primo è finito mentre la copia
+    girava (nessuna attesa di lock), ma in 49 s: il suo backup da 2,5 GB ha impiegato 40 s invece di 6, sullo stesso
+    disco della cifratura dell'altro. Pull, update e riavvio uguali (8 s). Il +10% vale per il lock, non per il disco
+    condiviso: da decidere se la copia gira con `nice`/`ionice`.
+  - Destinazione ferma (`docker stop`): due backup automatici riusciti, due copie fallite, 1 voce `offsite_failed`
+    con la stessa chiave, «Se fallisce, avvisa» tentato una volta (senza SMTP: «not notified»), la riga della
+    pianificazione «failed» con `offsite`. Destinazione di nuovo su: la copia dopo riesce e la voce sparisce.
+  - Rotazione: dopo 4 aggiornamenti 3 copie `pre-update_`; degli automatici la rotazione dell'istanza (2/1/1: 1);
+    i 2 a mano restano.
+  - Persona del workspace (mario): 0 volte `sftp-lab5`, `vault/omnia`, `172.30.0.25` in mappa, campanella e job.
+- **Resta per la fetta 3.** La rotazione cancella ancora per nome, senza i fatti (vincolo 4): due macchine con lo
+  stesso server sulla stessa cartella si ruotano a vicenda, come prima di questa fetta. I caricati (fetta 7), la
+  riga del dialogo «Backup adesso», `places`.
+
 ## 11. Alternative scartate
 
 - **B. Il centrale fa le copie.** Ogni notte 16 GB passerebbero dal VPS, e senza centrale niente andrebbe fuori sede, contro AD-017 17.4 e AD-018 18.7.1.

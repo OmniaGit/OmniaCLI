@@ -186,8 +186,10 @@ class JobManager:
         return self.lock(key).locked()
 
     def running_on(self, key: str) -> Job | None:
-        """The job running on the instance key, None when none is."""
-        return next((j for j in reversed(self.jobs.values()) if j.status == RUNNING and key in j.instances), None)
+        """The job running on the instance key, None when none is (a job that does not hold its instances, an off-site
+        copy, is not one: the instance is free for any other)."""
+        return next((j for j in reversed(self.jobs.values())
+                     if j.status == RUNNING and key in j.instances and not j.notes.get("locks")), None)
 
     def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
@@ -203,8 +205,12 @@ class JobManager:
         action: Callable[[Job], Awaitable[None]],
         workspace: str = "",
         frozen_ok: bool = False,
+        locks: list[str] | None = None,
     ) -> Job:
-        """frozen_ok: a job of a move, which acts on an instance frozen for it (frozen)."""
+        """frozen_ok: a job of a move, which acts on an instance frozen for it (frozen). locks: the keys the job holds
+        instead of its instances (offsite.LOCK: an off-site copy reads a backup of the instance and never holds it, so
+        an update runs while it copies, AD-016 constraint 2); such a job is not watched (deploys, the log of the
+        instance): it does not change its instances."""
         job = Job(
             id=datetime.datetime.now().strftime("%Y%m%d-%H%M%S-")
             + uuid.uuid4().hex[:6],
@@ -215,6 +221,8 @@ class JobManager:
         )
         if frozen_ok:
             job.notes["frozen_ok"] = True
+        if locks:
+            job.notes["locks"] = sorted(locks)
         self.jobs[job.id] = job
         while len(self.jobs) > self.keep:
             old_id, _ = self.jobs.popitem(last=False)
@@ -260,6 +268,8 @@ class JobManager:
         return True
 
     async def _watch(self, moment: str, job: Job) -> None:
+        if job.notes.get("locks"):
+            return
         for watcher in self.watchers:
             try:
                 await getattr(watcher, moment)(job)
@@ -267,9 +277,10 @@ class JobManager:
                 _logger.exception("job %s: a watcher of its %s failed", job.id, moment)
 
     async def _run(self, job: Job, action: Callable[[Job], Awaitable[None]], resumed: bool = False) -> None:
-        locks = [self.lock(key) for key in job.instances]  # sorted: no deadlock
+        locks = [self.lock(key) for key in job.notes.get("locks") or job.instances]  # sorted: no deadlock
         if any(lock.locked() for lock in locks):
-            job.log("Waiting for another job on the same instance to finish")
+            job.log("Waiting for the off-site copy before it to finish" if job.notes.get("locks")
+                    else "Waiting for another job on the same instance to finish")
         held = []
         final = None
         try:
