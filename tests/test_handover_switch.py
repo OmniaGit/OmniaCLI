@@ -507,6 +507,14 @@ async def test_what_the_provider_seals_stays_in_the_workspace_received_and_names
     mine.add("acme-odoo/production", [{"t": t, "n": 60, "oc": 2.0, "pc": 9.0}
                                       for t in range(int(now - 13 * 86400) // 300 * 300, int(now) - 600, 3600)], now)
     points = len(mine.points("acme-odoo/production", 0))
+    # its log is read once more, its stop included, before its history is packed (frozen, no round reads it)
+    log = app.state.instance_log
+    real_read, read = log.read, []
+
+    async def reading(inst, now=None):
+        read.append((inst.key, mine.folder(inst.key).exists()))
+        return await real_read(inst, now)
+    monkeypatch.setattr(log, "read", reading)
     settings.workspaces["acme"] = dataclasses.replace(settings.workspaces["acme"], notify=["ops@provider.example"])
     settings.workspaces["beta"] = dataclasses.replace(settings.workspaces["beta"],
                                                       members={**settings.workspaces["beta"].members, "luca": "user"})
@@ -557,7 +565,9 @@ async def test_what_the_provider_seals_stays_in_the_workspace_received_and_names
     assert len(there.points("acme-in-odoo/production", 0)) == points
     assert not [p for p in there.points("acme-in-odoo/production", 0) if "pc" in p]
     assert not there.folder("zz-other/production").exists()
-    assert not mine.folder("acme-odoo/production").exists()
+    assert ("acme-odoo/production", True) in read
+    # the provider keeps its copy with the stopped copy of the instance, until that is deleted (or lit again)
+    assert len(mine.points("acme-odoo/production", 0)) == points
     # the provider's people are not named: the schedule has no maker here and no address, the deploy started by the
     # provider's admin reads as the provider, its machine as another machine; luca's own stays luca's
     assert not nightly.user and not nightly.notify and not far.workspaces["acme-in"].notify
@@ -598,3 +608,21 @@ async def test_a_custom_role_arrives_with_its_people_and_a_passkey_does_not(swit
     # the custom role passes with the map of the names: mario arrived as mario.acme-in
     assert ws.member_roles == {"mario.acme-in": "Backup only"} and set(ws.members) == {"mario.acme-in", "luca"}
     assert provider.far.state.passkeys.count("luca") == 0
+
+
+async def test_a_history_that_is_not_one_never_fails_the_import(switch, provider, env, monkeypatch):
+    """The monitor's histories in the sealed secrets are not a mapping, or one of them is not a history: the import
+    goes on, said in its job (AD-019 slice 5)."""
+    real_seal = handover.seal
+
+    def seal(data, key, aad):
+        blob = json.loads(data)
+        blob["monitor"] = ["acme-odoo"]
+        return real_seal(json.dumps(blob).encode(), key, aad)
+    monkeypatch.setattr(handover, "seal", seal)
+    async with switch as c:
+        hid = await to_ready(provider, env, c)
+        resp = await c.post(f"/api/handover/{hid}/switch", headers=FAR, json={"confirm": "acme-in"})
+        job = await wait_job(c, resp.json()["job"])
+        assert job["status"] == SUCCESS, job["lines"]
+    assert handover.In(provider.far_settings.jobs_dir.parent).state(hid)["phase"] == "switched"

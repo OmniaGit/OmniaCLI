@@ -5589,10 +5589,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             async with instance_log.lock(key):
                 came = await asyncio.to_thread(instance_history.arrive, key, data)
                 instance_log.reads.pop(key, None)  # what the page says of its reading: the cursor that arrived
-        except (OSError, ValueError) as exc:
-            job.warn(f"The monitor's history of {key.partition('/')[0]} did not arrive ({exc}): it starts here")
+        except Exception as exc:  # noqa: BLE001 - a history that does not arrive never fails a move, a return or an import
+            _logger.warning("The monitor's history of %s did not arrive", key, exc_info=True)
+            job.warn(f"The monitor's history of {key.partition('/')[0]} did not arrive "
+                     f"({type(exc).__name__}: {str(exc)[:120]}): it starts here")
             return False
-        job.log(f"Its monitor's history came with it: {came['days']} days ({came['bytes'] >> 10} KB)")
+        job.log(f"Its monitor's history came with it: {came['days']} days ({came['bytes'] >> 10} KB)"
+                + (", already here: nothing changed" if came.get("again") else ""))
         return True
 
     async def monitor_starts_here(inst: Instance) -> None:
@@ -28029,10 +28032,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.warn(f"Its monitor's history was not taken from {link.name} ({replica_refusal(link, resp)}): it "
                      "stays there")
             return False
-        found = (resp.json() or {}).get("monitor")
-        if not found:
+        try:
+            found = resp.json()
+        except ValueError:
+            found = None
+        if not isinstance(found, dict):
+            job.warn(f"Its monitor's history was not read from {link.name}'s answer: it stays there")
+            return False
+        if not found.get("monitor"):
             return True  # none there: nothing to keep there either
-        return await monitor_arriving(job, inst.key, found)
+        return await monitor_arriving(job, inst.key, found["monitor"])
 
     async def back_restore(job, ws: Workspace, instance: str, inst: Instance, dumped: dict) -> None:
         """The dump of the database there, brought by the last round of the backups, restored here."""
@@ -31541,8 +31550,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # the monitor's history of each instance goes with it (AD-019 slice 5), as read before its stop
         histories = {}
         for server in servers:
+            srv = settings.servers.get(server)
+            if srv is None or srv.production is None:
+                continue
+            # its log read once more, its stop included: frozen for the switch, it is no longer read in its round
+            # nor before a job (monitored)
+            try:
+                await asyncio.wait_for(instance_log.read(srv.production), instancelog.BEGIN_READ)
+            except Exception:  # noqa: BLE001 - the history goes as it was read last
+                _logger.info("handover: the log of %s was not read once more before its history was packed", server)
             with contextlib.suppress(OSError, ValueError):
-                found = await asyncio.to_thread(instance_history.pack, f"{server}/production")
+                found = await asyncio.to_thread(instance_history.pack, srv.production.key)
                 if found:
                     histories[server] = found
         return {"format": 1, "workspace": workspace, "users": users, "shared": sorted(shared & set(users)),
@@ -32048,11 +32066,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                           f"stay stopped, its copy is deleted on {handover.moment(delete_after)}", workspace=workspace)
         job = handover_committed_job(ws, f"handover: {ip}")
         await handover_wait(job, MACHINE_TIMEOUT)
-        # the monitor's history of its instances went with the sealed secrets (AD-019 slice 5): none stays here
-        for server in state.get("instances") or []:
-            with contextlib.suppress(OSError, ValueError):
-                async with instance_log.lock(f"{server}/production"):
-                    await asyncio.to_thread(instance_history.drop, f"{server}/production")
+        # the monitor's history of its instances went in the sealed secrets (AD-019 slice 5); its copy here stays
+        # with the stopped copy of the instances, not measured, and goes when that is deleted (instance_removed): the
+        # customer's machine imports after this commit and says nothing here after, and a copy lit again has it
         return answer(handovers_out.state(workspace))
 
     @handover_public_route("POST", HANDOVER_API + "/{handover_id}/switch/abort")
@@ -32751,7 +32767,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await asyncio.to_thread(deploys.save, deploys_folder, f"{here}/production",
                                         handover_deploys_renamed(data, mapping))
         # the monitor's history of its instances (AD-019 slice 5), under their names here
-        for server, data in (blob.get("monitor") or {}).items():
+        histories = blob.get("monitor")
+        for server, data in (histories.items() if isinstance(histories, dict) else ()):
             here = rename(server)
             if here is not None and here in settings.servers:
                 await monitor_arriving(job, f"{here}/production", data)

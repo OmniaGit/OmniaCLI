@@ -34,7 +34,7 @@ def fourteen_days(history: InstanceHistory, key: str = KEY, now: float = NOW, ev
     start = int(now - 13 * DAY) // 300 * 300
     points = [{"t": t, "n": 60, "oc": 3.5, "ocx": 9.0, "om": 400, "omx": 420, "pc": 12.0, "pcx": 30.0, "pm": 900,
                "pmx": 950, "ck": 5, "up": 5} for t in range(start, int(now) - 600, every)]
-    logs = [{"t": t, "y": "log", "r": 10, "e": 0} for t in range(start, int(now) - 600, DAY)]
+    logs = [{"t": t, "y": "log", "rq": 10, "e": 0} for t in range(start, int(now) - 600, DAY)]
     pages = [{"t": t // 3600 * 3600, "y": "pages", "p": {"/web": [3, 30, 12, [3]]}} for t in range(start, int(now) - 600, DAY)]
     history.add(key, points + logs + pages, now)
     return len(points)
@@ -252,3 +252,90 @@ def test_an_instance_about_to_start_here_reads_its_log_from_where_it_starts(tmp_
     assert history.starting(KEY, True) is False
     assert json.loads(path.read_text())[instancemonitor.ARRIVED] == 1
     assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+# --- after the review of 78f20ad ------------------------------------------------------------------------------------
+
+def raw_pack(files: dict, ident: str | None = None) -> dict:
+    """A history as another machine might send it, its files written by hand."""
+    found = {"format": 1, "gz": base64.b64encode(gzip.compress(json.dumps(files).encode())).decode()}
+    return {**found, "id": ident} if ident else found
+
+
+def test_what_another_machine_writes_wrong_is_left_out_and_never_stops_the_arrival(tmp_path):
+    there = InstanceHistory(tmp_path / "lab4")
+    t = NOW // 300 * 300
+    day = time.strftime("%Y-%m-%d", time.gmtime(t)) + ".jsonl"
+    lines = [{"t": t, "y": [1]}, {"t": t, "y": 5}, {"t": t, "y": "log", "rq": "x", "h": "no", "kt": [["a"]]},
+             {"t": True, "n": 1}, {"t": t + 300, "n": 2, "oc": "hot", "om": 3.5}, {"t": t, "y": "pages", "p": []},
+             {"t": t + 300, "y": "pages", "p": {"/web": ["a", 1, 2], "/ok": [1, 10, 10, [1]]}},
+             {"t": t, "y": "gap", "why": 7}, {"t": t, "y": "nobody-writes-this"}, {"t": t, "y": "mail", "mc": []}]
+    files = {day: "".join(json.dumps(x) + "\n" for x in lines) + "[" * 50_000 + "\n",
+             instancelog.CURSOR: json.dumps({"spans": [], "hours": {"1": "x"}, "reached": []}),
+             "mail.json": json.dumps({"marks": "x", "received": [], "failed": {"1": []}, "at": "now"}),
+             instancespace.FILE: json.dumps({"t": "x", "d": 3}) + "\n" + json.dumps(
+                 {"t": NOW, "d": "2026-11-30", "db": "big", "at": 1}) + "\n",
+             "٢٠٢٦-١١-٣٠.jsonl": json.dumps({"t": NOW + 999_999, "n": 1}) + "\n"}
+    came = there.arrive(KEY, raw_pack(files), NOW)
+    assert came["files"] == 4  # the day of Unicode digits is no day: it sorted after today and was never pruned
+    assert not instancemonitor.travels("٢٠٢٦-١١-٣٠.jsonl")
+    assert there.points(KEY, 0) == [{"t": t + 300, "n": 2, "om": 3.5}]
+    assert there.points(KEY, 0, "log") == [{"t": t, "y": "log"}]
+    assert [p["p"] for p in there.points(KEY, 0, "pages")] == [{"/ok": [1, 10, 10, [1]]}]
+    assert there.points(KEY, 0, "gap") == [] and there.points(KEY, 0, "nobody-writes-this") == []
+    assert there.points(KEY, 0, "mail") == [{"t": t, "y": "mail", "mr": 0, "mx": 0, "mc": {}}]
+    cursor = json.loads((there.folder(KEY) / instancelog.CURSOR).read_text())
+    assert cursor["spans"] == {} and cursor["hours"] == {} and cursor["reached"] == 0
+    mail = json.loads((there.folder(KEY) / "mail.json").read_text())
+    assert mail["marks"] == [] and mail["received"] == {} and mail["failed"] == {} and "at" not in mail
+    assert instancespace.InstanceSpace(there).points(KEY) == [{"t": NOW, "d": "2026-11-30", "at": 1}]
+    # a history whose JSON is nested past Python's limit is no history
+    with pytest.raises(ValueError):
+        there.arrive(KEY, {"format": 1, "gz": base64.b64encode(gzip.compress(b"[" * 3_000_000)).decode()}, NOW)
+
+
+def test_the_span_of_the_switch_keeps_the_counts_of_both_machines(tmp_path):
+    """The span the instance moved in was counted on both machines, different lines: the receiver's record of it
+    and the sender's are summed, as their open spans in the cursor are."""
+    there = InstanceHistory(tmp_path / "lab4")
+    t = NOW // 300 * 300
+    there.add(KEY, [{"t": t, "y": "log", "rq": 7, "h": [7] + [0] * 11}], NOW)
+    day = time.strftime("%Y-%m-%d", time.gmtime(t)) + ".jsonl"
+    there.arrive(KEY, raw_pack({day: json.dumps({"t": t, "y": "log", "rq": 3, "h": [3] + [0] * 11}) + "\n"}), NOW)
+    found = there.points(KEY, 0, "log")
+    assert len(found) == 1 and found[0]["rq"] == 10 and found[0]["h"][0] == 10
+
+
+def test_the_same_history_arriving_again_changes_nothing(tmp_path):
+    """A retried import, or an answer lost and the call made again: the same history (its id) merges once."""
+    here, there = InstanceHistory(tmp_path / "lab3"), InstanceHistory(tmp_path / "lab4")
+    fourteen_days(here)
+    the_rest(here)
+    packed = here.pack(KEY, NOW)
+    assert instancemonitor.ARRIVAL_ID.fullmatch(packed["id"])
+    first = there.arrive(KEY, packed, NOW)
+    before = {p.name: p.read_text() for p in there.folder(KEY).iterdir()}
+    again = there.arrive(KEY, packed, NOW)
+    assert first["again"] is False and again["again"] is True
+    assert {p.name: p.read_text() for p in there.folder(KEY).iterdir()} == before
+    cursor = json.loads((there.folder(KEY) / instancelog.CURSOR).read_text())
+    assert cursor["spans"][str(NOW // 300 * 300)]["rq"] == 4  # not 8
+    # the ids kept never travel
+    assert instancemonitor.ARRIVALS_FILE in before and not instancemonitor.travels(instancemonitor.ARRIVALS_FILE)
+    # another history of the same key (a later move) does merge
+    assert there.arrive(KEY, here.pack(KEY, NOW), NOW)["again"] is False
+
+
+async def test_a_history_that_cannot_arrive_never_fails_what_it_comes_with(two, acme, env, monkeypatch):
+    host_it(two, env["settings"])
+    far = two.far.state.instance_history
+
+    def broken(key, data, now=None):
+        raise TypeError("something no one thought of")
+    monkeypatch.setattr(far, "arrive", broken)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=two.far), base_url="http://far.test") as c:
+        resp = await c.post("/api/placements/acme/odoo/sync", headers=FAR,
+                            json={"monitor": {"format": 1, "gz": ""}, "deploys": {"deploys": []}})
+        done = await wait_job(c, resp.json()["job"], FAR)
+    assert done["status"] == "success" and done["result"]["monitor"] is False
+    assert any("did not arrive (TypeError" in line for line in done["lines"])

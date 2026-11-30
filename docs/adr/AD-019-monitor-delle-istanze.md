@@ -204,12 +204,24 @@ Costruita sul branch `monitor-s5`, da `carlo_dev_2026` (`c46faef`). Risponde a �
 **Quando.**
 - **Completa**: dopo il punto di non ritorno (l'istanza è dell'host), nel `sync` finale verso l'host. Prima la casa rilegge il log una volta, a istanza ferma. La casa cancella la sua cartella solo quando l'host risponde che la storia è arrivata; altrimenti la tiene e lo dice, e torna con il ritorno.
 - **Torna su**: la casa chiede la storia all'host (`GET /api/placements/{ws}/{istanza}/monitor`, solo il collegamento `home`; l'host rilegge il log prima) dopo il punto di non ritorno, la fonde, e passa `monitor: true` a `back/leave`. Solo allora l'host cancella la sua.
-- **Consegna** (AD-008): la storia di ogni istanza va nei segreti sigillati, sotto il nome che l'istanza prende dal cliente. Il fornitore cancella le sue cartelle al `commit`: il cliente tiene i segreti sigillati finché l'import non finisce.
+- **Consegna** (AD-008): la storia di ogni istanza va nei segreti sigillati, sotto il nome che l'istanza prende dal cliente. Prima il fornitore rilegge il log di ogni istanza, fermata compresa: congelata per il passaggio, nessun giro e nessun job la legge più.
+  - Il fornitore **non** cancella la sua storia al `commit`. Il cliente importa dopo il `commit` e dopo non dice più niente al fornitore, quindi «importata» il fornitore non lo sa mai.
+  - La storia resta con la copia ferma delle istanze, che non si misura, e se ne va quando la copia si cancella: nei suoi 7 giorni (D-A3), o con «Elimina la copia».
+  - Se la copia si riaccende, la storia è lì.
+  - Cosa si perde: niente, finché la copia c'è. Dopo, una storia che non è arrivata dal cliente (un import fallito più di 7 giorni) non esiste più da nessuna parte.
 - **Annulla**: niente si muove. La casa tiene la sua storia, l'host cancella con l'istanza quello che aveva scritto.
 - **La copia ferma non si misura**: un'istanza congelata (`jobs.frozen`: spostata, tornata, consegnata) non scrive più storia. Altrimenti la macchina lasciata ricreerebbe la cartella.
 
 **La fusione, se chi riceve ha già una storia della stessa chiave.**
-- Per lo stesso record (tipo e istante) vince la macchina dove l'istanza girava; quello che chi riceve ha misurato dopo l'arrivo resta.
+- Per lo stesso record (tipo e istante) vince la macchina dove l'istanza girava; quello che chi riceve ha misurato dopo l'arrivo resta. Fanno eccezione i conteggi del log e le pagine della campata e dell'ora del passaggio: le due macchine hanno contato righe diverse, quindi i due record si sommano, come le campate aperte del cursore. Prima della revisione del 30/11 il record di chi manda sostituiva quello di chi riceve: 7 richieste qui e 3 là davano 3, non 10.
+- **Una volta sola**: la storia porta un `id`, che chi riceve tiene in `arrivals.json` (non viaggia). Se la stessa storia arriva di nuovo (un import ritentato, una risposta persa), non cambia niente: prima le campate si sommavano due volte.
+- **Quello che arriva si controlla, record per record**:
+  - `t` è un intero;
+  - `y` è uno dei tipi che la macchina scrive (punti, log, pagine, buchi, posta), con i valori dei loro tipi;
+  - il cursore, `mail.json` e lo spazio hanno i loro tipi;
+  - il resto si lascia fuori;
+  - i nomi dei giorni sono cifre ASCII.
+  Una storia che comunque non arriva non fa fallire lo spostamento, il ritorno o l'import della consegna: lo dice il job, e la storia lì riparte. Revisione del 30/11: un `y: [1]`, `spans: []` o 3 MB di «[» facevano fallire l'import a ogni Riprova.
 - Lo spazio: per un giorno letto su tutte e due, la lettura più tarda.
 - `mail.json`: quello arrivato.
 - Il cursore: se chi riceve legge già il log dell'istanza, resta la sua posizione. Le campate e le ore non finite si sommano, perché contano righe diverse. La prima lettura fatta lì smette di dire «non ancora».

@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import threading
 import time
@@ -331,9 +332,13 @@ class InstanceHistory:
 
     def arrive(self, key: str, data, now: float | None = None) -> dict:
         """The history of key that came from the machine it ran on, merged with what this machine has of the same
-        key (arrived()); what came: {files, days, bytes}."""
+        key (arrived()); what came: {files, days, bytes, again}. The same history arriving again (a retried import,
+        an answer lost) changes nothing: its id is kept in ARRIVALS_FILE (again True)."""
         files = unpacked(data)
         folder = self.folder(key)
+        ident = data.get("id") if isinstance(data.get("id"), str) and ARRIVAL_ID.fullmatch(data["id"]) else None
+        said = {"files": len(files), "days": sum(1 for n in files if DAY_FILE.fullmatch(n)),
+                "bytes": sum(len(t.encode()) for t in files.values()), "again": False}
         with _WRITING:
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             for parent in (folder, folder.parent, self.root):
@@ -341,17 +346,28 @@ class InstanceHistory:
                     os.chmod(parent, 0o700)
                 except OSError:
                     pass
+            try:
+                seen = json.loads((folder / ARRIVALS_FILE).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                seen = []
+            seen = [s for s in seen if isinstance(s, str)] if isinstance(seen, list) else []
+            if ident is not None and ident in seen:
+                return {**said, "again": True}
+            # every file merged first, then written: what cannot be merged changes nothing here
+            merged = {}
             for name, text in files.items():
-                path = folder / name
                 try:
-                    mine = path.read_text(encoding="utf-8")
+                    mine = (folder / name).read_text(encoding="utf-8")
                 except OSError:
                     mine = None
-                _write_whole(path, arrived(name, mine, text))
+                merged[name] = arrived(name, mine, text)
+            for name, text in merged.items():
+                _write_whole(folder / name, text)
+            if ident is not None:
+                _write_whole(folder / ARRIVALS_FILE, _dumps((seen + [ident])[-ARRIVALS_KEPT:]))
             self._last.pop(key, None)
             self.prune(key, now)
-        return {"files": len(files), "days": sum(1 for n in files if DAY_FILE.fullmatch(n)),
-                "bytes": sum(len(t.encode()) for t in files.values())}
+        return said
 
     def starting(self, key: str, arrived: bool) -> bool:
         """The instance of key is about to start here after it ran on another machine: where this machine read its
@@ -394,7 +410,11 @@ class InstanceHistory:
 # database) is the machine's left: its series starts again on the other.
 
 TRAVEL_FORMAT = 1
-DAY_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
+DAY_FILE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl")
+# the ids of the histories that arrived here (never travels): the same one arriving again changes nothing
+ARRIVALS_FILE = "arrivals.json"
+ARRIVALS_KEPT = 16
+ARRIVAL_ID = re.compile(r"[0-9a-f]{32}")
 CURSOR_FILE = "cursor.json"  # instancelog.CURSOR
 TRAVELLING = (instancespace.FILE, instancemail.FILE, CURSOR_FILE)
 MACHINE_FIELDS = ("pc", "pcx", "pm", "pmx")
@@ -413,10 +433,124 @@ def _lines(text: str | None):
     for line in (text or "").splitlines():
         try:
             found = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue  # a line cut by a stop
         if isinstance(found, dict):
             yield found
+
+
+# --- what a record of another machine may hold: anything else is left out, never written here --------------------
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _ints(v, most: int | None = None) -> bool:
+    return isinstance(v, list) and all(_int(x) for x in v) and (most is None or len(v) <= most)
+
+
+def clean_tally(tally) -> dict | None:
+    """The counts of a span of the log (odoolog.Counter), or None."""
+    if not isinstance(tally, dict):
+        return None
+    found = {k: tally[k] for k in odoolog.COUNTS if _int(tally.get(k))}
+    if _ints(tally.get("h"), odoolog.CLASSES):
+        found["h"] = tally["h"]
+    if isinstance(tally.get("kt"), list) and all(_ints(c) for c in tally["kt"]):
+        found["kt"] = tally["kt"][:10]
+    return found
+
+
+def clean_pages(pages) -> dict | None:
+    """The pages of an hour, each as odoolog keeps it (compact), or None."""
+    if not isinstance(pages, dict):
+        return None
+    found = {}
+    for path, entry in pages.items():
+        if not isinstance(path, str) or not isinstance(entry, list) or len(entry) < 3 or not all(
+                _int(v) for v in entry[:3]) or (len(entry) > 3 and not _ints(entry[3], odoolog.CLASSES)) \
+                or (len(entry) > 4 and not _ints(entry[4])) or (len(entry) > 5 and not (
+                    isinstance(entry[5], dict) and all(isinstance(k, str) and _ints(v, 3) for k, v in entry[5].items()))):
+            continue
+        found[path[:odoolog.PATH_MOST]] = entry[:6]  # as the machine that wrote it kept it
+    return found
+
+
+def clean_record(point) -> dict | None:
+    """A record of a day's file as this machine writes it, or None: t an integer, y a kind this machine writes, its
+    values of their types."""
+    if not isinstance(point, dict) or not _int(point.get("t")):
+        return None
+    t, kind = point["t"], point.get("y")
+    if kind is None:
+        return {"t": t, **{k: v for k, v in point.items() if k not in ("t", "y") and isinstance(k, str) and _number(v)}}
+    if kind == "log":
+        tally = clean_tally(point)
+        return {"t": t, "y": "log", **tally}
+    if kind == "pages":
+        pages = clean_pages(point.get("p"))
+        return {"t": t, "y": "pages", "p": pages} if pages is not None else None
+    if kind == "gap":
+        return {"t": t, "y": "gap", "why": point["why"][:40]} if isinstance(point.get("why"), str) else None
+    if kind == "mail":
+        mc = point.get("mc") if isinstance(point.get("mc"), dict) else {}
+        return {"t": t, "y": "mail", "mr": point["mr"] if _int(point.get("mr")) else 0,
+                "mx": point["mx"] if _int(point.get("mx")) else 0,
+                "mc": {k: v for k, v in mc.items() if isinstance(k, str) and _int(v)}}
+    return None
+
+
+def clean_space(point) -> dict | None:
+    if not isinstance(point, dict) or not _int(point.get("t")) or not isinstance(point.get("d"), str) \
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", point["d"]):
+        return None
+    return {"t": point["t"], "d": point["d"], **{k: point[k] for k in ("db", "at", "n") if _int(point.get(k))}}
+
+
+def clean_cursor(cursor) -> dict:
+    """The log's cursor with each value of its type (spans, hours, reached; where it reads, when it is this
+    machine's)."""
+    if not isinstance(cursor, dict):
+        return {}
+    found = {}
+    if isinstance(cursor.get("container"), str):
+        found["container"] = cursor["container"]
+    for k in ("inode", "pos", "at", "reached"):
+        if _int(cursor.get(k)):
+            found[k] = cursor[k]
+    if cursor.get("state") is None or isinstance(cursor.get("state"), str):
+        found["state"] = cursor.get("state")
+    if cursor.get(ARRIVED):
+        found[ARRIVED] = 1
+    spans = cursor.get("spans") if isinstance(cursor.get("spans"), dict) else {}
+    found["spans"] = {str(t): v for t, v in ((t, clean_tally(v)) for t, v in spans.items())
+                      if str(t).isascii() and str(t).isdigit() and v is not None}
+    hours = cursor.get("hours") if isinstance(cursor.get("hours"), dict) else {}
+    found["hours"] = {str(h): v for h, v in ((h, clean_pages(v)) for h, v in hours.items())
+                      if str(h).isascii() and str(h).isdigit() and v is not None}
+    return found
+
+
+def clean_mail(cursor) -> dict | None:
+    """The mail's reading (instancemail) with each value of its type, or None (it starts again here)."""
+    if not isinstance(cursor, dict):
+        return None
+    found = {k: cursor[k] for k in ("at", "first", "failed_now", "held") if _int(cursor.get(k))}
+    for k in ("state", "major", "held_more"):
+        if cursor.get(k) is None or isinstance(cursor.get(k), (str, int, bool)):
+            found[k] = cursor.get(k)
+    found["marks"] = [m for m in cursor.get("marks") or [] if _ints(m) and len(m) == 2] \
+        if isinstance(cursor.get("marks"), list) else []
+    received = cursor.get("received") if isinstance(cursor.get("received"), dict) else {}
+    found["received"] = {t: n for t, n in received.items() if t.isascii() and t.isdigit() and _int(n)}
+    failed = cursor.get("failed") if isinstance(cursor.get("failed"), dict) else {}
+    found["failed"] = {t: {k: n for k, n in v.items() if isinstance(k, str) and _int(n)}
+                       for t, v in failed.items() if t.isascii() and t.isdigit() and isinstance(v, dict)}
+    return found
 
 
 def _dumps(found) -> str:
@@ -445,7 +579,7 @@ def travelling(name: str, text: str) -> str:
 
 def packed(files: dict) -> dict:
     raw = json.dumps(files, separators=(",", ":")).encode()
-    return {"format": TRAVEL_FORMAT, "files": len(files), "bytes": len(raw),
+    return {"format": TRAVEL_FORMAT, "id": secrets.token_hex(16), "files": len(files), "bytes": len(raw),
             "gz": base64.b64encode(gzip.compress(raw, 6)).decode()}
 
 
@@ -461,7 +595,7 @@ def unpacked(data) -> dict[str, str]:
         if unzip.unconsumed_tail:
             raise ValueError("a monitor's history larger than it can be")
         files = json.loads(raw)
-    except (binascii.Error, zlib.error, UnicodeDecodeError) as exc:
+    except (binascii.Error, zlib.error, ValueError, RecursionError) as exc:  # RecursionError: «[» nested deep
         raise ValueError(f"not a monitor's history: {exc}") from None
     if not isinstance(files, dict):
         raise ValueError("not a monitor's history")
@@ -474,27 +608,44 @@ def arrived(name: str, mine: str | None, theirs: str) -> str:
     machine it came from is where the instance ran until it left: for the same record (kind and time) its line wins;
     what this machine measured of it after its arrival is kept beside."""
     if DAY_FILE.fullmatch(name):
-        found: dict = {}
-        for point in (*_lines(mine), *_lines(theirs)):
-            if isinstance(point.get("t"), int):
-                found[(point.get("y") or "", point["t"])] = point
+        here: dict = {}
+        for point in _lines(mine):  # this machine's own lines: for a time the last wins, as when it reads them
+            point = clean_record(point)
+            if point is not None:
+                here[(point.get("y") or "", point["t"])] = point
+        there: dict = {}
+        for point in _lines(theirs):
+            point = clean_record(point)
+            if point is not None:
+                there[(point.get("y") or "", point["t"])] = point
+        found = dict(here)
+        for k, point in there.items():
+            if k in here and k[0] == "log":
+                # the span of the switch counted on both machines: different lines, summed (as the cursor's spans)
+                found[k] = {"t": k[1], "y": "log", **odoolog.merge(here[k], point)}
+            elif k in here and k[0] == "pages":
+                found[k] = {"t": k[1], "y": "pages", "p": odoolog.kept(odoolog.merge_pages(here[k]["p"], point["p"]))}
+            else:
+                found[k] = point
         return "".join(_dumps(found[k]) + "\n" for k in sorted(found, key=lambda k: (k[1], k[0])))
     if name == instancespace.FILE:
         days: dict = {}
         for point in (*_lines(mine), *_lines(theirs)):
-            if isinstance(point.get("t"), int) and isinstance(point.get("d"), str):
-                if point["d"] not in days or point["t"] >= days[point["d"]]["t"]:
-                    days[point["d"]] = point  # a day read on both: its later reading
+            point = clean_space(point)
+            if point is not None and (point["d"] not in days or point["t"] >= days[point["d"]]["t"]):
+                days[point["d"]] = point  # a day read on both: its later reading
         return "".join(_dumps(p) + "\n" for p in sorted(days.values(), key=lambda p: p["t"]))
     if name == CURSOR_FILE:
         return _dumps(arrived_cursor(_object(mine), _object(theirs)))
-    return theirs  # the mail's reading: of the database that travelled with the instance
+    # the mail's reading: of the database that travelled with the instance; one that is not one starts again here
+    found = clean_mail(_object(theirs))
+    return _dumps(found) if found is not None else (mine or "{}")
 
 
 def _object(text: str | None) -> dict:
     try:
         found = json.loads(text or "")
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return found if isinstance(found, dict) else {}
 
@@ -503,14 +654,14 @@ def arrived_cursor(mine: dict, theirs: dict) -> dict:
     """The log's cursor once a history arrived: where this machine reads, if it read the log of the instance here
     already, else from its start (ARRIVED); the spans and the hours not finished yet of both, summed (they counted
     different lines: the log there, and the log here)."""
-    spans = {str(t): v for t, v in (mine.get("spans") or {}).items()}
-    for t, tally in (theirs.get("spans") or {}).items():
-        spans[str(t)] = odoolog.merge(spans.get(str(t)) or {}, tally if isinstance(tally, dict) else {})
-    hours = {str(h): v for h, v in (mine.get("hours") or {}).items()}
-    for h, pages in (theirs.get("hours") or {}).items():
-        hours[str(h)] = {p: odoolog.compact(v) for p, v in odoolog.worst(
-            odoolog.merge_pages(hours.get(str(h)) or {}, pages if isinstance(pages, dict) else {})).items()}
-    reached = max(int(mine.get("reached") or 0), int(theirs.get("reached") or 0))
+    mine, theirs = clean_cursor(mine), clean_cursor(theirs)
+    spans = dict(mine["spans"])
+    for t, tally in theirs["spans"].items():
+        spans[t] = odoolog.merge(spans.get(t) or {}, tally)
+    hours = dict(mine["hours"])
+    for h, pages in theirs["hours"].items():
+        hours[h] = {p: odoolog.compact(v) for p, v in odoolog.worst(odoolog.merge_pages(hours.get(h) or {}, pages)).items()}
+    reached = max(mine.get("reached") or 0, theirs.get("reached") or 0)
     if any(mine.get(k) for k in ("container", "inode")):
         # its first read here found where to go on: with the history that came, the counts are not «not yet»
         state = None if mine.get("state") == NOT_YET else mine.get("state")
