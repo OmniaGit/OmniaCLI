@@ -2999,6 +2999,28 @@ turned off and a revocation are written in `machine-destinations-off.json`
 beside the folder (in the backup too): a restore of the central panel's
 backup never brings them back.
 
+**A machine that does not answer** (AD-016 §16.5). On the central panel's
+**Backups**, a linked machine whose destinations are kept here and that
+does not answer has the row «*<m>* does not answer (*why*): here are its *N*
+copies off site, read from *destinations*», and its copies are rows of
+their own: «Machine ?», the pill of each destination holding the backup,
+**Download** and no Delete. The central panel lists those destinations
+itself (each once, all together, 5 s each; started beside the machine's list
+once that has not answered within 2 s), at every opening: nothing is kept.
+A copy is a row only with its facts, and only in a folder `<server>/<role>`
+of an instance of that machine. **Download** reads the copy with rclone and
+decrypts it chunk by chunk while it goes to the browser, nothing written on
+the central panel's disk: the facts first (in memory), with the key of now,
+then the superseded keys of the same place; facts of another machine's id
+refuse it. The answer says the facts' size, and the last chunk goes out only
+once the SHA-256 and the size of the whole are the facts': a copy cut short
+or changed ends the connection before its end, a download failed, never a
+whole file. Only the central panel's admins; every listing and download is
+in its access log with `on_behalf`. REST `GET /api/v1/links/{name}/copies`
+and MCP `link_offsite_copies` say the same rows (`answers: true` and no rows
+while the machine answers). Restoring such a copy onto another server
+is not in this release yet.
+
 ### Instances and Backups of every machine
 
 **Instances** (`/instances`, the menu): the instances of this machine and of

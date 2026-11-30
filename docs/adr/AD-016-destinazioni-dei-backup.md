@@ -614,6 +614,61 @@ Fetta 4, «Il centrale conosce le destinazioni», sul ramo `ad016-s4-central` da
   nel registro con `on_behalf` (vincolo 6). Il trattamento dei dati prima di accendere l'interruttore su macchine di
   clienti resta da verificare («Non verificato»).
 
+## Com'è nel codice (fetta 5)
+
+Fetta 5, «Una macchina ferma», sul ramo `ad016-s5-stopped` da `19f0749` (fette 2-4 non ancora in `carlo_dev_2026`).
+
+- **Il modulo.** `offsitestopped.py`: l'elenco delle destinazioni tenute (`list_kept`), le righe (`said_rows`), i fatti
+  di una copia con la chiave che li apre (`facts_of`), la lettura (`cat`, `rclone cat`) e la decifratura mentre arriva
+  (`decrypted`). In `pullcrypto` la decifratura in flusso sullo stesso formato (`StreamDecryptor`, `decrypt_bytes`):
+  un blocco esce solo dopo che si è aperto, e l'ultimo solo con il segno di ultimo.
+- **Le righe.** `/api/backups?link=<m>` per un admin del centrale (`kept_refusal`, `listed_links`), con l'interruttore
+  acceso e la macchina che non risponde (non «più vecchia»): il centrale elenca le destinazioni dell'istantanea
+  (`Store.load`), una volta ciascuna, in parallelo, 5 s ciascuna (`LIST_WAIT`), senza tenere niente; prende le
+  cartelle `<server>/<role>` dell'inventario e le copie con i fatti (`offsite.copies_in(names, "")`: il centrale non
+  sa `facts_since`, quindi le copie del rilascio di prima non sono righe). Una riga per backup, le pastiglie di ogni
+  destinazione che lo tiene, `places.machine.present` `null` («Macchina ?»), `download` del centrale, niente Elimina.
+  L'elenco parte accanto alla lista della macchina dopo `STOPPED_AFTER` (2 s) senza risposta, e si annulla se lei
+  risponde: una macchina che non risponde affatto (5 s, `LIST_TIMEOUT`) ha le righe entro 7 s.
+- **La pagina.** La riga «<m> non risponde (<motivo>): qui ci sono le sue N copie fuori sede, lette da …», con il
+  `title` «… Finché non risponde, nessuno ruota le sue copie»; una riga per destinazione che non risponde.
+  «Ripristina in un'istanza nuova…» c'è, spento, con il motivo (fetta 6). Con l'interruttore spento la riga della
+  macchina dice in più dove accenderlo (`not_kept`).
+- **Scarica.** `GET /offsite-copies/<link>/<destinazione>/<server>/<ruolo>/<file>`, solo admin del centrale. Prima
+  `probe_link`: se la macchina risponde, 409 (il file si scarica dalla sua riga). Poi i fatti, in memoria (mai su
+  disco), con le chiavi di `keys_for` (la chiave che apre i fatti è quella della copia), legati alla copia (`bound`) e
+  con l'id della macchina dell'istantanea; altrimenti 409 col motivo. Il primo pezzo si legge prima della risposta (una
+  copia che non si legge affatto è un errore detto, 502). La risposta porta `Content-Length` = la dimensione dei
+  fatti: è lei che fa di una risposta finita prima un download fallito (senza, il middleware chiuderebbe pulito una
+  risposta a pezzi e il browser terrebbe un file più corto). L'ultimo blocco esce solo se SHA-256 e dimensione del
+  tutto sono quelli dei fatti.
+- **Registro.** Ogni elenco («the copies off site of <m> listed in … with the credentials kept here: <m> does not
+  answer»), l'inizio di uno scarico, la fine intera o interrotta, con `on_behalf` e `server` = il collegamento.
+- **REST e MCP.** `GET /api/v1/links/{name}/copies`, `link_offsite_copies`: le stesse righe; `answers: true` senza
+  righe quando la macchina risponde. Lo scarico è una route della pagina, senza gemello (byte, non dati).
+- **Prova.** `tests/test_offsite_stopped.py` (9 test; il file non si carica su `19f0749`).
+- **I sostituti (30/11/2026).** lab3, lab4 e lab5 non usati. Due pannelli dal worktree: la macchina `m5` su
+  127.0.0.1:8098 (workspace `acme`, produzione `acme-odoo`, Odoo finto da 24 MB) e il centrale su 127.0.0.1:8099,
+  collegati con ruolo admin; un SFTP usa e getta (`s5-sftp`, 127.0.0.1:2232); rclone 1.60 vero; Playwright come admin
+  del centrale. Due backup a mano copiati in `sftp-a` con i fatti, interruttore acceso, poi il pannello della
+  macchina ucciso (`SIGKILL`):
+  - righe in 0,22 s dall'uccisione: «m5 non risponde (connessione non riuscita…): qui ci sono le sue 2 copie fuori
+    sede, lette da sftp-a.», 2 righe «Macchina ? · sftp-a ✓», menu «Scarica» e «Ripristina…» (spento), 0 «Elimina…»;
+    `scrollWidth` 390 al telefono;
+  - Scarica dal browser: 25.165.824 byte in 1,0 s, SHA-256 uguale ai fatti e al file sulla macchina; 0 file nuovi nella
+    cartella del centrale e in `/tmp` (`omniacli-*`);
+  - la copia dell'altro backup accorciata a mano di 5.000 byte: il browser ha il download fallito; `curl` esce con 18
+    («transfer closed with 1048576 bytes remaining»: l'ultimo blocco trattenuto); la copia intera con `curl` 0;
+  - nel registro del centrale gli elenchi, l'inizio e la fine (intera, e «ended before its end» con 502) con
+    `on_behalf: admin`;
+  - per valore (password dell'SFTP, chiave della destinazione, token del collegamento): 0 nei registri e nei job delle
+    due macchine, nei log dei pannelli, nelle pagine e nelle risposte lette dal browser.
+  - Un download interrotto lascia nel journal del centrale un traceback di uvicorn («Too little data for declared
+    Content-Length»): è la chiusura voluta, non un difetto.
+- **Resta per la fetta 6.** Il piano dai fatti e il ripristino altrove: `facts_of` dà già la destinazione con la chiave
+  che apre la copia e i fatti controllati; il corpo della richiesta alla macchina che riceve li porta (vincolo 6), e il
+  suo uso va nel registro come qui.
+
 ## 11. Alternative scartate
 
 - **B. Il centrale fa le copie.** Ogni notte 16 GB passerebbero dal VPS, e senza centrale niente andrebbe fuori sede, contro AD-017 17.4 e AD-018 18.7.1.
@@ -629,7 +684,7 @@ Fetta 4, «Il centrale conosce le destinazioni», sul ramo `ad016-s4-central` da
 - La versione di rclone sulle macchine, e se scrive in place su SFTP e FTP: decide quanto conta il vincolo 3 per le copie di prima.
 - Il tempo di un elenco ricorsivo con 500-1.200 oggetti (copie e fatti): atteso 1-3 s (UX-016 «Non verificato»). Se supera 5 s, la riga della destinazione dice «non risponde» fino alla lettura in background.
 - Che `restore_new` possa fare la prova a vuoto dai soli fatti: oggi legge il dump (`dump_info`). La fetta 6 lo prova.
-- `pullcrypto` non ha una decifratura in flusso: la fetta 5 la scrive sullo stesso formato. Il formato a blocchi lo permette, ed è da provare con un file accorciato.
+- Il criterio 7 con `docker stop` di una macchina vera (lab3/lab4 occupati il 30/11): sui sostituti la macchina uccisa rifiuta subito la connessione; una macchina che non risponde affatto è provata solo nei test (`test_a_machine_that_hangs_has_its_rows_within_seven_seconds`, righe in ≈ 5 s).
 - Il trattamento dei dati: i backup dei clienti in una destinazione dell'integratore e le credenziali delle loro destinazioni sul VPS (16.4) vanno controllati prima di accendere l'interruttore su ber e ridix (UX-016 «Non verificato», AD-018 18.6.7).
 - Che nessuna macchina abbia oggi due server con lo stesso nome nella stessa cartella di una destinazione condivisa: fetta 0.
 
