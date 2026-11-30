@@ -12,23 +12,20 @@ use in the access log with on_behalf; REST and MCP together."""
 import asyncio
 import hashlib
 import json
-import shutil
-import tempfile
-from pathlib import Path
 
 import httpx
 import pytest
 
 pytest.importorskip("mcp")  # the restore code is MCP's restore_new_instance
 
-from omniacli import apiv1, destinations, jobs as jobs_mod, offsiterestore, pullcrypto  # noqa: E402
+from omniacli import apiv1, destinations, jobs as jobs_mod, offsitefacts, offsiterestore, pullcrypto  # noqa: E402
 from omniacli.config import LinkTarget, Workspace  # noqa: E402
 from omniacli.jobs import JobFailed  # noqa: E402
 
 from .test_mcp import HEADERS as MCP_HEADERS, call  # noqa: E402
 from .test_mcp_restore import backup_zip, restoring  # noqa: E402,F401
-from .test_offsite_central import ADMIN, CENTRAL_LINK_TOKEN, POST, link_headers, machine_get, pair  # noqa: E402,F401
-from .test_offsite_stopped import BACKUP, stopped  # noqa: E402,F401
+from .test_offsite_central import ADMIN, CENTRAL_LINK_TOKEN, POST, link_headers, pair  # noqa: E402,F401
+from .test_offsite_stopped import stopped  # noqa: E402,F401
 
 assert pair and stopped and restoring
 FILE = "scheduled_srv_20261129_030000.zip"
@@ -268,8 +265,6 @@ async def test_the_page_offers_the_server_field_on_a_machine_stopped(elsewhere):
 
 
 def test_the_facts_say_what_a_plan_needs(tmp_path):
-    from omniacli import offsitefacts
-
     class Inst:
         server, role = "srv", "production"
     path = backup_zip(tmp_path / FILE)
@@ -281,4 +276,3 @@ def test_the_facts_say_what_a_plan_needs(tmp_path):
     for bad in ({**facts, "sha256": "x"}, {**facts, "major": None}, {**facts, "file": "other.zip"}):
         with pytest.raises(offsiterestore.FactsError):
             offsiterestore.checked_facts(bad, FILE)
-    assert tempfile and shutil and Path
