@@ -190,7 +190,9 @@ def _points(days: int, db_day: int = 20 * MB, att_day: int = 160 * MB, start: in
 def test_the_growth_is_robust_and_needs_3_points():
     """Theil-Sen over the last 30 days: a day of a big import and its cleaning the day after do not bend it; no
     growth under 3 points; «misurato da N giorni» while the days are fewer than 30."""
-    now = _at(40, 6)
+    # in seconds from the first point, never by the clock: across a change of daylight saving time the 30 days
+    # would start an hour apart (31 points in Rome, 30 in UTC: the CI of 2026.1.5535)
+    now = _at(0, 5) + 40 * DAY
     steady = instancespace.growth(_points(41), now)
     assert steady["database"] == 20 * MB and steady["attachments"] == 160 * MB and steady["total"] == 180 * MB
     assert steady["points"] == 31 and not steady["short"]
