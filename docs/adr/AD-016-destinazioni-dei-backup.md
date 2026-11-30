@@ -380,9 +380,9 @@ Fetta 2, «La coda», sul ramo `ad016-s2-queue` da `eecc098`.
 - **La pianificazione.** `Scheduler.run` non copia più. `ScheduleHistory.copied` lega la riga al job della copia,
   `runs` le dà il peggiore dei due (`offsite: true` quando è la copia). «Se fallisce, avvisa» parte alla prima copia
   fallita di una serie di un automatico, non a ogni notte.
-- **Rotazione fuori sede** dopo la copia: automatici con la rotazione dell'istanza, `pre-update_` gli ultimi 3, a mano
-  e archivi mai (risposta 2 di Carlo). Gira anche nelle destinazioni di prima nominate dalle ricevute; un errore è
-  un avviso del job.
+- **Rotazione fuori sede** dopo la copia: quella di prima della fetta, `scheduled_` con la rotazione dell'istanza nella
+  destinazione di adesso; a mano e archivi mai (risposta 2 di Carlo). Gli ultimi 3 `pre-update_` e le destinazioni di
+  prima aspettano i fatti (fetta 3, vincolo 4); un errore è un avviso del job.
 - **Prova.** `tests/test_offsite_queue.py` (11 test, il file non si carica su `eecc098`), più
   `test_destinations.py::test_the_automatic_backups_copied_out_and_told` e
   `test_offsite_review.py::test_a_workspaces_people_never_read_the_machines_destination`, rossi su `eecc098`.
@@ -402,6 +402,26 @@ Fetta 2, «La coda», sul ramo `ad016-s2-queue` da `eecc098`.
   - Rotazione: dopo 4 aggiornamenti 3 copie `pre-update_`; degli automatici la rotazione dell'istanza (2/1/1: 1);
     i 2 a mano restano.
   - Persona del workspace (mario): 0 volte `sftp-lab5`, `vault/omnia`, `172.30.0.25` in mappa, campanella e job.
+- **Dopo la revisione di `5693997`.**
+  - La serie tiene `told`: «Se fallisce, avvisa» parte alla prima copia automatica fallita di una serie, anche se la
+    serie l'ha aperta un backup a mano, prima di un aggiornamento o un archivio; una volta per serie.
+  - Una copia fermata a mano ha nella ricevuta l'errore «stopped by …», un tentativo e `stopped`: il giro non la
+    riprende; non apre una serie. Un backup sparito prima del suo turno (la rotazione qui) non è un errore: il job lo
+    dice e finisce, senza ricevuta né serie.
+  - Il job che ha fatto il backup nomina la copia anche quando l'ha avviata il giro mentre lui girava ancora (verifica,
+    Git pull, script) o quando è già finita: dalla coda o dal `job` della ricevuta. La riga della pianificazione segue
+    la copia rifatta (`ScheduleHistory.recopied`); una copia interrotta da un riavvio non è un esito.
+  - Rotazione: solo `scheduled_` nella destinazione di adesso, come prima della fetta (sopra).
+  - Una destinazione sparita non dice il suo nome a un'istanza di un workspace; «Off-site copy failed» e l'oggetto
+    della mail in italiano; i backup la cui copia è stata fermata o ha esaurito i tentativi sono una voce
+    `offsite_given_up` («N backup non sono fuori sede»).
+  - La copia gira a priorità minima: rclone con `nice -n 19 ionice -c3`, la cifratura in un thread suo con nice 19 e
+    classe I/O idle (mai un thread del pool). Sul sostituto del lab non cambia la misura: lo scheduler dell'NVMe è
+    `none` (ionice non ha effetto) e il rallentamento viene dalla scrittura in cache di 2,5 GB per parte su un PC con
+    3 GB liberi. Rimisurato il 30/11 con la priorità minima (backup da 2,5 GB): senza nessuna copia 4 aggiornamenti
+    in 14,4, 30,8, 16,4 e 21,7 s; con la copia di un altro backup in corso 49,6 e 36,6 s (il secondo finito mentre la
+    copia girava ancora). Pull, update e riavvio sempre 8 s; la differenza è tutta nel backup dell'aggiornamento.
+  - `tests/test_offsite_queue_review.py` (11 test, rossi su `5693997`).
 - **Resta per la fetta 3.** La rotazione cancella ancora per nome, senza i fatti (vincolo 4): due macchine con lo
   stesso server sulla stessa cartella si ruotano a vicenda, come prima di questa fetta. I caricati (fetta 7), la
   riga del dialogo «Backup adesso», `places`.

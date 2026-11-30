@@ -253,6 +253,10 @@ class JobManager:
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(lambda _: self._running.pop(job.id, None))
 
+    def stopping(self, job_id: str) -> str | None:
+        """Who asked to stop the job (stop), None when nobody did: a cancellation without it is OmniaCLI stopping."""
+        return self._stop_by.get(job_id)
+
     def stop(self, job_id: str, by: str) -> bool:
         """Stop a queued or running job: its task is cancelled, which ends the
         program it runs (ops.run: SIGTERM to its process group, SIGKILL after

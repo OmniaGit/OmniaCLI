@@ -16,8 +16,10 @@ encrypted, to its instance's destination (destinations.effective) by a job of it
 - The receipt of each copy is in the backups' receipts (.omniacli-backups.json, beside the SHA-256): for each
   destination when it was tried, copied, the error and the tries. It is what the queue and the messages read; whether
   a copy is still there is the destination's listing's to say (slice 3).
-- The rotation there is the machine's, by kind (D3 and Carlo's answer of 25/11/2026): the automatic backups by the
-  instance's rotation, the last KEEP_PRE_UPDATE of before an update; by hand and archives never deleted off site.
+- The rotation there is the one of before this slice: the automatic backups (scheduled_) by the instance's rotation,
+  in its destination of now. By hand and archives are never deleted off site (Carlo, 25/11/2026). The last
+  KEEP_PRE_UPDATE of before an update and the destinations of before wait for the facts of each copy (slice 3): a
+  rotation that reads none would delete the copies of another machine with a server of the same name.
 """
 
 from __future__ import annotations
@@ -121,15 +123,29 @@ def failing(folder: Path, dest: str) -> dict | None:
     return dict(found) if isinstance(found, dict) and found.get("since") else None
 
 
-def failed(folder: Path, dest: str, error: str, job: str) -> bool:
-    """A copy to dest failed: the streak begun or carried on. True when the streak is new (to tell)."""
+def failed(folder: Path, dest: str, error: str, job: str) -> dict:
+    """A copy to dest failed: the streak begun or carried on; the streak ({since, error, job, told})."""
     data = _streaks(folder)
-    new = not isinstance(data.get(dest), dict)
-    streak = data.get(dest) if not new else {"since": destinations.now()}
+    streak = data.get(dest) if isinstance(data.get(dest), dict) else {"since": destinations.now(), "told": False}
     streak.update(error=error[:600], job=job)
     data[dest] = streak
     _save_streaks(folder, data)
-    return new
+    return dict(streak)
+
+
+def told(folder: Path, dest: str) -> None:
+    """«If it fails, tell» of the streak of dest told: not again until a copy comes."""
+    data = _streaks(folder)
+    if isinstance(data.get(dest), dict):
+        data[dest]["told"] = True
+        _save_streaks(folder, data)
+
+
+def given_up(folder: Path, dest: str) -> list[str]:
+    """The backups made here whose copy to dest failed TRIES times and was never made: nothing takes them again."""
+    return sorted(n for n, e in made_here(folder).items()
+                  if (m := (e.get("offsite") or {}).get(dest) or {}) and not m.get("copied")
+                  and (m.get("stopped") or int(m.get("tries") or 0) >= TRIES))
 
 
 def came(folder: Path, dest: str) -> None:
@@ -155,15 +171,18 @@ class OffsiteQueue:
 
     def __init__(self, settings, jobs: JobManager, instance_of: Callable[[str], object | None],
                  rotation: Callable[[object], tuple[int, int, int]] | None = None,
-                 tell=None, copied: Callable[[str, str], None] | None = None):
+                 tell=None, copied: Callable[[str, str], None] | None = None,
+                 recopied: Callable[[str, str], None] | None = None):
         self.settings = settings
         self.jobs = jobs
         self.instance_of = instance_of
         self.rotation = rotation or (lambda instance: (7, 4, 12))
         self.tell = tell
         self.copied = copied or (lambda job_id, copy_id: None)
-        # (folder, file, destination) of the copies queued or running: never twice
-        self._queued: set[tuple[str, str, str]] = set()
+        # a file copied again in a new job (a copy interrupted by a restart): old job, new job (the row follows it)
+        self.recopied = recopied or (lambda old, new: None)
+        # (folder, file, destination) of the copies queued or running, and their job: never twice
+        self._queued: dict[tuple[str, str, str], str] = {}
         self._task: asyncio.Task | None = None
 
     # --- what is to copy -------------------------------------------------------------------------------------------
@@ -192,7 +211,7 @@ class OffsiteQueue:
             if (str(folder), name, eff.destination.name) in self._queued:
                 continue
             mark = ((entry.get("offsite") or {}).get(eff.destination.name)) or {}
-            if mark.get("copied"):
+            if mark.get("copied") or mark.get("stopped"):
                 continue
             if mark.get("error"):
                 last = str(mark.get("tried") or "")
@@ -207,16 +226,19 @@ class OffsiteQueue:
         """The job of a copy, under LOCK: shown with its instance, holding none."""
         said = destinations.said_to(self.settings, item.instance, item.dest)
         key = (str(item.path.parent), item.path.name, item.dest.name)
-        self._queued.add(key)
+        before = receipt(item.path.parent, item.path.name, item.dest.name).get("job")
 
         async def action(job: Job) -> None:
             try:
                 await self.copy(job, item.instance, item.path, item.dest.name)
             finally:
-                self._queued.discard(key)
+                self._queued.pop(key, None)
         job = self.jobs.submit(f"Off-site copy of {item.path.name} to {said or item.dest.name}",
                                [item.instance.key], SOURCE, action, locks=[LOCK])
+        self._queued[key] = job.id
         job.result["offsite_copy"] = item.path.name
+        if before and before != job.id:
+            self.recopied(str(before), job.id)
         return job
 
     def scan(self, instances=None) -> list[Job]:
@@ -257,12 +279,19 @@ class OffsiteQueue:
                         + " and the server has no default one")
                 job.warn(text)
                 job.result["offsite_none"] = text
-            for item in todo:
-                copy = self.start(item)
-                if item.path.name in made:
-                    job.log(f"Off-site copy: job {copy.id}")
-                    job.result.setdefault("offsite_jobs", []).append(copy.id)
-                    self.copied(job.id, copy.id)
+            started = {item.path.name: self.start(item).id for item in todo}
+            if eff.destination is None:
+                continue
+            for name in sorted(made):
+                # its copy: started now, or by the round while this job still ran (queued, running, or already ended:
+                # the receipt names it)
+                copy_id = started.get(name) or self._queued.get((str(folder), name, eff.destination.name)) \
+                    or receipt(folder, name, eff.destination.name).get("job")
+                if not copy_id:
+                    continue
+                job.log(f"Off-site copy: job {copy_id}")
+                job.result.setdefault("offsite_jobs", []).append(copy_id)
+                self.copied(job.id, copy_id)
 
     # --- the copy -------------------------------------------------------------------------------------------------
 
@@ -273,59 +302,64 @@ class OffsiteQueue:
         except ConfigError as exc:
             raise JobFailed(str(exc)) from None
         if dest is None:
-            raise JobFailed(f"No destination {name} for {instance.key}")
+            # (a workspace's people read the streak and the job: not the name of one of the machine's)
+            gone = f"No destination {name} for {instance.key}" if not self.settings.workspace_of(instance.server) \
+                else f"The destination of {instance.key} is no longer there"
+            await self._failed(path, name, gone, job, instance)
+            raise JobFailed(gone)
         said = destinations.said_to(self.settings, instance, dest)
-        now = destinations.now()
-        write_receipt(folder, path.name, name, tried=now, job=job.id)
+        if not path.is_file():
+            # rotated away here before its turn (the last 3 before an update, the automatic rotation): no failure
+            job.log(f"{path.name} is no longer in the backups of {instance.key}: nothing to copy")
+            return
+        write_receipt(folder, path.name, name, tried=destinations.now(), job=job.id)
         try:
-            if not path.is_file():
-                raise JobFailed(f"{path.name} is no longer in the backups of {instance.key}")
             size = path.stat().st_size
             free = shutil.disk_usage(folder).free
             if free < size + SPACE_MARGIN:
                 raise JobFailed(f"Not enough space on the disk of the backups to encrypt {path.name}: "
                                 f"{_gb(size + SPACE_MARGIN)} needed, {_gb(free)} free")
             await destinations.upload(job, dest, path, destinations.instance_folder(instance), said)
+        except asyncio.CancelledError:
+            by = self.jobs.stopping(job.id) if self.jobs is not None else None
+            if by:
+                # stopped by a person: not taken again by the round (a try, and the mark); not the destination's fault
+                mark = receipt(folder, path.name, name)
+                write_receipt(folder, path.name, name, error=f"stopped by {by}", stopped=True,
+                              tries=int(mark.get("tries") or 0) + 1)
+            raise
         except Exception as exc:  # noqa: BLE001 - every failure is in the receipt and the streak, then the job's
-            mark = receipt(folder, path.name, name)
-            write_receipt(folder, path.name, name, error=str(exc)[:600], tries=int(mark.get("tries") or 0) + 1)
-            new = failed(folder, name, str(exc), job.id)
-            if new and kind_of(path.name) == AUTOMATIC and self.tell is not None:
-                # once for a streak of failures, never every night (constraint 7): the first after a copy that came
-                said = await self.tell(instance, f"off-site copy failed on {instance.key}",
-                                       f"{exc}\n\nJob {job.id}: {job.title}")
-                if said:
-                    job.log(said)
+            await self._failed(path, name, str(exc), job, instance)
             raise
         write_receipt(folder, path.name, name, copied=destinations.now(), error="", tries=0)
         came(folder, name)
         job.log(f"Copied off site: {path.name}")
         await self.rotate(job, instance, dest, said)
 
-    async def rotate(self, job: Job, instance, dest, said: str) -> None:
-        """The machine's rotation there, by kind; also in the destinations of before still named by the receipts (the
-        copies made there go by the same rotation, UX-016 rule 7). A failure is a warning: the copy came."""
-        where = destinations.instance_folder(instance)
-        daily, weekly, monthly = self.rotation(instance)
+    async def _failed(self, path: Path, name: str, error: str, job: Job, instance=None) -> None:
+        """A copy that failed: its receipt (a try more), the streak, and «If it fails, tell» of the automatic backups
+        when an automatic copy fails and the streak has not told yet: once a streak, never every night (constraint 7),
+        whatever kind of backup opened it."""
+        folder = path.parent
+        mark = receipt(folder, path.name, name)
+        write_receipt(folder, path.name, name, error=error[:600], tries=int(mark.get("tries") or 0) + 1)
+        streak = failed(folder, name, error, job.id)
+        if instance is None or streak.get("told") or kind_of(path.name) != AUTOMATIC or self.tell is None:
+            return
+        line = await self.tell(instance, f"off-site copy failed on {instance.key}", f"{error}\n\nJob {job.id}: {job.title}")
+        if line:
+            told(folder, name)
+            job.log(line)
 
-        def newest(count: int):
-            return lambda times: set(sorted(times, key=lambda n: times[n], reverse=True)[:count])
+    async def rotate(self, job: Job, instance, dest, said: str) -> None:
+        """The rotation of before this slice: the automatic backups (scheduled_) by the instance's rotation, in the
+        destination of now only. A failure is a warning: the copy came."""
+        daily, weekly, monthly = self.rotation(instance)
         try:
-            found = destinations.load_destinations(self.settings.destinations_file)
-        except ConfigError:
-            found = {}
-        others = {n for e in made_here(self.folder(instance)).values() for n in (e.get("offsite") or {})} - {dest.name}
-        for there in [dest, *(found[n] for n in sorted(others) if n in found)]:
-            if not destinations.usable(there, instance, self.settings):
-                continue
-            told = destinations.said_to(self.settings, instance, there) if there is not dest else said
-            try:
-                await destinations.rotate(job, there, where, SCHEDULED_PREFIX,
-                                          lambda times: rotation_kept(times, daily, weekly, monthly), said=told)
-                await destinations.rotate(job, there, where, ops.PRE_UPDATE_PREFIX, newest(ops.KEEP_PRE_UPDATE),
-                                          said=told)
-            except JobFailed as exc:
-                job.warn(f"The rotation off site did not run: {exc}")
+            await destinations.rotate(job, dest, destinations.instance_folder(instance), SCHEDULED_PREFIX,
+                                      lambda times: rotation_kept(times, daily, weekly, monthly), said=said)
+        except JobFailed as exc:
+            job.warn(f"The rotation off site did not run: {exc}")
 
     # --- the round ------------------------------------------------------------------------------------------------
 

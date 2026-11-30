@@ -27,7 +27,7 @@ from croniter import croniter
 
 from . import backupcheck, deploys, destinations, instancearchive, linkcopy, notify, ops
 from .config import ROLES, SERVER_NAME, ConfigError, LinkSource, parse_link_source, parse_notify
-from .jobs import FAILED, FINISHED, SUCCESS, Job, JobFailed, JobManager
+from .jobs import FAILED, FINISHED, INTERRUPTED, SUCCESS, Job, JobFailed, JobManager
 from .plugin_api import restore_fetched
 from .links import link_headers
 
@@ -488,8 +488,10 @@ class ScheduleHistory:
             if copy is not None and copy.status in FINISHED:
                 entry["copy_status"], entry["copy_error"] = copy.status, copy.error or ""
             status, message = own, own_message
-            if own == SUCCESS and entry.get("copy_status") not in (None, SUCCESS):
-                status, message = FAILED, f"Off-site copy failed: {entry.get('copy_error') or entry['copy_status']}"
+            # a copy interrupted by a stop of OmniaCLI is not an outcome: the round copies again (recopied)
+            if own == SUCCESS and entry.get("copy_status") not in (None, SUCCESS, INTERRUPTED):
+                status, message = FAILED, (f"Off-site copy failed: {entry['copy_error']}" if entry.get("copy_error")
+                                           else "Off-site copy failed")
             found = {"own_status": own, "own_message": own_message, "status": status, "message": message,
                      "offsite": status != own}
             if any(entry.get(k) != v for k, v in found.items()):
@@ -498,6 +500,20 @@ class ScheduleHistory:
         if changed:
             self._save()
         return self.data.get(name, [])
+
+    def recopied(self, old: str, new: str) -> None:
+        """The copy of a run's backup made again in a new job (the first interrupted, or tried again): the row follows
+        the new one."""
+        changed = False
+        for runs in self.data.values():
+            for entry in runs:
+                if entry.get("copy") == old:
+                    entry["copy"] = new
+                    entry.pop("copy_status", None)
+                    entry.pop("copy_error", None)
+                    changed = True
+        if changed:
+            self._save()
 
     def copied(self, job_id: str, copy_id: str) -> None:
         """The off-site copy of the backup a run's job made (offsite.OffsiteQueue): the run's row takes its outcome."""

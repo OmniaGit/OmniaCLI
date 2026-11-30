@@ -216,7 +216,8 @@ async def test_the_space_is_checked_first(client, env, rclone, monkeypatch):  # 
 
 
 async def test_the_rotation_there_by_kind(client, env, rclone):  # noqa: F811
-    """Automatic: the instance's rotation; before an update: the last 3; by hand and archives: never deleted."""
+    """Automatic: the instance's rotation; before an update, by hand and archives: not deleted in this slice (the
+    last 3 before an update wait for the facts of slice 3, by hand and archives never, Carlo 25/11/2026)."""
     settings = env["settings"]
     _default(settings, _dest(rclone["root"]))
     there = _there(rclone)
@@ -241,7 +242,7 @@ async def test_the_rotation_there_by_kind(client, env, rclone):  # noqa: F811
         return len([n for n in left if n.startswith(prefix)])
     # today's and the old ones by the rotation (3 days, 2 weeks, 1 month): at most 6, at least the new one
     assert 1 <= count("scheduled_") <= 6 and count("scheduled_") < 41
-    assert count("pre-update_") == 3
+    assert count("pre-update_") == 40
     assert count("DB_production_") == 40 and count("archive_") == 40
 
 
@@ -301,10 +302,11 @@ def test_the_kinds_of_backup():
 def test_a_streak_keeps_its_moment(tmp_path):
     """The streak is beside the receipts: a backup rotated away here does not end it nor make it new."""
     assert offsite.failing(tmp_path, "d") is None
-    assert offsite.failed(tmp_path, "d", "down", "j1") is True
-    since = offsite.failing(tmp_path, "d")["since"]
-    assert offsite.failed(tmp_path, "d", "still down", "j2") is False
-    assert offsite.failing(tmp_path, "d") == {"since": since, "error": "still down", "job": "j2"}
+    since = offsite.failed(tmp_path, "d", "down", "j1")["since"]
+    assert offsite.failed(tmp_path, "d", "still down", "j2") == {"since": since, "error": "still down", "job": "j2",
+                                                                 "told": False}
+    offsite.told(tmp_path, "d")
+    assert offsite.failing(tmp_path, "d") == {"since": since, "error": "still down", "job": "j2", "told": True}
     assert oct((tmp_path / offsite.STREAKS).stat().st_mode & 0o777) == "0o600"
     offsite.came(tmp_path, "d")
     assert offsite.failing(tmp_path, "d") is None

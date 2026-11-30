@@ -41,7 +41,8 @@ CERT_CRITICAL = 3
 LEVELS = {"stopped": "warning", "down": "critical", "backup_failed": "critical", "certificate": "warning",
           "names": "warning", "restarted": "warning", "job_failed": "critical", "job_warned": "warning",
           "disk": "warning", "load": "warning", "replica": "warning", "machine_older": "warning",
-          "machine_unread": "critical", "relay": "warning", "offsite_none": "warning", "offsite_failed": "critical"}
+          "machine_unread": "critical", "relay": "warning", "offsite_none": "warning", "offsite_failed": "critical",
+          "offsite_given_up": "warning"}
 
 
 def leveled(watch: list[dict]) -> list[dict]:
@@ -272,6 +273,10 @@ def watch_of(instance: dict, say) -> list[dict]:
     if offsite.get("none"):
         out.append({"kind": "offsite_none", "node": node, "since": None,
                     "text": say("{name}: the backups stay on the machine only (no destination)", name=label)})
+    if offsite.get("given_up"):
+        out.append({"kind": "offsite_given_up", "node": node, "since": None,
+                    "text": say("{name}: {count} backups are not off site: their copy was stopped, or failed {tries} times",
+                                name=label, count=offsite["given_up"], tries=3)})
     failed = offsite.get("failed")
     if failed:
         out.append({"kind": "offsite_failed", "node": node, "since": failed.get("since"),

@@ -2890,18 +2890,27 @@ the backups must hold the backup's size and 1 GB more, or the copy does not
 start, with the reason. The receipt of each copy is in the backups'
 `.omniacli-backups.json` beside the SHA-256 (when tried, when copied, the
 error); a copy that failed is tried again by a round after 30 minutes, at
-most 3 times, then the next backup is. **The rotation there**, after each
-copy: the automatic backups by the instance's rotation, the last 3 of
-before an update; **backups by hand and archives are never deleted off
-site** (only a person deletes them), so their space grows. **Never
+most 3 times, then the next backup is; a copy stopped by hand is not taken
+again; a backup whose copy was stopped or failed its 3 tries is one thing
+to look at (*N backups are not off site*); a backup deleted here before
+its turn (the rotation) is no failure. The copy runs at the lowest CPU and
+disk priority (`nice -n 19`, `ionice -c3`, the encryption in a thread of
+its own at the same). **The rotation there**, after each copy: the
+automatic backups by the instance's rotation, in the destination of now,
+as before; the backups before an update and the destinations of before
+wait for the facts of each copy (AD-016 slice 3), and **backups by hand
+and archives are never deleted off site** (only a person deletes them), so
+their space grows. **Never
 refused**: a production without a destination makes its backup, the job
 ends *with warnings* (*No off-site copy: …*) and the production is one
 thing to look at in the bell and on the map (*the backups stay on the
 machine only*) until it has one, never an email. A copy that fails is
 one thing to look at too, for as long as the copies fail (one, however
 many nights), the row of the automatic backups takes the worse of the
-backup and its copy (*Off-site copy failed: …*), and *When it fails,
-tell* is told once, at the first failure after a copy that came.
+backup and its copy (*Off-site copy failed: …*; a copy interrupted by a
+stop of OmniaCLI is no outcome: the row follows the copy made again), and
+*When it fails, tell* is told once a streak, at the first automatic copy
+that fails in it.
 
 **Notifications**: *When it fails, tell* of the automatic backups (the
 schedule's `notify`: emails and `https://` webhook URLs) is told when a run

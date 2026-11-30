@@ -841,7 +841,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return "--- notified: " + ", ".join(sch.notify) if not problems else "--- not notified: " + "; ".join(problems)
 
     offsite_queue = offsite.OffsiteQueue(settings, jobs, instance_of_key, offsite_rotation, offsite_tell,
-                                         scheduler.history.copied)
+                                         scheduler.history.copied, scheduler.history.recopied)
     jobs.watchers.append(offsite_queue)
     access_log = AccessLog(settings.logs_dir / "access.jsonl")
 
@@ -19431,7 +19431,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     # without a destination, from its first backup made here: one thing to look at (UX-016 §6)
                     "offsite": {"none": eff.why == destinations.FROM_NONE and bool(offsite.made_here(folder)),
                                 "failed": failed and {"since": failed["since"], "job": failed["job"],
-                                                      "error": scrub(i18n.tr(lang, failed["error"]))}}}
+                                                      "error": scrub(i18n.tr(lang, failed["error"]))},
+                                # backups whose copy was stopped or failed its tries: nothing takes them again
+                                "given_up": len(offsite.given_up(folder, dest.name)) if dest else 0}}
 
         def light(srv: Server) -> dict:
             """What is in memory of an instance: its states, names, monitor, backup, certificate."""
