@@ -56,7 +56,8 @@ def _new_link_token(args) -> int:
     print(f"Token for the linked instance {args.name} (enter it in its link, it is not shown again):")
     print(f"  {token}")
     print("Add to auth.links in the main configuration:")
-    print(f"  {args.name}: {{token: \"{hash_token(token)}\", role: {args.role}}}")
+    user = f", user: {args.user}" if args.user else ""
+    print(f"  {args.name}: {{token: \"{hash_token(token)}\", role: {args.role}{user}}}")
     return 0
 
 
@@ -184,6 +185,13 @@ def _workspace_helper(args) -> int:
     return workspacehelper.main(args.args)
 
 
+def _sandbox_helper(args) -> int:
+    """As root (sudo): the shell sandbox of a user on a server (sandboxhelper.py)."""
+    from . import sandboxhelper
+
+    return sandboxhelper.main(args.args)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="omniacli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -209,6 +217,9 @@ def main(argv: list[str] | None = None) -> int:
     link.add_argument("name", help="who links in, e.g. omniasolutions")
     link.add_argument("--role", choices=ROLES, default="user",
                       help="user: monitors only; developer: acts on the servers; admin: everything")
+    link.add_argument("--user", default="",
+                      help="the user of this machine the link acts as: at most its role, and on a server "
+                           "the Shell opens in its sandbox")
     link.set_defaults(func=_new_link_token)
 
     key = sub.add_parser("package-key", help="create the key that signs published Debian packages")
@@ -252,6 +263,12 @@ def main(argv: list[str] | None = None) -> int:
                                     "template or removed (disk, create, remove)")
     workspace.add_argument("args", nargs=argparse.REMAINDER, help="<action> [arguments]")
     workspace.set_defaults(func=_workspace_helper)
+
+    sandbox = sub.add_parser("sandbox-helper",
+                             help="as root: the shell sandbox of a user on a server, a Linux user of its "
+                                  "own with a small disk (ensure, disable, enable, delete)")
+    sandbox.add_argument("args", nargs=argparse.REMAINDER, help="<action> [arguments]")
+    sandbox.set_defaults(func=_sandbox_helper)
 
     check = sub.add_parser("check-config", help="run the Test & activate checks on every server")
     check.add_argument("-c", "--config", default="omniacli.yaml")

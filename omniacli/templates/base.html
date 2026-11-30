@@ -376,11 +376,16 @@ a.disk-compact { color: inherit; text-decoration: none; } a.disk-compact:hover .
 .machine-top-row .fold-icon { width: 12px; }
 #machine-detail .machine-panel { border: 0; padding: 0; margin-top: 10px; }
 .server-rows td { vertical-align: middle; }
+.list-sep td { padding: 2px 0; border: 0; }
+.list-sep span { display: flex; align-items: center; gap: 8px; font-size: 0.75em; color: #fff; text-transform: lowercase; }
+.list-sep span::before, .list-sep span::after { content: ""; flex: 1; border-top: 1px dashed var(--muted); opacity: 0.5; }
 .server-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .view-buttons { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .view-buttons .button { padding: 3px 9px; font-size: 13px; display: inline-flex; align-items: center; }
 .view-buttons .icon { margin-right: 5px; }
 .view-buttons .view-production .icon { color: var(--prod); } .view-buttons .view-test .icon { color: var(--test); }
+.link-off, .link-off:hover { opacity: .5; cursor: not-allowed; }
+.button.link-off:hover { border-color: var(--border); color: var(--text); }
 .config-main td { border-bottom: 0; padding-bottom: 2px; }
 .config-actions td { padding-top: 4px; padding-bottom: 12px; }
 .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--border); }

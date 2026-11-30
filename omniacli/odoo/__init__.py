@@ -37,7 +37,9 @@ from ..plugin_api import (
     ServicePlugin,
     backup_into,
     capture,
+    is_sql_dump,
     restart,
+    sql_dump_problem,
     start,
     stop,
 )
@@ -47,6 +49,14 @@ from . import checks, discover, odooconf, ops
 # never given out by dev_setup
 _PRIVATE = re.compile(r"passw|secret|token|key|^(db_host|db_port|db_user|data_dir|logfile|pidfile"
                       r"|addons_path|upgrade_path|pre_upgrade_scripts)$")
+
+# the dialog of Renew expiration
+_RENEW_PARAMS = (
+    Field("days", "Days until it expires", kind="number", default=30, required=True,
+          help="The new database.expiration_date: this many days from now"),
+    Field("restart", "Restart after", kind="checkbox", default=True,
+          help="A running Odoo reads the new values only after a restart"),
+)
 
 # a backup the copy of production may load: a zip of the production's folder
 _BACKUP_NAME = re.compile(r"[A-Za-z0-9._-]+\.zip")
@@ -168,6 +178,8 @@ class OdooPlugin(ServicePlugin):
     name = "odoo"
     label = "Odoo"
     api_version = PLUGIN_API
+    # a plain SQL dump too: load_sql.py, the filestore left as it is
+    restores_sql = True
 
     def __init__(self):
         # what the core gives the routes; the copy of production uses it too
@@ -416,6 +428,7 @@ class OdooPlugin(ServicePlugin):
                    confirm=lambda inst: f"pip install {ops.CLI_PACKAGE} in "
                                         f"{inst.options.venv_bin}{as_whom(inst)}?",
                    title=lambda inst, params: f"pip install {ops.CLI_PACKAGE} {inst.key}"),
+            *_renew_actions(self._renew_expiration),
             Action("copy-production", "Copy production to test", self._copy_production, scope="server",
                    icon="backup", dialog="copy_dialog.html", prepare=self._copy_params,
                    available=lambda srv: srv.production is not None and srv.test is not None,
@@ -490,6 +503,8 @@ class OdooPlugin(ServicePlugin):
                             load_only=bool(options.get("load_only", False)))
 
     def backup_problem(self, backup_zip: Path) -> str | None:
+        if is_sql_dump(backup_zip.name):
+            return sql_dump_problem(backup_zip)
         return ops.backup_problem(backup_zip)
 
     async def before_start(self, instance: Instance) -> None:
@@ -510,8 +525,12 @@ class OdooPlugin(ServicePlugin):
         stopped nor updated nor restarted."""
         odoo_bin = ops.find_odoo_bin(instance)
         major = ops.odoo_major(odoo_bin) if odoo_bin else None
-        found = ops.backup_major(backup_zip)
-        if found is None:
+        sql = is_sql_dump(backup_zip.name)
+        found = None if sql else ops.backup_major(backup_zip)
+        if sql:
+            job.log(f"WARNING: {backup_zip.name} is a SQL dump: it names no Odoo version, not compared with "
+                    "the instance's")
+        elif found is None:
             job.log(f"WARNING: {backup_zip.name} names no Odoo version (no manifest.json): not compared "
                     "with the instance's")
         elif major is not None and found != major:
@@ -519,7 +538,8 @@ class OdooPlugin(ServicePlugin):
                             f"{major}: a database is not loaded into another version")
         major = major if major is not None else found
         if major is not None and major >= 20:
-            raise JobFailed("click-odoo-restoredb does not restore Odoo 20 and later")
+            raise JobFailed("a SQL dump is not loaded into Odoo 20 and later here (not verified)" if sql
+                            else "click-odoo-restoredb does not restore Odoo 20 and later")
         if reset_passwords and major is None:
             raise JobFailed("the Odoo version is unknown (no odoo-bin, no manifest.json in the backup): "
                             "the passwords cannot be set to admin")
@@ -540,7 +560,14 @@ class OdooPlugin(ServicePlugin):
         else:
             job.log(f"--- {instance.key} is an init.d service: not stopped, restarted at the end")
         try:
-            await ops.restore(job, instance, backup_zip, neutralize)
+            if sql:
+                errors = await ops.load_sql(job, instance, backup_zip, neutralize, instance.web_url)
+                if errors:
+                    job.log(f"WARNING: psql went past {errors} SQL error(s) of the dump (each one is above): "
+                            "the database may differ from the dump where they are; the update of the "
+                            "modules makes their report views again")
+            else:
+                await ops.restore(job, instance, backup_zip, neutralize)
             if shared:
                 await ops.share_filestore(job, instance, *shared)
             if reset_passwords:
@@ -564,6 +591,12 @@ class OdooPlugin(ServicePlugin):
             await ops.update_chosen_modules(job, instance, params["modules"])
         else:
             await ops.update_modules(job, instance, force=True)
+        if params["restart"]:
+            await restart(job, instance)
+
+    async def _renew_expiration(self, job: Job, instance: Instance, params: dict) -> None:
+        await ops.renew_expiration(job, instance, params["days"])
+        # a running Odoo keeps the old values in its cache
         if params["restart"]:
             await restart(job, instance)
 
@@ -678,6 +711,32 @@ class OdooPlugin(ServicePlugin):
             "addons_path": addons,
             "odoo_conf_options": {k: v for k, v in options.items() if not _PRIVATE.search(k)},
         }
+
+
+def _renew_actions(run) -> list[Action]:
+    """Renew expiration: the same button on test (a developer's) and on
+    production, where it is an admin's and warns: a production's uuid is the
+    one its Odoo subscription knows."""
+    def action(suffix: str, role: str, production: bool, warning: str) -> Action:
+        return Action(
+            f"renew-expiration{suffix}", "Renew expiration", run, group="backup", icon="restart", role=role,
+            params=_RENEW_PARAMS, prepare=_renew_params,
+            available=lambda inst: (inst.role == "production") == production,
+            tooltip="A new database.uuid and an expiration date of Odoo Enterprise days from now "
+                    "(a development database whose subscription banner expired)",
+            confirm=lambda inst: f"{warning}A new database.uuid and expiration date "
+                                 f"for database {inst.options.database} of {inst.key}?",
+            title=lambda inst, params: f"Renew expiration {inst.key} ({params['days']} days)")
+
+    return [action("", "developer", False, ""),
+            action("-production", "admin", True,
+                   "This is a production database: a new uuid detaches it from its Odoo subscription. ")]
+
+
+def _renew_params(instance: Instance, params: dict) -> dict:
+    if not 1 <= params["days"] <= 3650:
+        raise ActionRefused("Days until it expires: from 1 to 3650")
+    return params
 
 
 def _update_params(instance: Instance, params: dict) -> dict:

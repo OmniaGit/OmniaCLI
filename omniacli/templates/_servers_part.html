@@ -5,19 +5,28 @@
    groups of the servers list (the list widget, _list.html), rendered with
    the page and again by /dashboard/servers when a job starts or ends. #}
 {% from "_icons.html" import icon, runner %}
+{% from "_instance_link.html" import instance_link %}
 {% macro server_table(rows) %}
 <div class="panel" data-list-box>
   <div class="scroll">
   <table class="server-rows">
     <tr><th>Server</th><th>Workspace</th><th>Odoo, CPU of the last 15 minutes</th></tr>
-    {% for row in rows %}
+    {# running first (an instance of it running), then the others, each
+       alphabetical, under a light separator naming the group #}
+    {% set ordered = rows | sort(attribute="label", case_sensitive=false) %}
+    {% set running = ordered | selectattr("state", "running_any") | list %}
+    {% set available = ordered | rejectattr("state", "running_any") | list %}
+    {% for row in running + available %}
+    {% if loop.index0 == 0 and running %}<tr class="list-sep" data-list-sep><td colspan="3"><span>running</span></td></tr>{% endif %}
+    {% if loop.index0 == running | length %}<tr class="list-sep" data-list-sep><td colspan="3"><span>available</span></td></tr>{% endif %}
     <tr {{ item(row.text) }} data-server="{{ row.name }}">
       <td><div class="server-name"><a href="{{ row.base }}/servers/{{ row.name }}"><strong>{{ row.label }}</strong></a>
         <span class="view-buttons">
-          {# the instance itself, at its domain or on localhost, in a new tab;
+          {# the instance itself, at its domain or on localhost, in a new tab,
+             not clickable while its Odoo is stopped (_instance_link.html);
              its page here when its address is not known #}
           {% for role in ("production", "test") if role in row.roles %}
-          {% if row.web.get(role) %}<a class="button view-{{ role }}" href="{{ row.web[role] }}" target="_blank" rel="noopener" title="Open {{ row.web[role] }} in a new tab">{{ icon(role) }}{{ role | capitalize }}</a>
+          {% if row.web.get(role) %}{% call instance_link(row.web[role], row.state.get(role), "button view-" ~ role, "Odoo of " ~ row.label ~ " " ~ role) %}{{ icon(role) }}{{ role | capitalize }}{% endcall %}
           {% else %}<a class="button view-{{ role }}" href="{{ row.base }}/servers/{{ row.name }}?view={{ role }}" title="{{ role | capitalize }} of {{ row.label }}">{{ icon(role) }}{{ role | capitalize }}</a>{% endif %}
           {% endfor %}
         </span></div>

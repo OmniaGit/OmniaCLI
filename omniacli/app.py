@@ -35,7 +35,7 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
 from . import (backupchoices, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
-               schedules, selflog, sshlinks, shell, stacktemplates, templatestore, tunnel, workspacehelper, workspaceops)
+               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, workspacehelper, workspaceops)
 from .accesslog import AccessLog
 from .diskhistory import DiskHistory, DiskRecorder
 from .auth import ROLES as ACCESS_ROLES
@@ -45,6 +45,7 @@ from .config import (
     PULLER_FILE_MIB,
     PULLER_KEEP_HOURS,
     ROLES,
+    SANDBOX_MB_LIMITS,
     SERVER_NAME,
     MACHINE_DEVELOPMENT,
     SHELL_FONT_SIZE,
@@ -106,8 +107,10 @@ def _page_context(request: Request) -> dict:
         "console_font": settings.options.shell_font_size if settings else SHELL_FONT_SIZE,
         "console_font_sizes": SHELL_FONT_SIZES,
         "can_act": bool(user and user.can("developer")),
-        # a shell of OmniaCLI's own user: not on a server
+        # a shell of OmniaCLI's own user: not on a server, where the Shell
+        # opens in the user's sandbox (sandboxhelper.py) and Claude not at all
         "own_user_shells": bool(settings and settings.machine == MACHINE_DEVELOPMENT),
+        "sandbox_shells": bool(settings and settings.machine != MACHINE_DEVELOPMENT),
         # restart, start and stop: every role; an MCP token only reads
         "can_restart": bool(user and user.kind != "token"),
         "is_admin": bool(user and user.can("admin")),
@@ -144,10 +147,11 @@ _TEMPLATES = Jinja2Templates(
     env=jinja2.Environment(loader=_TemplateLoader(Path(__file__).parent / "templates"),
                            autoescape=jinja2.select_autoescape()),
     context_processors=[_page_context])
+# a server row whose state ({role: run_state}) has an instance running
+_TEMPLATES.env.tests["running_any"] = lambda state: "running" in (state or {}).values()
 # The OmniaSolutions "O" (Client2019 Setup/dist/images/omnia.ico, 355x280,
 # centred on a transparent square); served without login, like any favicon.
 _STATIC = Path(__file__).parent / "static"
-_BACKUP_NAME = re.compile(r"[A-Za-z0-9._-]+\.zip")
 # a value of a checklist field (backup_fields): a name, schema.table.column
 _CHECKLIST_VALUE = re.compile(r"[A-Za-z0-9_.$:-]{1,200}")
 # the terminal of the shell page: xterm.js 6.0.0 and its fit addon 0.11.0
@@ -366,6 +370,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     own_log_file = settings.logs_dir / "omniacli.log"
     # the browsers' logins: next to the jobs, like the access log
     sessions = SessionStore(settings.jobs_dir.parent / "sessions.json")
+    # the shells open now, by user: closed when the user is disabled or deleted
+    live_shells = shell.LiveShells()
     tunnels = tunnel.TunnelManager(
         lambda: settings.options, link_headers,
         lambda user, detail: access_log.record("tunnel", "user", user, "", detail))
@@ -408,14 +414,25 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             prefix = request.headers.get(_PREFIX_HEADER, "")
             request.state.prefix = prefix if _PREFIX.fullmatch(prefix) else ""
             on_behalf = request.headers.get(_ON_BEHALF_HEADER, "")
-            role = settings.links[name].role
+            link = settings.links[name]
+            role, acts_as = link.role, ""
+            # bound to a user here who may log in: it acts with at most that
+            # user's role too, and opens that user's sandbox; a user gone,
+            # disabled or of workspaces only: the link as before, no sandbox
+            if (link.user in settings.users and not settings.user_disabled(link.user)
+                    and settings.user_role(link.user) in ACCESS_ROLES):
+                acts_as = link.user
+                own = settings.user_role(link.user)
+                if ACCESS_ROLES.index(own) < ACCESS_ROLES.index(role):
+                    role = own
             cap = request.headers.get(_ROLE_CAP_HEADER, "")
             if cap in ACCESS_ROLES and ACCESS_ROLES.index(cap) < ACCESS_ROLES.index(role):
                 role = cap
-            return Principal(name, role, "link", on_behalf if _ON_BEHALF.fullmatch(on_behalf) else "")
+            return Principal(name, role, "link", on_behalf if _ON_BEHALF.fullmatch(on_behalf) else "",
+                             acts_as=acts_as)
         # a browser: the session of the login form
         name = sessions.user(request.cookies.get(COOKIE), settings.users)
-        if name is None:
+        if name is None or settings.user_disabled(name):
             # marked, so the pages' scripts tell it from a link's or a token's 401
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Login required", headers={_LOGIN_HEADER: "required"})
         if method not in ("GET", "HEAD") and not _same_origin(request):
@@ -583,6 +600,41 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     app.state.ssh_tunnels = ssh_tunnels
     app.state.pullers, app.state.publications, app.state.consumers = pullers, publications, consumers
     app.state.sessions, app.state.authenticator = sessions, authenticator
+    app.state.live_shells = live_shells
+
+    @app.middleware("http")
+    async def error_pages(request: Request, call_next):
+        """An error a browser opens (a page, a link, a form's button) is a page
+        of its own, not JSON; the API (/api/, also a link's) and the pages'
+        scripts (fetch, which asks */*) keep the JSON they read."""
+        response = await call_next(request)
+        if (response.status_code < 400 or "text/html" not in request.headers.get("accept", "")
+                or "/api/" in request.url.path
+                # a script's call (a JSON body, an upload) reads JSON; a form's button or a page does not
+                or (request.method not in ("GET", "HEAD") and not request.headers.get("content-type", "").startswith(
+                    ("application/x-www-form-urlencoded", "multipart/form-data")) and request.headers.get("content-length", "0") != "0")
+                or not response.headers.get("content-type", "").startswith("application/json")):
+            return response
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        try:
+            data = json.loads(body or b"{}")
+        except ValueError:
+            data = {}
+        message = data.get("error") or data.get("detail") if isinstance(data, dict) else None
+        if isinstance(message, list):
+            # FastAPI's check of a request: the fields it refused
+            message = "; ".join(f"{'.'.join(str(p) for p in m.get('loc', [])[1:])}: {m.get('msg', '')}"
+                                for m in message if isinstance(m, dict))
+        if not isinstance(message, str) or not message:
+            message = body.decode("utf-8", "replace")[:500] or "No more is known."
+        return error_page(request, response.status_code, message)
+
+    def error_page(request: Request, code: int, message: str, title: str = "", more: tuple = ()):
+        titles = {400: "Not done", 401: "Login required", 403: "Not allowed", 404: "Not found",
+                  409: "Not now", 413: "Too big", 502: "No answer", 507: "No room"}
+        return _TEMPLATES.TemplateResponse(request, "error.html", {
+            "title": title or titles.get(code, "Error"), "message": message, "code": code,
+            "path": request.url.path, "more": more}, status_code=code)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -640,7 +692,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         LIFETIME, failed tries limited per address and user name."""
         if request.method == "GET":
             next_path = _next_path(request.query_params.get("next", "/"))
-            if sessions.user(request.cookies.get(COOKIE), settings.users):
+            known = sessions.user(request.cookies.get(COOKIE), settings.users)
+            if known and not settings.user_disabled(known):
                 return RedirectResponse(next_path, status.HTTP_303_SEE_OTHER)
             return login_page(request, next_path)
         if not _same_origin(request):
@@ -658,6 +711,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             limiter.failed(ip, name)
             access_log.record("failed", "user", name, ip, "login form")
             return login_page(request, next_path, "Wrong user name or password.", 401)
+        if settings.user_disabled(name):
+            access_log.record("failed", "user", name, ip, "login form: the user is disabled")
+            return login_page(request, next_path, "This user is disabled.", 403)
         limiter.succeeded(ip, name)
         access_log.record("login", "user", name, ip, "login form")
         response = RedirectResponse(next_path, status.HTTP_303_SEE_OTHER)
@@ -714,8 +770,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def run_state(inst: Instance) -> str:
         """running, stopped or unknown (an init.d service, a unit not found)."""
         if inst.restart.type == "process":
+            return run_state_of(inst, None)
+        return run_state_of(inst, await ops.service_state(inst))
+
+    def run_state_of(inst: Instance, state: str | None) -> str:
+        """run_state of the instance from the service state already asked
+        (ops.service_state; not asked for a process OmniaCLI starts)."""
+        if inst.restart.type == "process":
             return "running" if ops.managed_pid(inst) else "stopped"
-        state = await ops.service_state(inst)
         if state in ("active", "activating", "reloading"):
             return "running"
         if state in ("inactive", "failed", "deactivating"):
@@ -764,7 +826,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 })
             return rows
 
-        found = await asyncio.gather(*(one(link) for link in settings.link_targets.values()))
+        found = await asyncio.gather(*(one(link) for link in usable_links(me).values()))
         return [row for rows in found for row in rows]
 
     async def server_sections(request: Request, q: str, me: Principal) -> dict:
@@ -809,7 +871,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         admins), the machine of each link (Linked), this machine, the jobs."""
         shown = visible_servers(me)
         context = await server_sections(request, q, me)
-        links = sorted(settings.link_targets) if me.kind == "user" and shown is None else []
+        links = sorted(usable_links(me)) if me.kind == "user" and shown is None else []
         linked = [{"name": n, "url": settings.link_targets[n].url} for n in links]
         context.update({
             # the load and disks of this machine: not for a user of
@@ -852,6 +914,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         statuses = await asyncio.gather(
             *(asyncio.gather(*(ops.repository_status(r) for r in i.repositories)) for i in shown)
         )
+        # a systemd service: its ActiveState, None when unknown
+        service_states = dict(zip([i.key for i in shown],
+                                  await asyncio.gather(*(ops.service_state(i) for i in shown))))
         # Copy from link: for a user who logs in here, with the role it needs;
         # shown also without a usable link, disabled, saying how to get one
         from_link = {}
@@ -867,7 +932,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                    "in the server's form (Edit)"))
                 from_link[i.key] = {"disabled": missing}
                 continue
-            known = src.link in (settings.connections if src.is_puller else settings.link_targets)
+            known = src.link in (settings.connections if src.is_puller else usable_links(me))
             from_link[i.key] = {
                 "url": f"{base}/{i.role}/from-link", "link": src.link, "server": src.server,
                 "role": src.role, "label": src.label, "puller": src.is_puller, "known": known,
@@ -885,7 +950,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 restore_file[i.key] = {
                     "url": f"{base}/{i.role}/restore",
                     "upload": f"{prefix_of(request)}/api/servers/{srv.name}/{i.role}/backups/upload",
-                    "backups": f"{prefix_of(request)}/api/servers/{srv.name}/{i.role}/backups",
+                    "backups": f"{prefix_of(request)}/api/servers/{srv.name}/{i.role}/backups"
+                               + ("?dumps=1" if i.plugin.restores_sql else ""),
+                    "sql": i.plugin.restores_sql,
                     "database": str(i.plugin.describe(i).get("database") or i.key) if i.role == "production" else ""}
         # Git pull: with more than one thing to pull, the dialog chooses which
         pull_choices = {}
@@ -922,9 +989,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "busy_job": {i.key: jobs.running_on(i.key) for i in shown},
                 # Odoo started by OmniaCLI: its pid, None when stopped
                 "running": {i.key: ops.managed_pid(i) for i in shown if i.restart.type == "process"},
-                # a systemd service: its ActiveState, None when unknown
-                "service_state": dict(zip([i.key for i in shown],
-                                          await asyncio.gather(*(ops.service_state(i) for i in shown)))),
+                "service_state": service_states,
+                # running, stopped or unknown, as on the Dashboard: the web link off when stopped
+                "run_state": {i.key: run_state_of(i, service_states[i.key]) for i in shown},
                 "jobs": [j for j in jobs.recent(200) if any(k.startswith(f"{server}/") for k in j.instances)][:10],
             },
         )
@@ -1217,11 +1284,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return settings.backup_dir / instance.server / instance.role
 
     @app.get("/api/servers/{server}/{role}/backups")
-    async def backup_list(request: Request, server: str, role: str):
+    async def backup_list(request: Request, server: str, role: str, dumps: bool = False):
+        """The backup zips of the instance, newest first; with dumps the SQL
+        dumps uploaded for a restore too (the restore dialog, the server
+        page: a link's copy and the MCP list take zips only)."""
         instance = get_instance(server, role)
         folder = backup_folder(instance)
-        files = sorted(folder.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True) \
-            if folder.is_dir() else []
+        found = [p for p in folder.iterdir() if p.is_file() and (
+            p.suffix == ".zip" or (dumps and sqldump.is_dump_name(p.name)))] if folder.is_dir() else []
+        files = sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
         return [
             {
                 "file": p.name,
@@ -1239,12 +1310,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         instance = get_instance(server, role, drafts=me.can("admin"))
         folder = backup_folder(instance).resolve()
         path = (folder / name).resolve()
-        # only a zip directly in this instance's backup folder
-        if not _BACKUP_NAME.fullmatch(name) or path.parent != folder or not path.is_file():
+        # only a zip or a SQL dump directly in this instance's backup folder
+        if not sqldump.RESTORE_NAME.fullmatch(name) or path.parent != folder or not path.is_file():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "No such backup")
         access_log.record("download", me.kind, me.name, request.client.host if request.client else "",
                           f"{instance.key}/{name}" + (f" for {me.on_behalf}" if me.on_behalf else ""))
-        return FileResponse(path, media_type="application/zip", filename=name)
+        return FileResponse(path, media_type="application/sql" if sqldump.is_dump_name(name) else "application/zip",
+                            filename=name)
 
     def from_link_role(instance: Instance) -> str:
         """Who may copy a linked instance's database into instance: a production
@@ -1266,6 +1338,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_403_FORBIDDEN,
                                 f"The {from_link_role(instance)} role is required for a production")
         link = None if src.is_puller else settings.link_targets.get(src.link)
+        if link is not None and not may_use(link, user):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"The link {src.link} is not yours to use: "
+                                "an admin adds you to its users (Links page)")
         if src.is_puller and src.link not in settings.connections:
             return refuse(f"No puller connection {src.link}: add it on the Pullers page, or change the server")
         if not src.is_puller and link is None:
@@ -1338,14 +1413,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def backup_upload(request: Request, server: str, role: str, name: str = "",
                             user: Principal = Depends(admin)):
         """A backup zip sent by the browser (the raw body), into the instance's
-        backups, through a .part file: whole or absent. An admin's: what is
-        restored runs in the database's tools (a dump.sql goes through psql)."""
+        backups, through a .part file: whole or absent. For a plugin with
+        restores_sql, a plain SQL dump too, told by its head and kept with
+        the name .sql (17.11.2026.bck: 17.11.2026.bck.sql). An admin's: what
+        is restored runs in the database's tools (a dump.sql goes through
+        psql)."""
         instance = _restorable(get_instance(server, role))
         if user.kind != "user":
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may upload a backup")
         name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(name).name)
-        if not linkcopy.BACKUP_NAME.fullmatch(name):
-            return refuse("The file must be a .zip")
+        dump = instance.plugin.restores_sql and not name.endswith(".zip")
+        given = name
+        if dump:
+            name = sqldump.stored_name(name)
+        if not sqldump.RESTORE_NAME.fullmatch(name):
+            return refuse("The file must be a .zip or a plain SQL dump" if instance.plugin.restores_sql
+                          else "The file must be a .zip")
         folder = private.backup_folder(backup_folder(instance))
         dest = folder / name
         if dest.exists():
@@ -1362,7 +1445,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             with os.fdopen(handle, "wb") as out:
                 async for chunk in request.stream():
                     out.write(chunk)
-            if not zipfile.is_zipfile(part):
+            if dump:
+                problem = sqldump.problem(part, given)
+                if problem:
+                    return refuse(problem)
+            elif not zipfile.is_zipfile(part):
                 return refuse(f"{name} is not a zip file")
             os.replace(part, dest)
         except ClientDisconnect:
@@ -1374,14 +1461,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/servers/{server}/{role}/restore")
     async def action_restore(request: Request, server: str, role: str, user: Principal = Depends(admin)):
         """Restore a zip of the instance's backups (made here or uploaded)
-        into it, with the choices its plugin asks."""
+        into it, with the choices its plugin asks; or a SQL dump uploaded,
+        for a plugin with restores_sql."""
         instance = _restorable(get_instance(server, role))
         if user.kind != "user":
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may restore a backup")
         raw, _ = await posted_params(request)
         name = str(raw.get("backup") or "").strip()
-        if not linkcopy.BACKUP_NAME.fullmatch(name):
-            return refuse(f"{name!r} is not the name of a backup zip")
+        if not sqldump.RESTORE_NAME.fullmatch(name):
+            return refuse(f"{name!r} is not the name of a backup zip or SQL dump")
+        if sqldump.is_dump_name(name) and not instance.plugin.restores_sql:
+            return refuse(f"{instance.plugin.label} does not restore a SQL dump: a backup zip is asked")
         path = backup_folder(instance) / name
         if not path.is_file():
             return refuse(f"No backup {name} of {instance.key}", status.HTTP_404_NOT_FOUND)
@@ -2738,7 +2828,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def web_copy() -> Access:
         web = settings.web
-        return Access(dict(web.users), dict(web.roles), dict(web.tokens), dict(web.links), dict(web.token_roles))
+        return Access(dict(web.users), dict(web.roles), dict(web.tokens), dict(web.links), dict(web.token_roles),
+                      set(web.disabled), dict(web.sandbox_mb))
 
     async def store_access(web: Access):
         """Write the users file and make it current; a response on error."""
@@ -2751,7 +2842,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return None
 
     def other_admins(name: str) -> int:
-        return sum(1 for n in settings.users if n != name and settings.user_role(n) == "admin")
+        """The admins besides name who can log in (a disabled one cannot)."""
+        return sum(1 for n in settings.users
+                   if n != name and settings.user_role(n) == "admin" and not settings.user_disabled(n))
 
     def check_name(kind: str, name: str, fixed: dict, current: dict, new: bool):
         """None when name may be created (new) or edited, a response otherwise."""
@@ -2775,10 +2868,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             request,
             "users.html",
             {
-                "users": [{"name": n, "role": settings.user_role(n), "fixed": n in fixed.users}
+                "users": [{"name": n, "role": settings.user_role(n), "fixed": n in fixed.users,
+                           "disabled": settings.user_disabled(n), "sandbox_mb": settings.user_sandbox_mb(n),
+                           "shells": live_shells.count(n)}
                           for n in sorted(settings.users)],
-                "links": [{"name": n, "role": link.role, "fixed": n in fixed.links}
+                "sandbox_limits": SANDBOX_MB_LIMITS,
+                "links": [{"name": n, "role": link.role, "fixed": n in fixed.links, "user": link.user}
                           for n, link in sorted(settings.links.items())],
+                # who a link may act as: a user who may log in here (not of workspaces only)
+                "link_users": sorted(n for n in settings.users if settings.user_role(n) in ACCESS_ROLES),
+                "links_of": {u: sorted(n for n, link in settings.links.items() if link.user == u)
+                             for u in settings.users},
                 "tokens": [{"name": n, "role": settings.token_role(n), "fixed": n in fixed.tokens}
                            for n in sorted(settings.tokens)],
                 "users_file": settings.users_file,
@@ -2880,9 +2980,20 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/access/users/save")
     async def user_save(payload: dict = Body(...), me: Principal = Depends(admin)):
         """Create a user (new: true, with a password) or change its role and,
-        when given, its password."""
+        when given, its password, whether it is disabled and the size of its
+        shell sandbox (MB: never smaller than it is; a new user gets the
+        default of the Options page when none is given)."""
         name, role = str(payload.get("name") or "").strip(), str(payload.get("role") or "")
         password, new = str(payload.get("password") or ""), bool(payload.get("new"))
+        disabled = payload.get("disabled", False)
+        size = payload.get("sandbox_mb")
+        if disabled not in (True, False):
+            return refuse("disabled must be true or false")
+        if size in (None, ""):
+            size = None
+        elif isinstance(size, bool) or not isinstance(size, int) or not (
+                SANDBOX_MB_LIMITS[0] <= size <= SANDBOX_MB_LIMITS[1]):
+            return refuse(f"The sandbox is {SANDBOX_MB_LIMITS[0]} to {SANDBOX_MB_LIMITS[1]} MB")
         async with access_lock:
             web = web_copy()
             refused = (check_name("User", name, settings.fixed.users, settings.users, new)
@@ -2896,10 +3007,40 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     return refuse("You cannot change your own role")
                 if role != "admin" and settings.user_role(name) == "admin" and not other_admins(name):
                     return refuse(f"{name} is the last admin")
+                if disabled and me.kind == "user" and name == me.name:
+                    return refuse("You cannot disable yourself")
+                if disabled and settings.user_role(name) == "admin" and not other_admins(name):
+                    return refuse(f"{name} is the last admin")
+                if size is not None and size < settings.user_sandbox_mb(name):
+                    return refuse(f"The sandbox of {name} is {settings.user_sandbox_mb(name)} MB: "
+                                  "a disk is not made smaller")
+            was_disabled = settings.user_disabled(name)
             if password:
                 web.users[name] = await asyncio.to_thread(hash_password, password)
             web.roles[name] = role
-            return await store_access(web) or {"ok": True}
+            if new and size is None:
+                size = settings.options.sandbox_default_mb
+            if size is not None:
+                web.sandbox_mb[name] = size
+            if disabled:
+                web.disabled.add(name)
+            else:
+                web.disabled.discard(name)
+            refused = await store_access(web)
+            if refused:
+                return refused
+            if disabled:
+                live_shells.close(name, "the user is disabled")
+            warning = ""
+            if not new and disabled != was_disabled and settings.machine != MACHINE_DEVELOPMENT:
+                # its sandbox's account too (no login, its processes killed);
+                # OmniaCLI refuses a disabled user's shell by itself anyway
+                try:
+                    await (sandboxops.disable(name) if disabled else sandboxops.enable(name))
+                except sandboxops.SandboxError as exc:
+                    warning = f"The sandbox of {name} was not {'disabled' if disabled else 'enabled'}: {exc}"
+                    _logger.warning("%s", warning)
+            return {"ok": True, **({"warning": warning} if warning else {})}
 
     @app.post("/api/access/users/delete")
     async def user_delete(payload: dict = Body(...), me: Principal = Depends(admin)):
@@ -2912,24 +3053,47 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse("You cannot delete yourself")
             if settings.user_role(name) == "admin" and not other_admins(name):
                 return refuse(f"{name} is the last admin")
+            warning = ""
+            if settings.machine != MACHINE_DEVELOPMENT:
+                # its sandbox and disk first: one that cannot be deleted keeps the user
+                try:
+                    await sandboxops.delete(name)
+                except sandboxops.SandboxError as exc:
+                    if not exc.refused:
+                        return refuse(f"The sandbox of {name} is not deleted, nor is the user: {exc}", 500)
+                    warning = f"The sandbox of {name}, if it has one, is not deleted: {exc}"
+                    _logger.warning("%s", warning)
+            live_shells.close(name, "the user is deleted")
             web = web_copy()
+            # the links that acted as it act as nobody: they open no sandbox
+            for link_name, link in list(web.links.items()):
+                if link.user == name:
+                    web.links[link_name] = LinkAccess(link.token, link.role)
             del web.users[name]
             web.roles.pop(name, None)
-            return await store_access(web) or {"ok": True}
+            web.disabled.discard(name)
+            web.sandbox_mb.pop(name, None)
+            refused = await store_access(web)
+            if refused:
+                return refused
+            return {"ok": True, **({"warning": warning} if warning else {})}
 
     @app.post("/api/access/links/save", dependencies=[Depends(admin)])
     async def link_save(payload: dict = Body(...)):
         """Create a link (new: true; its token is in the answer, once) or
-        change its role."""
+        change its role and the local user it acts as ("": none)."""
         name, role = str(payload.get("name") or "").strip(), str(payload.get("role") or "")
+        user = str(payload.get("user") or "").strip()
         new = bool(payload.get("new"))
         async with access_lock:
             refused = check_name("Link", name, settings.fixed.links, settings.links, new) or check_role(role)
             if refused:
                 return refused
+            if user and (user not in settings.users or settings.user_role(user) not in ACCESS_ROLES):
+                return refuse(f"No user {user} here who may log in: a link acts as one of them, or as none")
             web = web_copy()
             token = new_token() if new else None
-            web.links[name] = LinkAccess(hash_token(token) if token else web.links[name].token, role)
+            web.links[name] = LinkAccess(hash_token(token) if token else web.links[name].token, role, user)
             return await store_access(web) or {"ok": True, "token": token}
 
     @app.post("/api/access/tokens/save", dependencies=[Depends(admin)])
@@ -2977,6 +3141,24 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No link {name}")
         return link
 
+    def may_use(link: LinkTarget, me: Principal) -> bool:
+        """The one rule of the links' users: an admin here uses every link,
+        another user one that lists it (Links page)."""
+        return me.kind == "user" and link.usable_by(me.name, me.can("admin"))
+
+    def usable_links(me: Principal) -> dict[str, LinkTarget]:
+        return {n: link for n, link in settings.link_targets.items() if may_use(link, me)}
+
+    def a_usable_link(name: str, me: Principal) -> LinkTarget:
+        """A link me may use: 404 none, 403 not for me."""
+        if me.kind != "user":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may use a link")
+        link = a_link(name)
+        if not may_use(link, me):
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                f"The link {name} is not yours to use: an admin adds you to its users (Links page)")
+        return link
+
     async def store_links(links: dict[str, LinkTarget]):
         try:
             await asyncio.to_thread(save_links, settings.links_file, links)
@@ -2998,7 +3180,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return _TEMPLATES.TemplateResponse(
             request, "links.html",
             {"links": list(settings.link_targets.values()), "links_file": settings.links_file,
-             "public_key": public, "ssh": ssh},
+             "public_key": public, "ssh": ssh,
+             # who may be given a link: the users who log in here and are no admins (they use every link)
+             "link_users": sorted(n for n in settings.users if settings.user_role(n) in ("user", "developer"))},
         )
 
     @app.post("/api/links/ssh/key", dependencies=[Depends(admin)])
@@ -3030,7 +3214,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"A link named {name} already exists")
             if not new and name not in settings.link_targets:
                 return refuse(f"No link {name}", status.HTTP_404_NOT_FOUND)
-            data = {k: payload.get(k) for k in ("url", "token", "ca_file", "ssh")}
+            data = {k: payload.get(k) for k in ("url", "token", "ca_file", "ssh", "users")}
             if not new and not str(data["token"] or "").strip():
                 data["token"] = settings.link_targets[name].token
             try:
@@ -3073,20 +3257,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """A link that cannot answer: JSON for the pages' scripts, a page otherwise."""
         if "text/html" not in request.headers.get("accept", ""):
             return JSONResponse({"error": f"link {link.name}: {message}"}, status_code=502)
-        return _TEMPLATES.TemplateResponse(
-            request, "link_error.html", {"link": link, "message": message}, status_code=502)
+        return error_page(request, 502, f"The linked instance at {link.url} did not answer: {message}.",
+                          title=f"Link {link.name}", more=(("Links", "/links"),) if (
+                              getattr(request.state, "user", None) and request.state.user.can("admin")) else ())
 
     @app.get("/links/{name}")
-    async def link_root(name: str):
-        a_link(name)
+    async def link_root(name: str, me: Principal = Depends(current_user)):
+        a_usable_link(name, me)
         return RedirectResponse(f"/links/{name}/", status.HTTP_307_TEMPORARY_REDIRECT)
 
     @app.api_route("/links/{name}/{path:path}", methods=["GET", "HEAD", "POST"])
     async def link_proxy(request: Request, name: str, path: str, me: Principal = Depends(current_user)):
         """The other instance's page or API, as the link, with at most our role."""
-        if me.kind != "user":
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may use a link")
-        link = a_link(name)
+        link = a_usable_link(name, me)
         client = link_clients.client(link)
         headers = {k: request.headers[k] for k in _LINK_REQUEST_HEADERS if k in request.headers}
         # the body is passed on raw: ask only the encodings the browser accepts
@@ -3145,12 +3328,30 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def shell_refused(instance: Instance, kind: str) -> str | None:
         """Why this machine does not open that shell: on a server nobody gets
-        a shell of OmniaCLI's own user, whatever the role, also through a link."""
-        if settings.machine == MACHINE_DEVELOPMENT:
+        a shell of OmniaCLI's own user, whatever the role, also through a
+        link; its Shell opens in the user's sandbox (sandboxed)."""
+        if settings.machine == MACHINE_DEVELOPMENT or sandboxed(kind):
             return None
         if kind == "psql" and not instance.plugin.db_shell_as_service(instance):
             return None
         return f"This machine is a server: no {kind} as OmniaCLI's own user"
+
+    def sandboxed(kind: str) -> bool:
+        """The Shell of a server: the login shell of the user's sandbox."""
+        return kind == "shell" and settings.machine != MACHINE_DEVELOPMENT
+
+    def sandbox_owner(me: Principal) -> tuple[str, str | None]:
+        """(the local user whose sandbox me opens, why none), refused when
+        that user is disabled or there is none (a link acting for nobody here)."""
+        owner = me.name if me.kind == "user" else (me.acts_as if me.kind == "link" else "")
+        if not owner:
+            return "", ("This machine is a server: its Shell opens in the sandbox of a user of this machine, "
+                        "and this link acts for none (an admin here chooses one on the Users page)")
+        if owner not in settings.users:
+            return owner, f"No user {owner} on this machine"
+        if settings.user_disabled(owner):
+            return owner, f"The user {owner} is disabled"
+        return owner, None
 
     def shell_instance(server: str, role: str, kind: str) -> Instance:
         active_server(server)
@@ -3163,15 +3364,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_404_NOT_FOUND, run)
         return instance
 
-    async def shell_page(request: Request, server: str, role: str, kind: str):
+    async def shell_page(request: Request, server: str, role: str, kind: str, me: Principal):
         instance = shell_instance(server, role, kind)
         folder, run = shell_kinds[kind]
         command, _, stay = run(instance)
-        return _TEMPLATES.TemplateResponse(request, "shell.html", {
+        context = {
             "instance": instance, "folder": folder(instance), "kind": kind, "command": command, "stay": stay,
             "system_user": pwd.getpwuid(os.getuid()).pw_name, "shell": shell.login_shell()[0],
             "drops": shell.drops_folder(instance.server, instance.role), "drop_days": shell.DROP_DAYS,
-            "drop_max": shell.DROP_MAX})
+            "drop_max": shell.DROP_MAX, "sandbox": None}
+        if sandboxed(kind):
+            owner, refused = sandbox_owner(me)
+            if refused:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, refused)
+            context.update(sandbox={"owner": owner, "mb": settings.user_sandbox_mb(owner)}, folder=None,
+                           shell=shell.SANDBOX_SHELL[0])
+        return _TEMPLATES.TemplateResponse(request, "shell.html", context)
 
     async def shell_socket(websocket: WebSocket, server: str, role: str, kind: str, me: Principal):
         """A login shell of the user running OmniaCLI, in the instance's first
@@ -3199,10 +3407,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         ip = websocket.client.host if websocket.client else ""
         who = f", acting for {me.on_behalf}" if me.on_behalf else ""
         what = f"{instance.key} {kind}" if command else instance.key
+        owner, as_user = me.name if me.kind == "user" else "", ""
+        if sandboxed(kind):
+            owner, refused = sandbox_owner(me)
+            if refused:
+                await websocket.close(1008, refused[:120])
+                return
+            try:
+                made = await sandboxops.ensure(owner, settings.user_sandbox_mb(owner))
+            except sandboxops.SandboxError as exc:
+                _logger.warning("sandbox of %s: %s", owner, exc)
+                with contextlib.suppress(RuntimeError):
+                    await websocket.close(1011, f"The sandbox of {owner}: {exc}"[:120])
+                return
+            as_user = made["user"]
+            what = f"{what} in the sandbox {as_user} of {owner} ({made['mb']} MB)"
         access_log.record("shell", me.kind, me.name, ip, f"{what} opened{who}")
         opened = time.monotonic()
         try:
-            await shell.serve(websocket, folder(instance), command, env, stay)
+            await shell.serve(websocket, folder(instance), command, env, stay,
+                              live=live_shells, owner=owner, as_user=as_user)
         except OSError as exc:
             _logger.warning("shell of %s: %s", instance.key, exc)
             with contextlib.suppress(RuntimeError):
@@ -3216,6 +3440,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         instance's drops folder: the page types the path it answers. Allowed
         where that shell opens, for whom may open it (a link too)."""
         instance = shell_instance(server, role, kind)
+        if sandboxed(kind):
+            # OmniaCLI's user cannot write in a sandbox's home
+            return refuse("Files cannot be dropped on the shell of a sandbox", status.HTTP_403_FORBIDDEN)
         name = shell.drop_name(name)
         length = request.headers.get("content-length", "")
         if length.isdigit() and int(length) > shell.DROP_MAX:
@@ -3241,9 +3468,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 me: Principal):
         """The shell of a linked instance's server, as the link, with at most our role."""
         await websocket.accept()
-        link = settings.link_targets.get(name)
-        if me.kind != "user" or link is None:
-            await websocket.close(1008, "Only a user who logs in here may use a link" if link else f"No link {name}")
+        try:
+            link = a_usable_link(name, me)
+        except HTTPException as exc:
+            await websocket.close(1008, str(exc.detail)[:120])
             return
         try:
             await proxy_websocket(websocket, link, f"servers/{server}/{role}/{kind}/ws",
@@ -3257,7 +3485,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         /servers/{server}/{role}/{kind} would catch the plugins' routes)."""
         @app.get(f"/servers/{{server}}/{{role}}/{kind}", name=f"{kind}_page")
         async def page(request: Request, server: str, role: str, me: Principal = Depends(developer)):
-            return await shell_page(request, server, role, kind)
+            return await shell_page(request, server, role, kind, me)
 
         @app.post(f"/servers/{{server}}/{{role}}/{kind}/upload", name=f"{kind}_upload")
         async def upload(request: Request, server: str, role: str, name: str = "",
@@ -3340,7 +3568,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/tunnels/open")
     async def tunnels_open(request: Request, payload: dict = Body(...), me: Principal = Depends(current_user)):
         tunnel_user(me)
-        link = settings.link_targets.get(str(payload.get("link") or ""))
+        link = usable_links(me).get(str(payload.get("link") or ""))
         server, role = str(payload.get("server") or ""), str(payload.get("role") or "")
         if link is None:
             return refuse(f"No link {payload.get('link')}")
@@ -3760,7 +3988,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def options_page(request: Request):
         return _TEMPLATES.TemplateResponse(request, "options.html", {
             "options": settings.options, "options_file": settings.options_file, "machine": settings.machine,
-            "font_sizes": SHELL_FONT_SIZES, "idle_hours": TUNNEL_IDLE_HOURS})
+            "font_sizes": SHELL_FONT_SIZES, "idle_hours": TUNNEL_IDLE_HOURS, "sandbox_limits": SANDBOX_MB_LIMITS})
 
     @app.post("/api/options/save", dependencies=[Depends(admin)])
     async def options_save(payload: dict = Body(...)):

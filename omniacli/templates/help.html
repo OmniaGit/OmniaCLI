@@ -202,7 +202,8 @@ it has, at least one.</p>
     every repository on its branch without local changes, the service found, sudo allowed, production and test on
     separate databases and working copies, the backup folder writable. If they all pass, the server goes live; the dialog lists each check.
     A database that does not exist yet, or an empty one, is only a warning: <strong>Start</strong> and <strong>Restart</strong> refuse it until a
-    backup is restored with <strong>Restore</strong> (admin): a zip from this computer, or one of the instance's backups; a production needs its database name typed.</li>
+    backup is restored with <strong>Restore</strong> (admin): a zip from this computer, or one of the instance's backups; a production needs its database name typed.
+    For Odoo it also takes a plain SQL dump (<span class="mono">pg_dump --format=plain</span>, of any name): it replaces only the database, the filestore stays as it is; neutralized by Odoo if asked, with a new database uuid and <span class="mono">web.base.url</span> set to the instance's address.</li>
   <li>On a live server, <strong>Test &amp; save</strong> saves the change only if every check passes, otherwise the
     server stays as it was; <strong>Save as draft</strong> takes it offline.</li>
   <li>A server with a running job cannot be edited or deleted. Every save keeps the previous servers file as
@@ -383,8 +384,10 @@ its <span class="mono">PG*</span> variables. Check a sudoers file with
 user: <span class="mono">OMNIACLI_USER=&lt;user&gt;</span> in <span class="mono">/etc/default/omniacli</span>, then
 <span class="mono">sudo dpkg-reconfigure omniacli</span>. The sudoers lines then name that user, and the machine counts
 as a development one.</p>
-<p><strong>Kind of machine.</strong> On a <em>server</em> nobody opens a shell of OmniaCLI's own user: no Shell, no
-Claude, and psql only where it runs as another user (Run as, Docker). On a <em>development</em> machine nothing is
+<p><strong>Kind of machine.</strong> On a <em>server</em> nobody opens a shell of OmniaCLI's own user: the Shell
+opens in the user's sandbox (a Linux user of its own, without privileges, with a small disk set on the Users page;
+<span class="mono">su -</span> with a password from there), no Claude, and psql only where it runs as another user
+(Run as, Docker). On a <em>development</em> machine nothing is
 restricted. Root sets it with <span class="mono">machine: server</span> or <span class="mono">machine: development</span>
 in the main configuration, then restarts OmniaCLI. Without that line a machine with
 <span class="mono">OMNIACLI_USER</span> is a development one, any other a server. The Options page shows it.</p>
