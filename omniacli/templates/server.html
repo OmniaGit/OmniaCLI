@@ -3163,7 +3163,7 @@ dialog.sd { --dialog-w: 560px; }
         pill.textContent = name ? T.offCopying.replace("{name}", name) : T.offCopyingHidden; pill.title = T.offCopyingTitle;
       } else if (p.state === "unknown") {
         pill.className = "bk-place wait"; pill.textContent = name ? T.offCopying.replace("{name}", name) : T.offCopyingHidden;
-        pill.title = T.offUnknownTitle.replace("{date}", whenText(p.copied));
+        pill.title = p.copied ? T.offUnknownTitle.replace("{date}", whenText(p.copied)) : T.readingTitle;
       } else {
         pill.className = "bk-place off"; pill.replaceChildren(name || T.offHidden, omniaIcon("check"));
         pill.title = !name ? T.offHiddenTitle : (p.copied ? T.offTitle.replace("{date}", whenText(p.copied)) : T.offTitleNoDate)
@@ -3194,6 +3194,8 @@ dialog.sd { --dialog-w: 560px; }
       body: JSON.stringify({file: f.file, ...(offsite ? {offsite: true} : {})})});
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) { omniaSay(data.error || data.detail || T.refused); return; }
+    // with the copy off site: a job (it says what it deleted, and where it stopped)
+    if (data.job) { location.href = `{{ prefix }}/jobs/${data.job}`; return; }
     loadBackups();
   }
   async function loadBackups(wait) {

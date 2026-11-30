@@ -17312,25 +17312,29 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if jobs.is_busy(instance.key):
             return refuse(f"A job is running on {instance.key}: try again when it ends")
         ip = request.client.host if request.client else ""
-        gone: list = []
         if also:
+            # a job: a destination may take minutes (a list, the facts, two deletions each); it checks whose every copy
+            # is before deleting any, writes each deletion in the access log as it happens, and says what it did
             dests = {n: d for n, d in offsite_queue.used(load_destinations(), load_choices(),
                                                          destinations.staging_servers(settings)).items()
                      if destinations.usable(d, instance, settings)}
-            try:
-                gone = await asyncio.wait_for(offsite_queue.delete_copies(instance, name, dests), LIST_TIMEOUT)
-            except JobFailed as exc:
-                return refuse(str(exc))
-            except asyncio.TimeoutError:
-                return refuse("The destination did not answer: nothing was deleted there", status.HTTP_504_GATEWAY_TIMEOUT)
-            for dest in gone:
-                access_log.record("delete off-site copy", me.kind, me.name, ip, f"{instance.key}/{name} in {dest}")
-            if not gone and not path.is_file():
-                return refuse("No such backup", status.HTTP_404_NOT_FOUND)
-        if path.is_file():
-            path.unlink()
-            access_log.record("delete backup", me.kind, me.name, ip, f"{instance.key}/{name}")
-        return {"ok": True, "offsite": gone}
+
+            async def action(job: Job) -> None:
+                gone = await offsite_queue.delete_copies(job, instance, name, dests, lambda dest: access_log.record(
+                    "delete off-site copy", me.kind, me.name, ip, f"{instance.key}/{name} in {dest}"))
+                job.result["offsite"] = gone
+                if path.is_file():
+                    path.unlink()
+                    access_log.record("delete backup", me.kind, me.name, ip, f"{instance.key}/{name}")
+                    job.log(f"{name} deleted from this machine")
+                elif not gone:
+                    raise JobFailed(f"No copy of {name} here nor off site")
+            job = jobs.submit(f"Delete {name} of {instance.key} and its copies off site", [instance.key],
+                              f"manual: {me}", action)
+            return {"ok": True, "job": job.id}
+        path.unlink()
+        access_log.record("delete backup", me.kind, me.name, ip, f"{instance.key}/{name}")
+        return {"ok": True, "offsite": []}
 
     async def remote_of(instance: Instance) -> "destinations.Destination | None":
         """The destination the instance's backups go to now (destinations.effective)."""
@@ -17460,7 +17464,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return out
         view = {b: sorted((shown(e) for e in entries), key=lambda e: (bool(e["workspace"]), e["destination"]))
                 for b, entries in found.items()}
-        pending = any(listed.get(n) is None for n, d in dests.items() if destinations.usable(d, instance, settings))
+        # a listing not read, or not readable: where the copies are is not known (never «only on the machine»)
+        pending = any(listed.get(n) is None or listed[n].error
+                      for n, d in dests.items() if destinations.usable(d, instance, settings))
         return view, found, pending
 
     ONLY_OFF_SITE = "It is only off site: bring it back here first (Bring back here)"

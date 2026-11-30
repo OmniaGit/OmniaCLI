@@ -367,7 +367,7 @@
                 name ? fill(T.offCopying, {name}) : T.offCopyingHidden);
     }
     if (p.state === "unknown") {
-      return el("span", {class: "bk-place wait", title: fill(T.offUnknownTitle, {date: whenText(p.copied)})},
+      return el("span", {class: "bk-place wait", title: p.copied ? fill(T.offUnknownTitle, {date: whenText(p.copied)}) : T.readingTitle},
                 name ? fill(T.offCopying, {name}) : T.offCopyingHidden);
     }
     const title = !name ? T.offHiddenTitle : p.copied ? fill(T.offTitle, {name, kind: p.label, date: whenText(p.copied)})
@@ -530,6 +530,8 @@
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: r.file, ...(offsite ? {offsite: true} : {})})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
     if (!resp || !resp.ok) { counts.textContent = data.error || data.detail || T.refused; return; }
+    // with the copy off site: a job (it says what it deleted, and where it stopped)
+    if (data.job) { location.href = `${r.base}/jobs/${encodeURIComponent(data.job)}`; return; }
     load(r.machine);
   }
 

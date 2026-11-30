@@ -486,6 +486,33 @@ Fetta 3, «Fatti e colonna Dove», sul ramo `ad016-s3-facts` da `0cd8390` (fetta
   delle schede; «sftp-ws» sì; nessuna casella in Elimina), 13 (500 backup in più, pannello riavviato, `sftp-ws`
   fermo: prime righe in 0,18 s, riga «sftp-ws non risponde» a 5,5 s, le altre righe ci sono). `scrollWidth` 390 al
   telefono.
+- **Dopo la revisione di `26437e6`.**
+  - Elimina con la casella è un job («Delete <file> of <istanza> and its copies off site»): prima legge di chi è ogni
+    copia in ogni destinazione, e se una non è di questa macchina non cancella niente (nemmeno il file qui); poi
+    cancella copia per copia, e ogni cancellazione va nel registro appena fatta; i fatti dopo la copia (se non si
+    cancellano è un avviso: fatti senza copia non sono una copia). La pagina va al job.
+  - Di chi è ogni copia (`offsite-owners.json` accanto all'id, 600, nel purge): dopo ogni elenco, nello stesso task in
+    background, si leggono una volta i fatti delle copie delle cartelle delle istanze di questa macchina che le sue
+    ricevute non nominano; i proprietari delle copie sparite si dimenticano. Finché non si sa, la copia è «…» e mai una
+    riga «solo fuori sede»; una di un'altra macchina non è mai una riga.
+  - Una destinazione che risponde con un errore è come un elenco non letto: pastiglia «…» dalle ricevute, fuori dal
+    filtro «solo sulla macchina».
+  - L'id della macchina non si riscrive mai: un file che c'è e non si legge (o non ha un id di 32 caratteri esadecimali)
+    ferma copie, rotazione e cancellazioni fuori sede col motivo, finché qualcuno non lo ripara o lo sposta.
+  - I fatti sono legati alla loro copia: `file` + `.ocpf` è il nome della copia e `server`/`role` la sua cartella;
+    altrimenti non sono i suoi fatti (mai di questa macchina, mai riportata qui).
+  - Gli archivi automatici: una costante sola, `offsite.ROTATE_AUTOMATIC_ARCHIVES` (oggi `False`, come i backup a mano),
+    in attesa della decisione di Carlo.
+  - **Una macchina clonata** (un'immagine della VM, un ripristino del disco su un'altra macchina) porta con sé
+    `machine-id.json`: due macchine con lo stesso id e un server con lo stesso nome nella stessa cartella si ruotano a
+    vicenda le copie, come prima di questa fetta. Rimedio: sulla copia si sposta `machine-id.json` prima del primo
+    avvio (ne nasce uno nuovo; le copie fatte prima restano dell'originale). Il contrario, **riprendere le copie di un
+    id di prima** (una macchina reinstallata, il purge ha tolto l'id): si scrive a mano, come root, l'id di prima nella
+    lista `also` di `machine-id.json` e si riavvia OmniaCLI; da lì quelle copie sono di questa macchina (righe,
+    rotazione, Elimina, Riporta qui). L'id di prima si legge nei fatti di una copia (`offsitefacts.read` con la chiave
+    della destinazione). Una pagina o un'azione REST/MCP per farlo («Prendi le copie di un'altra macchina…», con l'elenco
+    degli id trovati nei fatti e quante copie ha ognuno, solo admin della macchina, nel registro) è lavoro di circa
+    0,5 g: non è in questa fetta.
 - **Resta per le fette dopo.** Il centrale e le macchine ferme (fette 4-6), i caricati in `_uploads/` (fetta 7), la
   prova della prima domenica (fetta 8). Una destinazione che smette di rispondere si vede al prossimo rinnovo
   dell'elenco (≤ 10 minuti). Le copie fatte dal rilascio di prima dopo `facts_since` (un ritorno indietro) non hanno

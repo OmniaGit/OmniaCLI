@@ -216,13 +216,15 @@ async def test_a_copy_of_another_machine_is_never_brought_nor_deleted(client, en
     # with the box, it is refused, and nothing of it deleted there
     resp = await client.post("/api/servers/srv/production/backups/delete", headers=POST,
                              json={"file": theirs, "offsite": True})
-    assert resp.status_code == 400 and "another machine" in resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "failed" and "not of this machine" in job["error"]
     assert (there / (theirs + destinations.SUFFIX)).is_file()
     # its own, with the box: the copy and its facts go, the access log says it
     [own] = [r["file"] for r in data["rows"] if r.get("file")]
     resp = await client.post("/api/servers/srv/production/backups/delete", headers=POST,
                              json={"file": own, "offsite": True})
-    assert resp.status_code == 200 and resp.json()["offsite"] == [NAME], resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success" and job["result"]["offsite"] == [NAME], job["lines"]
     assert not (there / (own + destinations.SUFFIX)).exists()
     assert not (there / (own + destinations.SUFFIX + offsitefacts.FACTS)).exists()
     assert not (settings.backup_dir / "srv" / "production" / own).exists()

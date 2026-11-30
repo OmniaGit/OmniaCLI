@@ -21,6 +21,7 @@ import asyncio
 import datetime
 import json
 import os
+import re
 import secrets
 import tempfile
 from pathlib import Path
@@ -39,27 +40,49 @@ MAX_FACTS = 4 << 20
 
 
 class Unreadable(JobFailed):
-    """Facts that do not open with the destination's key: never this machine's (its own open with it), so another
-    machine's sharing the folder with another key."""
+    """Facts that do not open with the destination's key (never this machine's: its own open with it, so another
+    machine's sharing the folder with another key), or that are not the ones of their copy (bound)."""
+
+
+class IdentityError(Exception):
+    """The machine's id is there but cannot be read: never replaced by a new one (every copy made before would become
+    another machine's, kept for good); the copies and the rotation stop with the reason until it is mended."""
+
+
+ID = re.compile(r"[0-9a-f]{32}")
 
 
 def identity(state_dir: Path) -> dict:
-    """{id, facts_since} of this machine, made the first time (mode 600)."""
+    """{id, facts_since, also} of this machine, made the first time (mode 600). also: ids of before this machine
+    takes as its own, written there by hand (a machine installed again whose copies carry its id of before: README,
+    «The facts of each copy»). IdentityError when the file is there and is not one: it is never written again."""
     path = state_dir / IDENTITY
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("id"), str) and len(data["id"]) == 32:
-            return {"id": data["id"], "facts_since": str(data.get("facts_since") or "")}
-    except (OSError, ValueError):
-        pass
+    if path.exists() or path.is_symlink():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise IdentityError(f"{path} cannot be read ({exc}): this machine's id is not replaced; mend the file "
+                                "or move it away for a new id") from None
+        if not isinstance(data, dict) or not ID.fullmatch(str(data.get("id") or "")):
+            raise IdentityError(f"{path} holds no id of 32 hex characters: this machine's id is not replaced; mend "
+                                "the file or move it away for a new id")
+        also = data.get("also") if isinstance(data.get("also"), list) else []
+        return {"id": data["id"], "facts_since": str(data.get("facts_since") or ""),
+                "also": [str(a) for a in also if ID.fullmatch(str(a)) and a != data["id"]]}
     data = {"id": secrets.token_hex(16), "facts_since": destinations.now()}
     state_dir.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(data, fh)
-    os.replace(tmp, path)
-    return data
+    try:
+        # never over a file that came meanwhile
+        os.link(tmp, path)
+    except FileExistsError:
+        return identity(state_dir)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {**data, "also": []}
 
 
 def is_facts(name: str) -> bool:
@@ -133,4 +156,17 @@ async def read(dest: destinations.Destination, folder: str, copy: str) -> dict |
             data = json.loads(plain.read_text(encoding="utf-8"))
         except (pullcrypto.PullerCryptoError, ValueError):
             raise Unreadable(f"The facts of {copy} do not open with the key of {dest.name}") from None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if not bound(data, folder, copy):
+        raise Unreadable(f"The facts beside {copy} are of another copy ({str(data.get('file'))[:80]} of "
+                         f"{str(data.get('server'))[:40]}/{str(data.get('role'))[:20]}): not its facts")
+    return data
+
+
+def bound(facts: dict, folder: str, copy: str) -> bool:
+    """Whether facts are the ones of copy in folder (<server>/<role>): their file and their instance; facts moved or
+    copied beside another copy are not its facts."""
+    server, _, role = folder.rpartition("/")
+    return (str(facts.get("file") or "") + destinations.SUFFIX == copy and str(facts.get("server") or "") == server
+            and str(facts.get("role") or "") == role)

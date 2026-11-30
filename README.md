@@ -2923,8 +2923,20 @@ than 5 s, and a destination that does not answer is one row (*<name> does
 not answer*). The head of the Backups page has the filter *N productions
 with their last backup only on the machine*. *Delete…* on a backup with a
 copy off site has the box *also the copy in <destination>* (not ticked;
-admins of the machine only), which deletes the copy and its facts when
-they are this machine's. `GET /api/v1/instances/{server}/{role}/backups`
+admins of the machine only): a job that first reads whose every copy is,
+deletes nothing when one is not this machine's, then deletes copy by
+copy, each one in the access log as it goes. Whose each copy is, is read
+once in the background after a listing and kept in
+`/var/lib/omniacli/offsite-owners.json`: a copy of another machine is
+never a row here. **The machine's id is never replaced**: a
+`machine-id.json` that cannot be read stops the copies, the rotation and
+the deletions off site until it is mended. A **cloned machine** (a VM
+image, a disk restored elsewhere) carries the same id: move
+`machine-id.json` away on the clone before its first start, or the two
+rotate each other's copies of a server of the same name. A machine
+installed again (the purge removed its id) takes back the copies of its id
+of before by adding that id, by hand as root, to the list `also` of
+`machine-id.json` and restarting OmniaCLI. `GET /api/v1/instances/{server}/{role}/backups`
 and MCP `list_backups` give the same `places`. **Never
 refused**: a production without a destination makes its backup, the job
 ends *with warnings* (*No off-site copy: …*) and the production is one
