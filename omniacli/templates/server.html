@@ -95,6 +95,11 @@
               title="Choose the repositories to pull">{{ icon("github") }}{{ pull_label }}</button>
       <button type="button" {{ off }} data-pull='{{ dict(pull_choices[inst.key], url=base ~ "/pull-restart", title="Pull, deploy and restart " ~ inst.key, note=package_note | trim) | tojson }}'
               title="Choose the repositories to pull, then deploy and restart">{{ icon("github") }}{{ pull_label }} + restart</button>
+      {% elif not inst.repositories and not inst.package %}
+      {# nothing to pull: a pull would do nothing, Restart is the button beside #}
+      {% set no_pull = "No git repository and no package for this instance: add one with Edit on the Servers page" %}
+      <button type="button" disabled title="{{ no_pull }}">{{ icon("github") }}{{ pull_label }}</button>
+      <button type="button" disabled title="{{ no_pull }}">{{ icon("github") }}{{ pull_label }} + restart</button>
       {% else %}
       <form method="post" action="{{ base }}/pull"
             {% if inst.package %}onsubmit='return confirm({{ (pull_label ~ " " ~ inst.key ~ "?" ~ package_note) | tojson }})'{% endif %}>
