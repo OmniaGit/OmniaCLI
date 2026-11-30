@@ -353,6 +353,24 @@ class InstanceHistory:
         return {"files": len(files), "days": sum(1 for n in files if DAY_FILE.fullmatch(n)),
                 "bytes": sum(len(t.encode()) for t in files.values())}
 
+    def starting(self, key: str, arrived: bool) -> bool:
+        """The instance of key is about to start here after it ran on another machine: where this machine read its
+        log goes (arrived False: its next read is a first one, from the end of the container there now), or, with
+        no container there yet (arrived True), its log is read from the start of the one that comes (ARRIVED). Its
+        spans and hours not finished yet stay. Whether this machine knows where to read now."""
+        path = self.folder(key) / CURSOR_FILE
+        with _WRITING:
+            try:
+                cursor = _object(path.read_text(encoding="utf-8"))
+            except OSError:
+                cursor = {}
+            if arrived and any(cursor.get(k) for k in ("container", "inode")):
+                return True
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _write_whole(path, _dumps({"spans": cursor.get("spans") or {}, "hours": cursor.get("hours") or {},
+                                       "reached": cursor.get("reached") or 0, **({ARRIVED: 1} if arrived else {})}))
+        return False
+
     def drop(self, key: str) -> None:
         """The history of key gone from this machine (it went with its instance to another)."""
         folder = self.folder(key)

@@ -230,3 +230,22 @@ async def test_the_stopped_copy_of_an_instance_that_left_is_not_measured(two, ac
     assert measured(KEY) is False
     host_it(two, env["settings"], state="placed")
     assert measured(KEY) is True and measured("acme-odoo/staging") is False
+
+
+def test_an_instance_about_to_start_here_reads_its_log_from_where_it_starts(tmp_path):
+    """Before it starts here: where this machine read before goes (a stopped copy's container: the next read is a
+    first one, from its end); with no container to read yet, the one its start makes is read from its start."""
+    history = InstanceHistory(tmp_path / "lab3")
+    path = history.folder(KEY) / instancelog.CURSOR
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"container": "a" * 64, "inode": 3, "pos": 99, "spans": {"1": {"rq": 2}}}))
+    assert history.starting(KEY, False) is False
+    assert json.loads(path.read_text()) == {"spans": {"1": {"rq": 2}}, "hours": {}, "reached": 0}
+    # the first read found a container (its end): that is where the reading goes on
+    path.write_text(json.dumps({"container": "b" * 64, "inode": 4, "pos": 7}))
+    assert history.starting(KEY, True) is True and json.loads(path.read_text())["pos"] == 7
+    # none found: the one that comes is read from its start
+    path.write_text(json.dumps({"state": "unreadable", "spans": {"1": {"rq": 2}}}))
+    assert history.starting(KEY, True) is False
+    assert json.loads(path.read_text())[instancemonitor.ARRIVED] == 1
+    assert oct(path.stat().st_mode & 0o777) == "0o600"

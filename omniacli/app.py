@@ -5594,6 +5594,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job.log(f"Its monitor's history came with it: {came['days']} days ({came['bytes'] >> 10} KB)")
         return True
 
+    async def monitor_starts_here(inst: Instance) -> None:
+        """inst is about to start here after it ran on another machine (AD-019 slice 5): its log is read from the
+        end of the container it has here now (a stopped copy of before: what it wrote then is counted already), or,
+        with none yet, from the start of the one its start makes, so nothing it writes here is lost."""
+        key = inst.key
+        try:
+            async with instance_log.lock(key):
+                await asyncio.to_thread(instance_history.starting, key, False)
+            with contextlib.suppress(Exception):  # no container yet: the reading says so, and the next falls back
+                await asyncio.wait_for(instance_log.read(inst), instancelog.BEGIN_READ)
+            async with instance_log.lock(key):
+                await asyncio.to_thread(instance_history.starting, key, True)
+        except (OSError, ValueError) as exc:
+            _logger.warning("The monitor of %s does not know where its log starts here: %s", key, exc)
+
     async def monitor_left(job, key: str) -> None:
         """The monitor's history of key gone from here: it went with its instance (AD-019 slice 5)."""
         async with instance_log.lock(key):
@@ -27910,6 +27925,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 job.log(f"Its crons switched off before it starts ({len([i for i in ids.split(',') if i])}): they "
                         "come back once its names lead here")
                 began = time.monotonic()
+                await monitor_starts_here(inst)
                 await ops.run(job, workspaceops.compose(inst.restart.service, "start"), timeout=workspaceops.HELPER_TIMEOUT)
                 if not await zerodowntime.answers(opts.http_port, MOVE_START_WAIT):
                     raise JobFailed(f"{server} did not answer /web/login within {MOVE_START_WAIT} s here")
@@ -28559,6 +28575,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         MOVE_START_WAIT s: (the ids, its seconds)."""
         inst = settings.servers[name].production
         opts = inst.options
+        await monitor_starts_here(inst)
         code, out = await ops.capture(inst.restart.command("crons", opts.db_service, opts.database, "off"),
                                       timeout=workspaceops.HELPER_TIMEOUT)
         if code:
