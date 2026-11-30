@@ -71,20 +71,31 @@ AGENT_RELAY = "agent-relay"
 PROBE = "omniacli-monitor"
 # the causes of an instance read in its log that are told (Carlo, 26/11/2026: at once, grouped by cause); an
 # instance leaves a cause after CAUSE_CLEAR rounds of the log (5 minutes each) without it
-ALERTED_CAUSES = ("slow", "errors", "killed", "mail")
+ALERTED_CAUSES = ("slow", "errors", "killed", "mail", "space")
 CAUSE_CLEAR = 3
 CAUSE_SUBJECT_ONE = {"slow": "{key} is slow", "errors": "{key} fails requests",
-                     "killed": "{key} had workers stopped for memory", "mail": "{key} has mail not sent"}
+                     "killed": "{key} had workers stopped for memory", "mail": "{key} has mail not sent",
+                     "space": "{key} is running out of space"}
 CAUSE_SUBJECTS = {"slow": "{n} instances are slow", "errors": "{n} instances fail requests",
-                  "killed": "{n} instances had workers stopped for memory", "mail": "{n} instances have mail not sent"}
+                  "killed": "{n} instances had workers stopped for memory", "mail": "{n} instances have mail not sent",
+                  "space": "{n} instances are running out of space"}
 CAUSE_HEADS = {"slow": "Slow: half the requests over 1 s, or 1 in 20 over 3 s, in the last 15 minutes.",
                "errors": "Failed requests: over 1% of them ended with an error, in the last 15 minutes.",
                "killed": "Workers stopped for memory in the last 15 minutes: who was on them got an error.",
-               "mail": "Mail not sent in the last 24 hours: Odoo keeps it in its queue, in exception."}
+               "mail": "Mail not sent in the last 24 hours: Odoo keeps it in its queue, in exception.",
+               "space": "Space: the disk that holds the instance is over its warning, or full within 14 days by the "
+                        "forecast."}
 CAUSE_LINES = {"slow": "{key}: half within {median} s, 1 in 20 over {p95} s ({requests} requests)",
                "errors": "{key}: {percent}% failed ({failed} of {requests})",
                "killed": "{key}: {count} workers stopped",
-               "mail": "{key}: {count} not sent, {reason}"}
+               "mail": "{key}: {count} not sent, {reason}",
+               "space": "{key}: the disk at {percent}% (warning at {threshold}%)"}
+# the line of the cause space by what it says (instancespace.space_causes): the day the disk is full and what grows,
+# or the disk over its warning; the sizes in MB, the day as ISO (an e-mail has no reader's language for a date)
+SPACE_LINES = {"database": "{key}: the disk will be full by {date}: the database grows {size} MB a day",
+               "attachments": "{key}: the disk will be full by {date}: the attachments grow {size} MB a day",
+               "disk": "{key}: the disk will be full by {date} at the pace of the last days",
+               "over": CAUSE_LINES["space"]}
 # the reason of the mail not sent, by the fixed class of its failure (composehelper.MAIL_CLASSES): never its text
 MAIL_REASONS = {"smtp_auth": "the mail server refuses the login", "smtp_connect": "the mail server does not answer",
                 "smtp_refused": "the mail server refuses the messages", "recipient": "addresses of recipients not valid",
@@ -97,6 +108,13 @@ def _cause_numbers(cause: dict) -> dict:
     found = {k: cause.get(k) for k in ("median", "p95", "requests", "percent", "failed", "count")}
     if cause.get("kind") == "mail":
         found["reason"] = MAIL_REASONS.get(cause.get("reason"), MAIL_REASONS["other"])
+    if cause.get("kind") == "space":
+        # the percent whole: an e-mail's number has no reader's decimal mark
+        found.update(percent=round(cause["percent"]) if cause.get("percent") is not None else None,
+                     threshold=cause.get("threshold"), date=cause.get("full"),
+                     size=round((cause.get("per_day") or 0) / 1_000_000),
+                     line=("over" if not cause.get("full") else "disk" if cause.get("by") == "disk"
+                           else cause.get("grows") if cause.get("grows") in SPACE_LINES else "attachments"))
     return found
 
 
@@ -255,7 +273,8 @@ class Monitor:
             listed = sorted(keys)
             subject = CAUSE_SUBJECTS[kind].format(n=len(listed)) if len(listed) > 1 else \
                 CAUSE_SUBJECT_ONE[kind].format(key=listed[0])
-            lines = [CAUSE_LINES[kind].format(key=key, **entry[key].get("cause", {}))
+            lines = [(SPACE_LINES.get(entry[key].get("cause", {}).get("line"), CAUSE_LINES[kind]) if kind == "space"
+                      else CAUSE_LINES[kind]).format(key=key, **entry[key].get("cause", {}))
                      + (" " + NEW_MARK if key in entered and len(listed) > 1 else "") for key in listed]
             text = "\n".join([CAUSE_HEADS[kind], *lines])
             await notify.send(self.settings.options, recipients,
