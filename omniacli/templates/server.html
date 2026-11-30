@@ -1684,7 +1684,9 @@ dialog.sd { --dialog-w: 560px; }
   // the space's sizes in decimal units (3,2 GB, 180 MB) and a day of the forecast (9/12)
   const bytes = (b) => b === null || b === undefined ? "—" : Math.abs(b) >= 1e9 ? `${num(b / 1e9, 1)} GB`
     : Math.abs(b) >= 1e6 ? `${num(b / 1e6, Math.abs(b) >= 1e7 ? 0 : 1)} MB` : `${num(b / 1e3, 0)} kB`;
-  const dayOf = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(LANG, {day: "numeric", month: "numeric"});
+  // the year said when it is not this one: «22/11» of 16 years on is not this November
+  const dayOf = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(LANG, {day: "numeric", month: "numeric",
+    ...(iso.slice(0, 4) !== String(new Date().getFullYear()) ? {year: "numeric"} : {})});
   const buttons = [...box.querySelectorAll("[data-period]")];
   let period = "24h", timer = null, busy = false, lastCauses = "";
   try { const kept = sessionStorage.getItem(KEY); if (PERIODS.includes(kept)) period = kept; } catch (e) { /* no storage: 24 hours */ }
@@ -2034,7 +2036,8 @@ dialog.sd { --dialog-w: 560px; }
       const svg = fold.querySelector('[data-mon-chart="space"]');
       const date = (t) => new Date(t * 1000).toLocaleDateString(LANG, {day: "numeric", month: "numeric"});
       OmniaCharts.draw(svg, points, "database", {gap: 86400 * 2.5, from: points[0].t, to: data.now, when: date,
-        format: (v) => v.toFixed(v < 10 ? 1 : 0), unit: " GB", lines: [{cls: "c2", value: (p) => p.attachments}],
+        // under 1 GB two decimals: an axis of 0.0 and 0.0 says nothing
+        format: (v) => v.toFixed(v === 0 ? 0 : v < 1 ? 2 : v < 10 ? 1 : 0), unit: " GB", lines: [{cls: "c2", value: (p) => p.attachments}],
         tip: (p) => `${M.spaceDatabase} ${bytes(p.database * 1e9)} · ${M.spaceAttachments} ${bytes(p.attachments * 1e9)}`});
       const last = s.points[s.points.length - 1];
       svg.setAttribute("aria-label", fill(M.spaceLabel, {key, database: bytes(last.database), attachments: bytes(last.attachments), date: date(last.t)}));
