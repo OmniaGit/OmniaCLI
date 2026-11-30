@@ -3019,8 +3019,41 @@ or changed ends the connection before its end, a download failed, never a
 whole file. Only the central panel's admins; every listing and download is
 in its access log with `on_behalf`. REST `GET /api/v1/links/{name}/copies`
 and MCP `link_offsite_copies` say the same rows (`answers: true` and no rows
-while the machine answers). Restoring such a copy onto another server
-is not in this release yet.
+while the machine answers). Whether the machine answers is its
+`/api/info`, for the list as for the download: a machine whose list fails
+but that answers has no such rows. A token limited to some servers never
+reaches them, nor a machine's destinations kept here.
+
+**Restored on another machine** (AD-016 §16.6). **Restore into a new
+instance…** on such a row (or on a row of a machine that answers, when its
+destinations are kept here and the backup has a copy off site) has a
+**Server** field on the central panel: the backup's machine first (with
+«does not answer» when it does not), then every other linked machine, each
+one asked and disabled with its reason (no template of the backup's Odoo
+version, no workspace that can hold it, an older OmniaCLI, a link without the
+admin role there, «does not answer»). On another machine the backup becomes a
+new instance only (a staging is made beside its production). The central
+panel opens the facts of the copy (a few KB, with the key it keeps) and sends
+them to the machine chosen, inside an internal request for its admin link
+only (`POST /api/offsite/v1/restore`, refused by the proxy with 404): the
+machine makes the plan of today from them (Odoo's version, the modules, the
+room, which counts the encrypted copy too), with nothing in its import area.
+**Create the instance** sends the same request with the destination whole in
+its body: the machine keeps it in the job's memory only (never in its
+`destinations.yaml`, never in a log; rclone gets it in a command's
+environment), and the job's first step, «Bring the backup from
+*destination*», brings the copy into a folder of its own in the workspace's
+import area (`.offsite-<job>`), decrypts it, checks its SHA-256 and size
+against the facts, then makes the instance as today; the folder goes at the
+end, whatever the end. The bytes never pass through the central panel nor
+from the backup's machine. If the machine restarts in the middle, the job
+fails with «OmniaCLI on this machine restarted before the end: … Try again
+from the central panel». A backup only on its machine is not restored
+elsewhere (the option says why). The central panel's access log has who asked,
+the machine of the copy and the one it went to; the machine's has the link,
+`on_behalf`, the destination and the file. REST `POST
+/api/v1/links/{name}/copies/restore` and MCP `restore_offsite_copy`
+(`dry_run` true: the machines and the plan; false with `target`: the job).
 
 ### Instances and Backups of every machine
 

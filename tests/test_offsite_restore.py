@@ -202,6 +202,12 @@ async def test_a_restart_of_the_machine_in_the_middle_fails_the_job(elsewhere):
     assert folder.exists()
     elsewhere.machine_app.state.jobs.get(job_id).status = "failed"
     assert f"acme/{folder.name}" in elsewhere.machine_app.state.imports_swept() and not folder.exists()
+    # the name the workspace kept for it is freed at the start after the restart: the same name may be asked again
+    assert job.result.get("reserved") == "acme-mid" and "acme-mid" in elsewhere.m.workspaces["acme"].servers
+    running = elsewhere.machine_app.state.jobs
+    running.jobs[job_id] = job
+    assert await elsewhere.machine_app.state.offsite_restore_freed() == ["acme-mid"]
+    assert "acme-mid" not in elsewhere.m.workspaces["acme"].servers and "reserved" not in job.result
     elsewhere.hold.set()
 
 

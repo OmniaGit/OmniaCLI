@@ -21586,6 +21586,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if offsite is not None:
                 # a restart of this machine before the end fails the job with its reason: the credentials are gone
                 job.result["if_interrupted"] = offsiterestore.IF_INTERRUPTED
+                # the name its workspace keeps for it: freed after a restart (offsite_restore_freed)
+                job.result["reserved"] = server
                 jobs.save(job)
                 try:
                     path = await offsite["fetch"](job)
@@ -21610,6 +21612,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 if offsite is not None:
                     offsite["done"](job)
             job.result.pop("if_interrupted", None)
+            job.result.pop("reserved", None)
             job.result.update(server=server, port=made.production.options.http_port)
             job.log(f"{server} is made from {file}" + (", neutralized" if neutralize else ""))
 
@@ -21857,8 +21860,33 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     app.state.imports_swept = imports_swept
 
+    async def offsite_restore_freed() -> list[str]:
+        """The names the workspaces kept for restores from a copy off site that a restart of OmniaCLI failed (their
+        job's result says it, reserved) and that are no server: freed, so that «Try again from the central panel» may
+        use the same name (lab4, 30/11/2026: acme-mid stayed in the workspace after the restart)."""
+        freed = []
+        for job in list(jobs.jobs.values()):
+            name = job.result.get("reserved") if isinstance(job.result, dict) else None
+            if job.status != "failed" or job.error != offsiterestore.IF_INTERRUPTED or not isinstance(name, str):
+                continue
+            if name not in settings.servers and any(name in ws.servers for ws in settings.workspaces.values()):
+                await rename_in_workspaces(name, None)
+                freed.append(name)
+                access_log.record("action", "system", "", "", f"{name}: the name kept for the job {job.id} freed, "
+                                  "its restore from a copy off site failed with a restart", context=False)
+            job.result.pop("reserved", None)
+            jobs.save(job)
+        return freed
+
+    app.state.offsite_restore_freed = offsite_restore_freed
+
     async def imports_sweep() -> None:
-        """imports_swept when OmniaCLI starts and each hour."""
+        """imports_swept when OmniaCLI starts and each hour (and, at the start, the names of restores a restart
+        failed freed)."""
+        try:
+            await offsite_restore_freed()
+        except Exception:  # noqa: BLE001 - the start goes on; the access log says what was freed
+            _logger.exception("the names of the restores failed by a restart not freed")
         while True:
             try:
                 await asyncio.to_thread(imports_swept)

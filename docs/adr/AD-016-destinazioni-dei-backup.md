@@ -677,6 +677,93 @@ Fetta 5, «Una macchina ferma», sul ramo `ad016-s5-stopped` da `19f0749` (fette
   che apre la copia e i fatti controllati; il corpo della richiesta alla macchina che riceve li porta (vincolo 6), e il
   suo uso va nel registro come qui.
 
+## Com'è nel codice (fetta 6)
+
+Fetta 6, «Il ripristino altrove», sul ramo `ad016-s6-restore` da `b0922e3` (fette 2-5 non ancora in
+`carlo_dev_2026`). Prima, la revisione della fetta 5 (commit suo, `tests/test_offsite_stopped_review.py`, 4 test rossi
+su `b0922e3`):
+- una copia più grande sotto il nome di un backup non arriva mai alla dimensione detta prima del controllo dello
+  SHA-256 (i pezzi prima dell'ultimo sono sempre meno della dimensione dei fatti: un ultimo pezzo di una copia intera
+  non è mai vuoto, `pullcrypto.encrypt_file`);
+- la lista decide «ferma» con `/api/info`, come lo scarico e REST (`probe_link` accanto all'elenco, `STOPPED_PROBE`
+  3 s): una macchina la cui lista fallisce ma che risponde non ha righe «Macchina ?»;
+- un token limitato ad alcuni server non arriva alle copie né alle destinazioni tenute (`kept_refusal`);
+- quello che rclone dice di una copia nomina la destinazione, mai host, cartella o impostazioni
+  (`offsitestopped.hidden`, anche per l'errore di `rclone obscure`).
+
+- **Il modulo.** `offsiterestore.py`: la route interna (`API` = `/api/offsite/v1/restore`), i fatti che la macchina
+  prende (`checked_facts`), il piano dai fatti (`info_of`, la forma di `dumpinfo.read`), la destinazione nel corpo
+  (`carried`, `taken`), la cartella del job (`FOLDER_PREFIX`) e il motivo di un riavvio (`IF_INTERRUPTED`). I fatti
+  di una copia dicono in più `unpacked`, `dump` ed `extensions` (`offsitefacts.of_backup`): lo spazio e pgvector del
+  piano; una copia di prima li ha senza, e lo spazio si stima dalla sua dimensione.
+- **Sul centrale** (`offsite_restore_act`, solo i suoi admin, `kept_refusal`). `GET /api/offsite-restore`: i fatti
+  aperti con `offsitestopped.facts_of` (la chiave di adesso o una superata), mandati a ogni altro collegamento in
+  parallelo (`PLAN_WAIT` 3 s ciascuno) o a quello scelto; ogni macchina con il suo motivo (nessun template di quella
+  versione di Odoo, nessun workspace che la tiene, OmniaCLI più vecchio: 404, collegamento non admin: 403, «non
+  risponde»); scelta la prima che la tiene. `POST /api/offsite-restore`: la stessa richiesta senza prova a vuoto, con
+  la destinazione intera nel corpo (`carried`); la risposta dice il job e il suo indirizzo
+  (`/links/<macchina>/jobs/<id>`). Nel registro del centrale chi l'ha chiesto, la macchina della copia, quella che
+  la riceve e il job, con `on_behalf`.
+- **Sulla macchina che riceve** (`offsite_restore_here`): solo il collegamento admin del centrale
+  (`offsite_link_only`), 404 dal proxy (`api/offsite`). Il piano è `restore_new` con `offsite` (i fatti al posto del
+  dump: niente nell'area di import, lo spazio conta anche la copia cifrata). La creazione: la destinazione presa dal
+  corpo e controllata come `destinations.yaml` (`parse_destination`), tenuta solo nella chiusura del job e tolta
+  appena la copia è qui. Il primo passo, «--- Bring the backup from <destinazione>» («Porta il backup da …»), è
+  `destinations.fetch` in `.offsite-<job>` dell'area di import del workspace (700), poi SHA-256 e dimensione contro
+  i fatti, poi `dump_info` del file vero (la versione deve essere quella dei fatti) e i passi di oggi; la cartella
+  se ne va alla fine, qualunque fine; una copia che non va il nome riservato nel workspace torna libero
+  (`rename_in_workspaces`). Nel registro della macchina il collegamento, `on_behalf`, la destinazione e il file.
+- **Il riavvio.** Il job scrive `if_interrupted` nel suo risultato (`JobManager.save`): al riavvio `_load` lo
+  chiude «failed» con «OmniaCLI on this machine restarted before the end: the credentials of the destination were
+  in this job's memory only and are gone. Try again from the central panel» («… Riprova dal centrale»). La pulizia
+  dell'area di import toglie le cartelle `.offsite-*` dei job finiti.
+- **La pagina.** Nel dialogo «Ripristina in un'istanza nuova…» il campo **Server** (UX-016 §8), solo sul centrale
+  per i suoi admin (`restore_links`: i collegamenti con le destinazioni tenute, almeno due collegamenti), per le
+  righe di una macchina collegata: la macchina del backup per prima («non risponde» se è ferma), poi le altre, chieste
+  e spente col loro motivo; un backup solo sulla macchina, o di una macchina le cui destinazioni non sono tenute qui,
+  ha le altre spente col motivo. Su un'altra macchina la staging è spenta («La produzione è su lab3, che non
+  risponde: fanne un'istanza nuova su un altro server.» o «solo sul server della sua produzione»), il piano dice
+  da dove arriva il file. Le righe di una macchina ferma hanno «Ripristina…» acceso.
+- **REST e MCP.** `POST /api/v1/links/{name}/copies/restore`, `restore_offsite_copy` (`dry_run` vero: le
+  macchine e il piano; falso con `target`: il job).
+- **Riporta qui** (§16.6 punto 5) era già della fetta 3: `remote_backup_fetch` legge la destinazione dall'elenco e
+  dalle ricevute, non dalla pianificazione.
+- **Prova.** `tests/test_offsite_restore.py` (9 test; il file non si carica su `b0922e3`).
+- **Il lab (30/11/2026)**, col codice del ramo su lab3 e lab4. Il centrale è il pannello del worktree su
+  127.0.0.1:8197, collegato con ruolo admin a lab3 e lab4 attraverso due tunnel SSH di questo PC
+  (`ServerAliveInterval` 2 s: un tunnel muore con la sua macchina). lab3 è la macchina ferma, lab4 quella che
+  riceve. Un SFTP usa e getta (`s6-sftp-a`, 172.30.0.31 sulla rete `omnia-lab`) è `sftp-a`, predefinita di lab3;
+  lab4 senza predefinita. Odoo 19 vero su `acme-odoo` di lab3, con 1,5 GB a caso nel filestore: backup da 1,5 GB.
+  - **La coda (fetta 2) su Odoo vero**, con rclone di lab3 a 15 MB/s (`RCLONE_BWLIMIT`, una linea lenta: senza, la
+    copia di 1,5 GB dura 10 s, meno di un aggiornamento). Tre aggiornamenti (un modulo installato in produzione, con
+    il backup prima): senza copia in corso 35 s e 47 s (il primo, senza limite di banda, 41 s); con la copia del
+    backup del primo in corso 41 s, finito mentre la copia girava ancora (103 s, finita 59 s dopo), nessuna attesa di
+    lock; il backup dell'aggiornamento 35 s contro 29 e 34 s senza copia. Ogni copia è un job suo, una alla volta (la
+    seconda in coda finché la prima finisce). Con `s6-sftp-a` fermo (`docker stop`): due backup automatici riusciti,
+    due copie fallite, 1 voce `offsite_failed` della campanella (chiave sul momento della prima), «Se fallisce,
+    avvisa» provato una volta sola (senza SMTP: «not notified»); SFTP di nuovo su, la copia dopo riesce e la voce se
+    ne va in meno di 2 minuti. Su lab4 (nessuna destinazione) «Backup adesso» finisce «con avvisi»: «No off-site
+    copy: acme-odoo/production has no destination and the server has no default one».
+  - **Criterio 7** con `docker stop lab3`: la riga «lab3 non risponde (connessione non riuscita…): qui ci sono le sue
+    4 copie fuori sede, lette da sftp-a.» in 0,12-0,26 s dall'apertura della pagina (il tunnel morto rifiuta subito);
+    4 righe «Macchina ?», 0 «Elimina…»; Scarica dal browser: 1.503.251.304 byte, SHA-256 uguale al file di lab3
+    letto prima di fermarla; 0 file nuovi nella cartella del centrale e in `/tmp`.
+  - **Criterio 8**, con lab3 ferma: il campo Server con «lab3 · non risponde» spento e lab4 scelto; la staging spenta
+    con «La produzione è su lab3, che non risponde: fanne un'istanza nuova su un altro server.»; il piano in 0,39 s
+    (Odoo 19.0, 38 moduli, «Il file arriva da sftp-a nel job: 1,4 GB…», spazio 7 GB), 0 file nell'area di import di
+    lab4; a 390 px `scrollWidth` 390. «Crea l'istanza»: il job su lab4, primo passo «Porta il backup da sftp-a»,
+    «il suo SHA-256 è quello dei suoi fatti», poi i passi di oggi: 41 s, `acme-back` in funzione (`/web/login`
+    200). La cartella del job sparita alla fine.
+  - **Il riavvio.** `systemctl restart omniacli` su lab4 appena nasce la cartella del job: il job «fallito» con «…
+    Riprova dal centrale»; la cartella tolta all'avvio. Il nome riservato nel workspace restava (`acme-mid`): ora
+    all'avvio si libera (`offsite_restore_freed`, nel registro), e la stessa richiesta dal centrale con lo stesso nome
+    è riuscita (43 s). Il log del job tiene solo le righe salvate prima del riavvio.
+  - **Per valore** (password e chiave di `sftp-a`): 0 file di lab4 (`/var/lib/omniacli`, `/etc/omniacli`,
+    `/var/log`, `/root`, `/tmp`, `/home`, `/var/lib/omniacli-storage`), 0 righe del journal; `destinations.yaml` di
+    lab4 uguale byte per byte. Sul centrale solo `machine-destinations/lab3.json`. Nei registri: sul centrale chi,
+    la macchina della copia, quella che riceve e il job, con `on_behalf`; su lab4 il collegamento `s6central`,
+    `on_behalf` admin, la destinazione e il file.
+
 ## 11. Alternative scartate
 
 - **B. Il centrale fa le copie.** Ogni notte 16 GB passerebbero dal VPS, e senza centrale niente andrebbe fuori sede, contro AD-017 17.4 e AD-018 18.7.1.
@@ -691,8 +778,8 @@ Fetta 5, «Una macchina ferma», sul ramo `ad016-s5-stopped` da `19f0749` (fette
 - I numeri veri di una notte (dimensioni, velocità): l'ipotesi è di UX-016, la misura è la fetta 0.
 - La versione di rclone sulle macchine, e se scrive in place su SFTP e FTP: decide quanto conta il vincolo 3 per le copie di prima.
 - Il tempo di un elenco ricorsivo con 500-1.200 oggetti (copie e fatti): atteso 1-3 s (UX-016 «Non verificato»). Se supera 5 s, la riga della destinazione dice «non risponde» fino alla lettura in background.
-- Che `restore_new` possa fare la prova a vuoto dai soli fatti: oggi legge il dump (`dump_info`). La fetta 6 lo prova.
-- Il criterio 7 con `docker stop` di una macchina vera (lab3/lab4 occupati il 30/11): sui sostituti la macchina uccisa rifiuta subito la connessione; una macchina che non risponde affatto è provata solo nei test (`test_a_machine_that_hangs_has_its_rows_within_seven_seconds`, righe in ≈ 5 s).
+- (Provato dalla fetta 6: il piano di `restore_new` si fa dai fatti; lo spazio di una copia di prima della fetta 6 si stima dalla sua dimensione.)
+- Una macchina che non risponde affatto (la connessione appesa, non rifiutata): provata solo nei test (`test_a_machine_that_hangs_has_its_rows_within_seven_seconds`, righe in ≈ 5 s). Il criterio 7 con `docker stop lab3` (fetta 6) passa da un tunnel SSH che muore con la macchina e rifiuta subito.
 - Il trattamento dei dati: i backup dei clienti in una destinazione dell'integratore e le credenziali delle loro destinazioni sul VPS (16.4) vanno controllati prima di accendere l'interruttore su ber e ridix (UX-016 «Non verificato», AD-018 18.6.7).
 - Che nessuna macchina abbia oggi due server con lo stesso nome nella stessa cartella di una destinazione condivisa: fetta 0.
 
