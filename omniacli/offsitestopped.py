@@ -68,7 +68,7 @@ async def _listed(dest: destinations.Destination, wait: float) -> Listing:
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - a destination that cannot be read is its row, never raised
-        return Listing(error=destinations._hidden(str(exc)[:300] or type(exc).__name__, dest, dest.name))
+        return Listing(error=hidden(str(exc)[:300] or type(exc).__name__, dest))
 
 
 async def list_kept(record: dict, wait: float = LIST_WAIT) -> dict[str, Listing]:
@@ -158,7 +158,9 @@ async def cat(dest: destinations.Destination, folder: str, name: str) -> AsyncIt
 def hidden(text: str, dest: destinations.Destination) -> str:
     """What rclone said with the destination's name in place of where it is: its host, bucket, folder and every
     setting's value (an S3 access key's id among them), never said in an answer or a log (the review of b0922e3)."""
-    words = destinations.places(dest) | {str(v) for v in dest.settings.values() if len(str(v)) >= 3}
+    # its folder too when it has no «/» (places leaves a one-word folder out; here it names where the copies are)
+    words = destinations.places(dest) | {str(v) for v in dest.settings.values() if len(str(v)) >= 3} | \
+        ({dest.path} if len(dest.path) >= 3 else set())
     words.discard(dest.name)
     for word in sorted(words, key=len, reverse=True):
         text = text.replace(word, dest.name)

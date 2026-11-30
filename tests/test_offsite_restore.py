@@ -12,13 +12,16 @@ use in the access log with on_behalf; REST and MCP together."""
 import asyncio
 import hashlib
 import json
+import os
+import sys
 
 import httpx
 import pytest
 
 pytest.importorskip("mcp")  # the restore code is MCP's restore_new_instance
 
-from omniacli import apiv1, destinations, jobs as jobs_mod, offsitefacts, offsiterestore, pullcrypto  # noqa: E402
+from omniacli import (apiv1, destinations, jobs as jobs_mod, offsite, offsitefacts, offsiterestore,  # noqa: E402
+                      offsitestopped, ops, pullcrypto)
 from omniacli.config import LinkTarget, Workspace  # noqa: E402
 from omniacli.jobs import JobFailed  # noqa: E402
 
@@ -51,8 +54,17 @@ async def elsewhere(restoring, stopped, tmp_path, monkeypatch):  # noqa: F811
     asgi = pair.machine.asgi
     pair.down = {"machine.test"}
 
+    pair.bodies = []
+    pair.slow_older = False
+
     async def routed(request):
         pair.machine.asked.append((request.url.path, dict(request.headers)))
+        if request.url.path == offsiterestore.API:
+            pair.bodies.append(json.loads(request.content))
+        if pair.slow_older and request.url.path == "/api/backups" and request.url.host == "machine.test":
+            # an older OmniaCLI that answers its list late: 404 after the listing of the copies started
+            await asyncio.sleep(2.5)
+            return httpx.Response(404, json={"detail": "Not Found"})
         if request.url.host in pair.down:
             raise httpx.ConnectError("Connection refused")
         return await asgi.handle_async_request(request)
@@ -60,18 +72,19 @@ async def elsewhere(restoring, stopped, tmp_path, monkeypatch):  # noqa: F811
     pair.fetched = []
     pair.hold = None
 
-    async def fetch(job, dest, folder, name, local_dir, said=""):
+    async def fetch(dest, folder, name, local_dir):
         pair.fetched.append({"dest": dest, "folder": folder, "name": name, "local_dir": local_dir})
         if pair.hold is not None:
             await pair.hold.wait()
         source = pair.remote.file(dest, folder, name)
         if not source.is_file():
-            raise JobFailed(f"{name}: not found in {said}")
+            raise JobFailed(f"{name}: not found in {dest.name}")
         local_dir.mkdir(parents=True, exist_ok=True)
         target = local_dir / name[:-len(destinations.SUFFIX)]
         pullcrypto.decrypt_file(pullcrypto.parse_key(dest.key), destinations.CONTEXT, source, target)
         return target
-    monkeypatch.setattr(destinations, "fetch", fetch)
+    pair.bring = offsiterestore.bring
+    monkeypatch.setattr(offsiterestore, "bring", fetch)
     pair.yaml_before = m.destinations_file.read_bytes()
     yield pair
 
@@ -276,3 +289,126 @@ def test_the_facts_say_what_a_plan_needs(tmp_path):
     for bad in ({**facts, "sha256": "x"}, {**facts, "major": None}, {**facts, "file": "other.zip"}):
         with pytest.raises(offsiterestore.FactsError):
             offsiterestore.checked_facts(bad, FILE)
+
+
+# --- the review of 1c2e961 -------------------------------------------------------------------------------------------
+
+FAKE_RCLONE = """#!{python}
+import os, shutil, sys
+args = sys.argv[1:]
+if args[0] == "obscure":
+    print("obscured")
+    sys.exit(0)
+# rclone -v says where it is: the remote's folder, the host, the user
+sys.stderr.write("INFO  : sftp://omnia@172.30.0.9:22/vault/sftp-a: connected as omnia to 172.30.0.9\\n")
+src = [a for a in args if a.startswith("omniacli:")][0]
+if os.environ.get("FAKE_FAIL"):
+    sys.stderr.write("ERROR : " + src + ": couldn't connect SSH: dial tcp 172.30.0.9:22: connection refused\\n")
+    sys.exit(1)
+shutil.copyfile(os.path.join(os.environ["FAKE_ROOT"], src.split(":", 1)[1]), args[-1])
+"""
+
+
+@pytest.fixture
+def fake_rclone(elsewhere, tmp_path, monkeypatch):
+    """The real bring with a fake rclone that reads the remote of the tests and says where it is."""
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    (bindir / "rclone").write_text(FAKE_RCLONE.format(python=sys.executable))
+    (bindir / "rclone").chmod(0o755)
+    path = f"{bindir}:{os.environ.get('PATH', '')}"
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setattr(ops, "_ENV", {**ops._ENV, "PATH": path, "FAKE_ROOT": str(elsewhere.remote.root)})
+    monkeypatch.setattr(offsiterestore, "bring", elsewhere.bring)
+    return monkeypatch
+
+
+async def test_the_job_never_says_where_the_destination_is(elsewhere, fake_rclone, restoring):
+    words = ("vault/sftp-a", "172.30.0.9", "omnia@", "omniacli:")
+    create = {"link": "lab4", "destination": "sftp-a", "server": "srv", "file": FILE, "target": "recv",
+              "workspace": "acme", "allow_missing": True}
+    made = await elsewhere.post("/api/offsite-restore", headers=POST, json={**create, "name": "said"})
+    job = await job_of(elsewhere, made.json()["job"])
+    assert job["status"] == "success", job
+    assert any(f"{FILE} is here, decrypted" in line for line in job["lines"])
+    # rclone failing: its error names the destination, never where it is
+    fake_rclone.setattr(ops, "_ENV", {**ops._ENV, "FAKE_FAIL": "1"})
+    failed = await elsewhere.post("/api/offsite-restore", headers=POST, json={**create, "name": "cut"})
+    job2 = await job_of(elsewhere, failed.json()["job"])
+    assert job2["status"] == "failed" and "connection refused" in job2["error"] and "sftp-a" in job2["error"]
+    for found in (job, job2):
+        text = "\n".join(found["lines"]) + str(found["error"])
+        assert not [w for w in words if w in text], text
+    # the jobs' files on the disk of the machine too
+    saved = "".join(p.read_text() for p in elsewhere.m.jobs_dir.glob("*.json"))
+    assert not [w for w in words if w in saved]
+
+
+async def test_a_creation_without_a_machine_reads_nothing(elsewhere, monkeypatch):
+    read = []
+    cat = offsitestopped.cat
+
+    async def counted(dest, folder, name):
+        read.append(name)
+        async for piece in cat(dest, folder, name):
+            yield piece
+    monkeypatch.setattr(offsitestopped, "cat", counted)
+    resp = await elsewhere.post("/api/offsite-restore", headers=POST, json={
+        "link": "lab4", "destination": "sftp-a", "server": "srv", "file": FILE})
+    assert resp.status_code == 400 and "target" in resp.json()["error"]
+    assert read == []
+
+
+async def test_a_listing_that_fails_names_no_place(monkeypatch):
+    dest = destinations.parse_destination("sftp-a", {
+        "kind": "sftp", "path": "kept", "settings": {"host": "10.9.8.7", "user": "omniauser",
+                                                     "pass": "Never-Said-pw-1"}, "key": pullcrypto.new_key()})
+
+    async def failing(d):
+        raise JobFailed("rclone lsjson on sftp-a: omniauser@10.9.8.7: directory kept/srv not found")
+    monkeypatch.setattr(offsite, "list_all", failing)
+    listed = await offsitestopped._listed(dest, 5)
+    assert listed.error and not [w for w in ("omniauser", "10.9.8.7", "kept") if w in listed.error], listed.error
+
+
+async def test_a_restart_before_the_job_runs_frees_the_name_too(elsewhere, restoring):
+    # the job waits for its instance: nothing of it ran, its file says already why a restart fails it
+    lock = elsewhere.machine_app.state.jobs.lock("acme-wait/production")
+    await lock.acquire()
+    try:
+        resp = await elsewhere.post("/api/offsite-restore", headers=POST, json={
+            "link": "lab4", "destination": "sftp-a", "server": "srv", "file": FILE, "target": "recv",
+            "workspace": "acme", "name": "wait", "allow_missing": True})
+        job_id = resp.json()["job"]
+        again = jobs_mod.JobManager(elsewhere.m.jobs_dir).get(job_id)
+        assert again.status == "failed" and again.result.get("reserved") == "acme-wait"
+    finally:
+        lock.release()
+    await job_of(elsewhere, job_id)
+
+
+async def test_a_restart_after_the_instance_was_made_says_to_delete_it(elsewhere):
+    job = jobs_mod.Job(id="20261130-230000-abcdef", title="Create srv from x.zip", instances=["srv/production"],
+                       source="manual: link central (admin)", status="failed", error=offsiterestore.IF_INTERRUPTED,
+                       result={"reserved": "srv"})
+    elsewhere.machine_app.state.jobs.jobs[job.id] = job
+    assert await elsewhere.machine_app.state.offsite_restore_freed() == []
+    assert "srv was made before the restart" in job.error and "delete it" in job.error
+    assert "srv" in elsewhere.m.workspaces["acme"].servers and "reserved" not in job.result
+
+
+async def test_an_older_machine_stops_the_listing_and_says_its_use(elsewhere):
+    elsewhere.down.clear()
+    elsewhere.slow_older = True
+    data = (await elsewhere.get("/api/backups?link=lab4", headers=ADMIN)).json()
+    assert data["older"] and "rows" not in data
+    log = json.dumps(elsewhere.app.state.access_log.recent())
+    assert "started after 2 s without its list and stopped: lab4 answers" in log
+
+
+async def test_the_machines_asked_get_no_id_nor_workspace_of_the_copy(elsewhere):
+    assert (await elsewhere.get(plan_params(), headers=ADMIN)).status_code == 200
+    assert elsewhere.bodies
+    for body in elsewhere.bodies:
+        assert "machine" not in body["facts"] and "workspace" not in body["facts"]
+        assert body["facts"]["database"] == "Acme_Prod" and body["facts"]["sha256"]

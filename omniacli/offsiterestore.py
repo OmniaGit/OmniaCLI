@@ -20,7 +20,12 @@ destination itself, with the settings and the key the central panel gives it for
 
 from __future__ import annotations
 
-from . import destinations, offsitecentral, sqldump
+import asyncio
+import os
+from pathlib import Path
+
+from . import destinations, offsitecentral, offsitestopped, pullcrypto, sqldump
+from .jobs import JobFailed
 
 # the internal route of the machine that receives: its admin link only, refused by the proxy with 404 (api/offsite)
 API = offsitecentral.API + "/restore"
@@ -36,6 +41,12 @@ IF_INTERRUPTED = ("OmniaCLI on this machine restarted before the end: the creden
 # what the plan takes of the facts of a copy (offsitefacts.of_backup), never more
 FACT_KEYS = ("format", "machine", "server", "role", "workspace", "kind", "file", "time", "sha256", "size", "odoo",
              "major", "database", "modules", "filestore", "unpacked", "dump", "extensions")
+
+
+# what the central panel sends of the facts to the machine that receives: what the plan and the checks read. Never
+# the id of the machine of the copy nor its workspace; the database is the new instance's name when none is given
+SENT_FACTS = ("format", "server", "role", "kind", "file", "time", "sha256", "size", "odoo", "major", "database",
+              "modules", "filestore", "unpacked", "dump", "extensions")
 
 
 class FactsError(ValueError):
@@ -89,3 +100,32 @@ def taken(data) -> destinations.Destination:
     """The destination a request carries, checked as destinations.yaml is (ConfigError)."""
     data = data if isinstance(data, dict) else {}
     return destinations.parse_destination(str(data.get("name") or ""), data)
+
+
+async def bring(dest: destinations.Destination, folder: str, copy: str, here: Path) -> Path:
+    """The copy of another machine's backup brought into here and decrypted, as the backup it was. rclone runs without
+    the job (its command line names the destination's folder, its output the host and the user): the job's log says
+    only what this machine does, and an error names the destination, never where it is (offsitestopped.hidden; the
+    review of 1c2e961)."""
+    if not copy.endswith(destinations.SUFFIX) or "/" in copy or copy.startswith("."):
+        raise JobFailed(f"{copy[:80]} is not a copy of a backup")
+    target = here / copy[:-len(destinations.SUFFIX)]
+    sealed = here / f".{copy}"
+    try:
+        source = destinations.remote(dest, folder, copy)
+        try:
+            await destinations.rclone(dest, "copyto", "--retries", "3", "--low-level-retries", "10", source,
+                                      str(sealed), timeout=destinations.COPY_TIMEOUT)
+        except JobFailed as exc:
+            # the remote's whole name first (its folder in it), then every place and setting of the destination
+            raise JobFailed(offsitestopped.hidden(str(exc).replace(source, copy), dest)) from None
+        try:
+            await asyncio.to_thread(pullcrypto.decrypt_file, pullcrypto.parse_key(dest.key), destinations.CONTEXT,
+                                    sealed, target)
+        except pullcrypto.PullerCryptoError:
+            raise JobFailed(f"{copy} does not decrypt with the key of {dest.name}: another key, or the copy is "
+                            "damaged") from None
+        os.chmod(target, 0o600)
+    finally:
+        sealed.unlink(missing_ok=True)
+    return target

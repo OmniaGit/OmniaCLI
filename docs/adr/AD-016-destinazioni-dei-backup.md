@@ -729,6 +729,22 @@ su `b0922e3`):
 - **Riporta qui** (§16.6 punto 5) era già della fetta 3: `remote_backup_fetch` legge la destinazione dall'elenco e
   dalle ricevute, non dalla pianificazione.
 - **Prova.** `tests/test_offsite_restore.py` (9 test; il file non si carica su `b0922e3`).
+- **Dopo la revisione di `1c2e961`** (7 test in più nello stesso file, rossi su `1c2e961`):
+  - il job della macchina che riceve non nomina mai dove sta la destinazione: la copia arriva con
+    `offsiterestore.bring` (rclone senza il job, quindi né la sua riga di comando né la sua uscita nel log), il log dice
+    solo «Porta il backup da <nome>» e la dimensione; un errore passa da `offsitestopped.hidden`, che ora toglie anche
+    una cartella senza «/» e ogni impostazione (utente, id della chiave S3), e prima il nome intero del remoto;
+  - una creazione senza macchina si rifiuta prima di leggere i fatti con le credenziali tenute;
+  - l'elenco di una destinazione che non risponde passa anch'esso da `hidden`;
+  - `if_interrupted` e `reserved` sono nel file del job prima che `submit` risponda: un riavvio in qualunque punto lo
+    chiude «Riprova dal centrale» e libera il nome. Un riavvio dopo che l'istanza è nata **non** la cancella (il suo
+    disco, il suo database): l'errore del job dice di eliminarla prima di richiedere lo stesso nome, o di sceglierne un
+    altro (la più sicura delle due);
+  - una macchina che risponde (anche «più vecchia») ferma l'elenco delle sue copie partito dopo 2 s, e il registro
+    dice che era partito;
+  - alle macchine chieste vanno solo i fatti del piano (`SENT_FACTS`): non l'id della macchina della copia né il suo
+    workspace; il database resta, perché senza nome l'istanza nuova prende il suo (`new_instance_name`) e il piano lo
+    mostra.
 - **Il lab (30/11/2026)**, col codice del ramo su lab3 e lab4. Il centrale è il pannello del worktree su
   127.0.0.1:8197, collegato con ruolo admin a lab3 e lab4 attraverso due tunnel SSH di questo PC
   (`ServerAliveInterval` 2 s: un tunnel muore con la sua macchina). lab3 è la macchina ferma, lab4 quella che

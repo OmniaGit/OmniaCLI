@@ -19754,6 +19754,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                   "elsewhere only with its switch on (Links)", "code": "not_kept"}
         if target_name and target_name not in offsite_restore_targets(link):
             return 404, {"error": f"No other machine {target_name} linked here", "code": "not_found"}
+        if kind == "create" and not target_name:
+            # before the facts are read with the credentials kept here (the review of 1c2e961)
+            return 400, {"error": "target: the machine the instance is made on", "code": "bad_request"}
         what = f"{given['server']}/{role}/{given['file']} of {link} from {given['destination']}"[:200]
 
         def used(text: str, code: int = 200) -> None:
@@ -19771,15 +19774,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             used(f"its facts not read, {text}", 502)
             return 502, {"error": f"The facts of {given['file']} could not be read from {given['destination']}: "
                                   f"{text}", "code": "not_read"}
-        body = {"file": given["file"], "facts": facts, "workspace": given["workspace"], "name": given["name"],
+        # what the plan reads of the facts (offsiterestore.SENT_FACTS): never the id of the machine of the copy nor its
+        # workspace; the database stays, the new instance's name is made of it when none is given (new_instance_name)
+        body = {"file": given["file"], "facts": {k: v for k, v in facts.items() if k in offsiterestore.SENT_FACTS},
+                "workspace": given["workspace"], "name": given["name"],
                 "neutralize": params.get("neutralize", True) is not False,
                 "add_repositories": bool(params.get("add_repositories")),
                 "allow_missing": bool(params.get("allow_missing")),
                 "origin": {"link": link, "server": given["server"], "role": role,
                            "destination": given["destination"]}}
         if kind == "create":
-            if not target_name:
-                return 400, {"error": "target: the machine the instance is made on", "code": "bad_request"}
             code, data = await offsite_restore_ask(settings.link_targets[target_name], me, lang,
                                                    {**body, "dry_run": False,
                                                     "destination": offsiterestore.carried(dest)},
@@ -20094,10 +20098,24 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 probed = await (probing if probing is not None else
                                 probe_link(settings.link_targets[link], me.name, "admin", STOPPED_PROBE))
                 answers = bool(probed.get("ok"))
-            elif probing is not None:
-                probing.cancel()
-            if answers and listing is not None:
-                listing.cancel()
+            else:
+                # its OmniaCLI is older, it answers: neither its /api/info nor the listing goes on
+                for task in (probing, listing):
+                    if task is not None:
+                        task.cancel()
+            if answers or not (stops and why != LINK_LIST_OLDER):
+                if listing is not None:
+                    listing.cancel()
+                    # the listing had started with the credentials kept here: its use said, as every other (the
+                    # review of 1c2e961: none runs unlogged)
+                    kept = sorted(((offsite_store.load(link) or {}).get("destinations") or {}))
+                    access_log.record("read", me.kind, me.name, central_ip(request),
+                                      (f"the copies off site of {link} listed in {', '.join(kept) or 'no destination'} "
+                                       f"with the credentials kept here, started after {STOPPED_AFTER:g} s without "
+                                       f"its list and stopped: {link} answers ({why})")[:300],
+                                      on_behalf=me.name, server=link,
+                                      what="credentials of a linked machine's destinations")
+                listing = None
             if stops and why != LINK_LIST_OLDER and not answers:
                 copies = await stopped_copies(link, me, central_ip(request), why, listing)
                 if copies is not None:
@@ -21584,11 +21602,6 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         async def action(job):
             nonlocal path, folder, info, modules
             if offsite is not None:
-                # a restart of this machine before the end fails the job with its reason: the credentials are gone
-                job.result["if_interrupted"] = offsiterestore.IF_INTERRUPTED
-                # the name its workspace keeps for it: freed after a restart (offsite_restore_freed)
-                job.result["reserved"] = server
-                jobs.save(job)
                 try:
                     path = await offsite["fetch"](job)
                     folder = path.parent
@@ -21618,6 +21631,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
         job = jobs.submit(f"Create {server} from {file}", [f"{server}/production", f"{server}/test"],
                           job_source, action, workspace=ws.name)
+        if offsite is not None:
+            # written before the job runs (nothing awaited since the name was kept): a restart of this machine at any
+            # point fails it with its reason, the credentials being gone, and frees the name (offsite_restore_freed)
+            job.result.update(if_interrupted=offsiterestore.IF_INTERRUPTED, reserved=server)
+            jobs.save(job)
         return {**report, "dry_run": False, "job": job.id, "server": server}
 
     # --- a new instance from a backup of the Backups page (README, Instances and
@@ -21874,6 +21892,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 freed.append(name)
                 access_log.record("action", "system", "", "", f"{name}: the name kept for the job {job.id} freed, "
                                   "its restore from a copy off site failed with a restart", context=False)
+            elif name in settings.servers:
+                # the restart came after the instance was made: it is never deleted by itself (its disk, its
+                # database); the job says it, and what to do before asking the same name again
+                job.error = (f"{job.error}. {name} was made before the restart and holds no restored database: "
+                             f"delete it (its page, Delete…) before trying again with the same name, or choose "
+                             "another name")
+                job.log(f"FAILED: {job.error}")
             job.result.pop("reserved", None)
             jobs.save(job)
         return freed
@@ -22145,7 +22170,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log(f"--- Bring the backup from {dest.name}")
             here = private.backup_folder(offsite_restore_folder(workspace, job.id))
             try:
-                target = await destinations.fetch(job, dest, f"{server}/{role}", copy, here, dest.name)
+                target = await offsiterestore.bring(dest, f"{server}/{role}", copy, here)
             finally:
                 # the credentials leave the job's memory as soon as the copy is here, or is not
                 del dest
@@ -22153,6 +22178,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if sha != facts["sha256"] or target.stat().st_size != facts["size"]:
                 raise JobFailed(f"{file}: its SHA-256 or its size is not the one of its facts (a damaged copy, or "
                                 "another one): not restored")
+            job.log(f"{file} is here, decrypted ({target.stat().st_size} bytes)")
             job.log("its SHA-256 is the one of its facts")
             return target
 
