@@ -1251,8 +1251,8 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         backup destinations of the machine of link (AD-016): on, since when
         and by whom, when they were read last and why not, the destinations
         (name, workspace, kind, the fingerprint of the key, first and last
-        seen) and the keys superseded kept (until when). Never a setting, a
-        secret or a key."""
+        seen) and the keys superseded kept (with the oldest copy at their
+        place: why they are kept). Never a setting, a secret or a key."""
         return await link_destinations(ctx, "status", link)
 
     @server.tool()

@@ -142,7 +142,16 @@ La rotazione gira anche nelle destinazioni di prima dell'istanza, finché la ric
 2. **Interruttore per collegamento, spento di default** («Tieni qui le destinazioni di <m>…», Collegamenti, conferma con il nome, REST e MCP insieme, nel registro). È il «per ber e ridix si richiede prima» di Carlo: si accende su lab1 e lab2 subito, sulle macchine dei clienti dopo il loro sì. Spento, il file sul centrale si cancella.
 3. **Quando si rilegge.** `/api/info` dice in più `offsite_revision`, un hash di predefinita, scelte e destinazioni, senza segreti: un'aggiunta dentro `agent_api` 4 (AD-017 17.2), come `panel`. Il centrale lo legge già ogni 10 minuti e rilegge l'istantanea quando cambia, e subito dopo una scrittura riuscita che passa dal collegamento su destinazioni o scelte (come la rilettura di AD-018 fetta 2). Il ritardo massimo è quindi 10 minuti. Esempio: una destinazione creata sul pannello di lab1 alle 02:55, lab1 che muore alle 03:00, il centrale che non la conosce. Per quel caso c'è la rete: aggiungere la destinazione a mano con la sua chiave (oggi `destination_save` accetta la chiave data).
 4. **Le chiavi che cambiano.** Il centrale non sostituisce: tiene ogni coppia (destinazione, chiave) che ha visto, con l'impronta e l'ultima volta che l'ha vista.
-   - Una chiave superata di una destinazione **della macchina** resta **13 mesi**: la mensile più vecchia ne ha 12.
+   - Una chiave superata di una destinazione **della macchina** resta **finché una copia nel suo posto può
+     servirle** (deciso il 30/11/2026, con la risposta 2 di Carlo: i backup a mano e gli archivi fuori sede non si
+     cancellano mai, quindi nessun tempo fisso la limita; prima era «13 mesi»). Come si sa: l'istantanea dice per ogni
+     destinazione la nascita della copia più vecchia del suo elenco (`places`, dai timbri dei nomi, chiunque l'abbia
+     fatta, dall'elenco in memoria della macchina; nessuna attesa). Tutte le copie fatte con quella chiave sono nate
+     prima che fosse superata (il momento, dall'orologio della macchina): la chiave resta finché nel posto c'è una
+     copia nata allora o prima; se ne va quando il posto non ha copie o solo copie nate dopo. Resta finché nessuno
+     elenca il posto per il centrale (la destinazione tolta sulla macchina) o il suo elenco non è letto. Il limite è
+     il numero di volte che una destinazione si rifà, più lo spegnimento, il collegamento tolto o rivolto a un'altra
+     macchina, e la revoca di un workspace.
    - Una destinazione **di un workspace** che sparisce dall'istantanea (il cliente l'ha tolta, o il workspace è stato consegnato) si cancella subito, credenziali e chiave: è una revoca del cliente.
    - Una copia che non si decifra con la chiave di adesso si prova con le superate dello stesso posto (tipo, host o bucket, cartella), dalla più nuova.
 5. **Dove e come.** `machine-destinations/<link>.json` (600, cartella 700), in un nuovo slot del backup cifrato del centrale (AD-017 17.4.3) e nel purge. Mai in un modello di pagina, in una risposta, in un registro. **«Sigillata» si legge così**: il file non si legge da nessuna API e viaggia solo dentro il backup cifrato. Non lo cifro sul centrale, per la ragione di AD-018 18.6.5: la chiave starebbe accanto, e accanto ci sono già i token admin di ogni macchina. La lettura più forte è §10.1.
@@ -547,8 +556,9 @@ Fetta 4, «Il centrale conosce le destinazioni», sul ramo `ad016-s4-central` da
   Una lettura che finisce dopo lo spegnimento non riscrive il file. Un collegamento eliminato cancella la copia, uno
   rinominato la sposta.
 - **Le chiavi che cambiano** (`merge`): ogni (destinazione, chiave) con impronta, prima e ultima volta vista. Una chiave
-  superata di una destinazione della macchina (rifatta, o tolta) resta 396 giorni dall'ultima volta vista; una
-  destinazione di un workspace uscita dall'istantanea si cancella subito con tutte le sue chiavi. `keys_for` dà le
+  superata di una destinazione della macchina (rifatta, o tolta) resta finché una copia nel suo posto può servirle
+  (§16.4.4, `still_needed`); una destinazione di un workspace uscita dall'istantanea si cancella subito con tutte le
+  sue chiavi. `keys_for` dà le
   chiavi da provare per una copia (quella di adesso, poi le superate dello stesso posto, la più nuova prima): è per le
   fette 5-6.
 - **L'interruttore.** Pagina Collegamenti, «Tieni qui le destinazioni…» / «Non tenere più le destinazioni…» con il
@@ -578,6 +588,27 @@ Fetta 4, «Il centrale conosce le destinazioni», sul ramo `ad016-s4-central` da
   - spento con il nome: il file sparisce, nel registro «no more kept»;
   - per valore (3 password e le chiavi delle destinazioni, correnti e superate): 0 in registri, job, cronologia delle
     pianificazioni e journal di lab3 e lab4, e nelle pagine e risposte lette dal browser.
+- **Dopo la revisione di `1d743e5`.**
+  - **Mai sotto un'altra macchina.** Salvare un collegamento con un altro indirizzo o host SSH (`another_machine`)
+    cancella la copia, nel registro; un'istantanea con un id di macchina diverso da quello della copia non si prende
+    («answers as another machine»: spegnere e riaccendere se è quella da tenere); all'avvio i file di collegamenti
+    che non ci sono più (`links.yaml` cambiato a mano) si cancellano.
+  - **Il backup del centrale non riporta niente indietro.** Spegnimenti e revoche (nome, workspace, impronta) vanno
+    in `machine-destinations-off.json` accanto alla cartella, 600, con il loro momento (lo spegnimento al
+    microsecondo contro il `stamp` dell'accensione), in uno slot suo del backup e nel purge, ricordati 400 giorni (più
+    del backup più vecchio, 12 mensili). Un ripristino fonde il registro della macchina e quello del backup e lo
+    applica ai file che rimette: un collegamento spento dopo la sua accensione non torna, una destinazione revocata
+    sparisce dalla copia. Un backup fatto dopo una riaccensione la riporta.
+  - **Le chiavi superate** restano finché servono (§16.4.4 riscritto sopra): `places` nell'istantanea,
+    `still_needed`, e nello stato `oldest_there` al posto di `until`.
+  - **Un'istantanea di qualunque forma** è una `SnapshotError` col motivo (ogni eccezione del controllo), il corpo si
+    legge in un thread e un JSON annidato troppo è «did not answer JSON»: mai un 500, e il motivo va sempre in
+    `read.error`.
+  - **Una regola per il nome.** Il nome di un collegamento con la copia è quello di `config.SERVER_NAME` fino a 200
+    caratteri (`LINK_MOST`, il file resta sotto i 255 byte): oltre, l'interruttore risponde 400, e rinominare in un
+    nome così un collegamento con la copia si rifiuta. Spento, si toglie anche un `.tmp` rimasto.
+  - `tests/test_offsite_central_review.py` (10 test, rossi su `1d743e5`), più
+    `test_offsite_central.py::test_the_keys_that_change_and_the_workspaces_taken_away` cambiato con la regola.
 - **Resta per le fette dopo.** Le righe del centrale dalle destinazioni di una macchina ferma e «Scarica» (fetta 5),
   il ripristino altrove con le credenziali nel corpo (fetta 6): leggono `Store.load` e `keys_for`, e il loro uso va
   nel registro con `on_behalf` (vincolo 6). Il trattamento dei dati prima di accendere l'interruttore su macchine di

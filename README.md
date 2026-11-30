@@ -2982,12 +2982,22 @@ instances, a secret only through an HMAC keyed by its destination's own key)
 changes, looked at every 10 minutes, and at once after a write of the
 destinations or the choices made through the link (its pages, its REST API,
 `call_linked`). A destination made again with another key keeps the key of
-before beside it (its fingerprint, the last time it was seen): a key of a
-destination of the machine stays 13 months after it was last seen; a
-destination of a workspace that leaves the snapshot (the customer took it
-away, the workspace was handed over) is deleted at once with its keys.
-**Stop keeping its destinations…** deletes the file; deleting the link
-deletes it too, renaming it moves it.
+before beside it (its fingerprint, the last time it was seen), as long as a
+copy at its place may need it: the machine's snapshot says the oldest copy
+of each destination's listing (from the stamps of the names), and a key
+superseded after it is kept; it goes when the place holds no copy born
+before (the backups by hand and the archives are never deleted off site, so
+no fixed time bounds it), and stays while nobody lists that place (the
+destination deleted on the machine). A destination of a workspace that
+leaves the snapshot (the customer took it away, the workspace was handed
+over) is deleted at once with its keys. **Stop keeping its destinations…**
+deletes the file; deleting the link deletes it too, renaming it moves it
+(never into a name of more than 200 characters), saving it with another
+address or SSH host deletes it (it may be another machine now), and a
+snapshot of another machine's id than the copy's is never taken. A switch
+turned off and a revocation are written in `machine-destinations-off.json`
+beside the folder (in the backup too): a restore of the central panel's
+backup never brings them back.
 
 ### Instances and Backups of every machine
 

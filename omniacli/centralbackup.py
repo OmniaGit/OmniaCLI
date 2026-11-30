@@ -338,6 +338,8 @@ INVENTORY = (
     Slot("workspace_homes", "the links whose machines' workspaces this panel serves (AD-018 slice 2)"),
     Slot("machine_destinations", "the destinations of the linked machines kept here, with their secrets, keys and "
                                  "the keys superseded (AD-016 §16.4)", folder=True),
+    Slot("machine_destinations_off", "the switches of those turned off and the destinations revoked, which a restore "
+                                     "never brings back (AD-016 §16.4)"),
     Slot("second_factor_links", "the one-time links of a second step to set up again after a pass (AD-018 slice 5, "
                                 "hashes)"),
     Slot("options", "the options of this panel"),
@@ -373,6 +375,7 @@ def slot_paths(settings) -> dict[str, Path]:
         "identity_imports": settings.jobs_dir.parent / identityimport.FOLDER,
         "workspace_homes": data_dir / remotehome.HOMES_FILE,
         "machine_destinations": settings.jobs_dir.parent / offsitecentral.FOLDER,
+        "machine_destinations_off": settings.jobs_dir.parent / offsitecentral.LEDGER,
         "second_factor_links": settings.jobs_dir.parent / identitypass.LINKS_FILE,
         "options": settings.options_file or settings.servers_file.parent / "options.yaml",
         "groups": settings.groups_file or settings.servers_file.parent / "groups.yaml",
@@ -630,7 +633,8 @@ MAX_MEMBERS = 20000
 CA_FOLDER = "link-ca"
 # the slots read as YAML or JSON before anything is written: a broken one stops the restore before it starts
 _YAML_SLOTS = {"links", "users", "invitations", "options", "groups", "destinations", "connections"}
-_JSON_SLOTS = {"link_agents", "link_panels", "second_factor", "passkeys", "sso", "oauth", "central_backup"}
+_JSON_SLOTS = {"link_agents", "link_panels", "second_factor", "passkeys", "sso", "oauth", "central_backup",
+               "machine_destinations_off"}
 # the name of a file being written by a restore (in the purge)
 _TEMP = ".central-restore-"
 
@@ -806,6 +810,15 @@ def _empty(folder: Path, owner: Optional[tuple[int, int]]) -> None:
         os.close(dfd)
 
 
+def _json_or_none(source):
+    """A JSON file's (a Path) or bytes' content, None when there is none or it does not read."""
+    try:
+        data = source.read_bytes() if isinstance(source, Path) else source
+        return json.loads(data) if data else None
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 def restore(backup: Path, passphrase: str, settings, config_path: Path, replace: bool = False,
             main_config: bool = False, owner: Optional[tuple[int, int]] = None,
             stop: Callable[[], None] = lambda: None, start: Callable[[], None] = lambda: None,
@@ -846,6 +859,10 @@ def restore(backup: Path, passphrase: str, settings, config_path: Path, replace:
         for link in ca:
             found["links"][link]["ca_file"] = str(ca_dir / f"{link}.pem")
         links_data = yaml.safe_dump(found, sort_keys=False, allow_unicode=True).encode("utf-8")
+    # the switches turned off and the destinations revoked, on this panel and in the backup: never brought back by it
+    # (AD-016 §16.4), whichever ledger is newer
+    ledger = offsitecentral.ledger_merged(_json_or_none(paths["machine_destinations_off"]),
+                                          _json_or_none(files.get("slots/machine_destinations_off")))
     stamp = now.strftime("%Y%m%d-%H%M%S")
     access = settings.logs_dir / f"{BEFORE_RESTORE}{stamp}"
     config_target = config_path if main_config else config_path.with_name(config_path.name + ".from-backup")
@@ -866,10 +883,19 @@ def restore(backup: Path, passphrase: str, settings, config_path: Path, replace:
                 continue
             path = paths[slot.name]
             if slot.folder:
+                kept = {name: files[f"slots/{slot.name}/{name}"] for name in given.get("files", [])}
+                if slot.name == "machine_destinations":
+                    for name, data in offsitecentral.apply_ledger(ledger, kept).items():
+                        if data is None:
+                            kept.pop(name)
+                        else:
+                            kept[name] = data
                 _empty(path, owner)
-                for name in given.get("files", []):
-                    _write(path / name, files[f"slots/{slot.name}/{name}"], owner,
+                for name, data in kept.items():
+                    _write(path / name, data, owner,
                            0o644 if name.endswith(".pub") or name.startswith("known_hosts") else 0o600)
+            elif slot.name == "machine_destinations_off":
+                _write(path, json.dumps(ledger, indent=1, sort_keys=True).encode(), owner)
             else:
                 _write(path, links_data if slot.name == "links" else files[f"slots/{slot.name}"], owner)
             restored.append(slot.name)

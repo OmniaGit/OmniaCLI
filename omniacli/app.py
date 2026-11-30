@@ -12693,6 +12693,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 # then (a new token, a CA, a host key are the same machine: after an incident too, a machine that
                 # said agent does not lift it by saying full; «Forget the agent mode» does it on purpose)
                 agent_drop(name, panel_too=before is None or another_machine(before, link))
+                if before is not None and another_machine(before, link):
+                    # the copy of the destinations was of the machine of before: never kept under another (AD-016)
+                    offsite_link_gone(name, why="with the address of its link: it may go to another machine now")
                 if relay_said(before) != relay_said(link):
                     # a machine behind NAT reached through a relay, or no longer (AD-017 §17.6)
                     access_log.record("action", me.kind, me.name, request.client.host if request.client else "",
@@ -12729,6 +12732,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return {"ok": True, "name": name}
             if new_name in settings.link_targets:
                 return refuse(f"A link named {new_name} already exists")
+            if offsite_store.on(name) and not offsitecentral.link_name_ok(new_name):
+                return refuse(f"The destinations of {name} are kept here, for a link's name of "
+                              f"{offsitecentral.LINK_MOST} characters at most: choose a shorter one")
             try:
                 renamed = parse_link(new_name, link.to_dict())
             except ConfigError as exc:
@@ -18135,12 +18141,23 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 f"The destinations of this machine are read by a link with the admin role; this one "
                                 f"is {me.role}")
 
+    def offsite_oldest(found: dict) -> dict:
+        """Per destination, the birth of the oldest copy in its listing kept in memory (offsite.Listings): "" none,
+        None not listed yet (asked in the background after the answer). The central keeps a superseded key while it
+        may open one of them (offsitecentral.still_needed)."""
+        out = {}
+        for name, dest in found.items():
+            listed = offsite_queue.listings.current(dest)
+            out[name] = None if listed is None or listed.error else offsitecentral.oldest_copy(listed.files)
+        return out
+
     def offsite_snapshot_made() -> dict:
         try:
             found, choices = offsite_found()
         except ConfigError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, f"The destinations cannot be read: {exc}") from None
-        return offsitecentral.snapshot(offsite_queue.machine.get("id") or "", found, choices, offsite_inventory(True))
+        return offsitecentral.snapshot(offsite_queue.machine.get("id") or "", found, choices, offsite_inventory(True),
+                                       destinations.now(), offsite_oldest(found))
 
     @app.get(offsitecentral.API + "/snapshot")
     async def offsite_snapshot(request: Request, me: Principal = Depends(current_user)):
@@ -18148,6 +18165,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         only; written nowhere here, never cached."""
         found = await identity_read(request, me, "destinations of this machine (snapshot, with their secrets)",
                                     offsite_snapshot_made, check=offsite_link_only)
+        # the listings not read yet are read now, for the next snapshot
+        with contextlib.suppress(ConfigError, OSError):
+            given = offsite_found()[0]
+            for name, place in found.get("places", {}).items():
+                if place.get("oldest") is None and name in given:
+                    offsite_queue.listings.refresh(given[name])
         return JSONResponse(found, headers={"Cache-Control": "no-store"})
 
     @app.get(identityimport.API + "/home")
@@ -19297,6 +19320,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     offsite_store = offsitecentral.Store(settings.jobs_dir.parent)
     app.state.offsite_store = offsite_store
+    # the switches turned off and the revocations: what a restore of this panel's backup must not bring back
+    offsite_ledger = offsitecentral.Ledger(settings.jobs_dir.parent)
+    app.state.offsite_ledger = offsite_ledger
+    for gone in [n for n in offsite_store.links() if n not in settings.link_targets]:
+        # a link taken out of links.yaml by hand: its copy goes too, and the ledger says so
+        try:
+            offsite_store.delete(gone)
+            offsite_ledger.off(gone, datetime.datetime.now())
+        except (OSError, ValueError) as exc:
+            _logger.warning("the copy of the destinations of %s: %s", gone, exc)
+        else:
+            access_log.record("action", "system", "", "", f"the copy of the destinations of {gone} deleted: no link "
+                                                          f"{gone} any more")
     offsite_locks: dict[str, asyncio.Lock] = {}
     # when each link's revision was last looked at (time.monotonic)
     offsite_checked: dict[str, float] = {}
@@ -19328,8 +19364,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except httpx.HTTPError as exc:
             return None, describe_error(exc)
         try:
-            found = json.loads(raw) if raw else None
-        except ValueError:
+            # up to MAX_SNAPSHOT bytes: parsed in a thread; nested too deep it is no snapshot either
+            found = await asyncio.to_thread(json.loads, raw) if raw else None
+        except (ValueError, RecursionError):
             found = None
         if code == 404:
             return None, f"{link.name} has no snapshot of its destinations: its OmniaCLI is older, update it first"
@@ -19374,13 +19411,23 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if snap is None:
                 return offsite_failed(name, record, error, kind, who)
             try:
-                changed = offsitecentral.merge(record, offsitecentral.checked(snap), datetime.datetime.now())
+                taken = offsitecentral.checked(snap)
             except offsitecentral.SnapshotError as exc:
                 return offsite_failed(name, record, f"{name} answered a snapshot this panel does not take: {exc}",
                                       kind, who)
+            if record.get("machine") and taken["machine"] != record["machine"]:
+                # the link reaches another machine than the one whose destinations are kept (its address changed by
+                # hand, a machine put in its place): nothing of it is taken, nothing of the copy changes
+                return offsite_failed(name, record, f"{name} answers as another machine than the one whose "
+                                                    "destinations are kept here: nothing read; switch it off, then "
+                                                    "on again if that machine's are to be kept", kind, who)
+            changed = offsitecentral.merge(record, taken, datetime.datetime.now())
             if not await asyncio.to_thread(offsite_store.save, name, record):
                 # switched off while it was read: nothing written back
                 return {"on": False}
+            # a revocation is never brought back by a restore of this panel's backup
+            await asyncio.to_thread(offsite_ledger.revoked, name, changed.pop("revoked_keys"),
+                                    datetime.datetime.now())
             parts = [f"{len(record['destinations'])} destinations"]
             parts += [f"{k} {', '.join(v)}" for k, v in changed.items() if v]
             access_log.record("read", kind, who, "", (f"the destinations of {name} read through its link ({why}), "
@@ -19442,6 +19489,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return 404, {"error": f"No link {name}", "code": "not_found"}
         if op == "status":
             return 200, {"link": name, **offsitecentral.said(offsite_store.load(name))}
+        if not offsitecentral.link_name_ok(name):
+            return 400, {"error": f"The destinations of a link are kept for a name of {offsitecentral.LINK_MOST} "
+                                  "characters at most: rename the link first", "code": "invalid"}
         if str(body.get("confirm") or "") != name:
             return 400, {"error": f"Type the name of the link, {name}, to confirm", "code": "confirm_required"}
         if body.get("on") is True:
@@ -19458,19 +19508,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return 400, {"error": "on: true or false", "code": "invalid"}
         async with offsite_locks.setdefault(name, asyncio.Lock()):
             gone = await asyncio.to_thread(offsite_store.delete, name)
+            await asyncio.to_thread(offsite_ledger.off, name, datetime.datetime.now())
         offsite_checked.pop(name, None)
         if gone:
             access_log.record("action", me.kind, me.name, ip, f"the destinations of {name} no more kept on this "
                                                               "panel: its copy here deleted")
         return 200, {"link": name, "on": False, "deleted": gone}
 
-    def offsite_link_gone(name: str, new_name: str = "") -> None:
-        """A link deleted (its copy deleted) or renamed (its copy follows it)."""
+    def offsite_link_gone(name: str, new_name: str = "", why: str = "with its link") -> None:
+        """A link deleted, or saved with an address of another machine (its copy deleted, why), or renamed (its copy
+        follows it). The ledger says the name is off: a restore never brings it back under it."""
         try:
             if new_name:
                 moved = offsite_store.rename(name, new_name)
             else:
                 moved = offsite_store.delete(name)
+            offsite_ledger.off(name, datetime.datetime.now())
         except (OSError, ValueError) as exc:
             _logger.warning("the copy of the destinations of %s: %s", name, exc)
             return
@@ -19478,8 +19531,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if moved:
             access_log.record("action", "system", "", "", (f"the copy of the destinations of {name} follows its link, "
                                                            f"renamed {new_name}" if new_name else
-                                                           f"the copy of the destinations of {name} deleted with its "
-                                                           "link"))
+                                                           f"the copy of the destinations of {name} deleted {why}"))
 
     def offsite_line(name: str) -> dict:
         """The switch of a link as its row on the Links page says it."""
@@ -34390,7 +34442,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     description="Whether this panel keeps a copy of the linked machine's backup destinations: on, "
                                 "since when and by whom, when they were read last and why not, the destinations "
                                 "(name, workspace, kind, the fingerprint of the key, first and last seen) and the "
-                                "superseded keys kept (until when). Never a setting, a secret or a key.")
+                                "superseded keys kept (with the oldest copy at their place: why). Never a "
+                                "setting, a secret or a key.")
     async def api_link_destinations(request: Request, name: str = PathParam(description="The link's name (Links page)"),
                                     me: Principal = Depends(api_token)):
         return api_central_answer(request, *await kept_act("status", name, me, f"api: {me}", api_ip(request)))

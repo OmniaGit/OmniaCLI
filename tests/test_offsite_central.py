@@ -301,14 +301,12 @@ def test_the_keys_that_change_and_the_workspaces_taken_away():
     assert "sftp-ws" not in record["destinations"]
     assert not any(s["name"] == "sftp-ws" for s in record["superseded"])
     assert SFTP_WS_PASS not in json.dumps(record) and first["sftp-ws"].key not in json.dumps(record)
-    # the machine's key of before: kept 13 months after it was last seen, then gone
-    offsitecentral.merge(record, snap({"sftp-a": again["sftp-a"]}), now + datetime.timedelta(days=395))
-    assert any(s["key"] == first["sftp-a"].key for s in record["superseded"])
-    changed = offsitecentral.merge(record, snap({"sftp-a": again["sftp-a"]}), now + datetime.timedelta(days=397))
-    assert changed["expired"] == ["sftp-a"] and record["superseded"] == []
+    # the machine's key of before: no time bounds it while the place is not listed (test_offsite_central_review)
+    changed = offsitecentral.merge(record, snap({"sftp-a": again["sftp-a"]}), now + datetime.timedelta(days=800))
+    assert changed["dropped"] == [] and any(s["key"] == first["sftp-a"].key for s in record["superseded"])
     # a machine destination deleted there: its last key stays, superseded
-    changed = offsitecentral.merge(record, snap({}), now + datetime.timedelta(days=398))
-    assert changed["superseded"] == ["sftp-a"] and record["superseded"][0]["key"] == again["sftp-a"].key
+    changed = offsitecentral.merge(record, snap({}), now + datetime.timedelta(days=801))
+    assert changed["superseded"] == ["sftp-a"] and again["sftp-a"].key in {s["key"] for s in record["superseded"]}
     # what is said of it: no setting, no secret, no key
     said = json.dumps(offsitecentral.said(record))
     assert again["sftp-a"].key not in said and SFTP_A_PASS not in said and "172.30.0.9" not in said
