@@ -57,7 +57,8 @@ from . import (backupcheck, backupchoices, checks, deployhooks, destinations, en
                workspaceops)
 from .accesslog import REQUEST as AUDIT_REQUEST, AccessLog
 from .accesslog import numbered as access_files
-from . import audit, centralbackup, identityimport, identitypass, remotehome, siem
+from . import audit, centralbackup, identityimport, identitypass, offsitecentral, offsiterestore, offsitestopped
+from . import remotehome, siem
 from . import apiguard, apiv1
 from .apiguard import ApiError
 from . import i18n, loginas, machines, modulecatalog, pgreport, pgtuning, stagings, workspaceweb
@@ -67,6 +68,7 @@ from . import deploys, zerodowntime
 from . import github
 from . import moduleupload, selfupdate, sshkeys
 from . import bell, brand, osupdates
+from . import offsite
 from . import dumpinfo
 from . import centralpages
 from . import totp
@@ -157,7 +159,7 @@ from .config import (
 from .jobs import FINISHED, INTERRUPTED, STARTED as JOBS_STARTED, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, needs_vector, restore_fetched,
                          vector_refusal)
-from .pullcrypto import new_key
+from .pullcrypto import PullerCryptoError, new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .monitor import FILE as MONITOR_FILE, Monitor
 from . import logtail
@@ -566,6 +568,15 @@ _logger = logging.getLogger(__name__)
 _ACTING = contextvars.ContextVar("omniacli_acting_source", default="")
 # an MCP call through a link: a tool may wait 600 s for its job
 LINK_MCP_TIMEOUT = 660
+# the writes of a linked machine's destinations and choices made through its link (AD-016 §16.4 point 3): the path
+# under /links/<m>/ (its pages, its REST API) and the tools of its MCP; after one that succeeded, the copy of its
+# destinations on this panel is read again at once
+OFFSITE_WRITES = re.compile(r"api/(?:destinations/(?:save|delete|default)|workspaces/[^/]+/destinations/(?:save|delete)"
+                            r"|servers/[^/]+/[^/]+/(?:backup-destination|backup-schedule)|schedules/save"
+                            r"|v1/destinations/default|v1/instances/[^/]+/[^/]+/destination)")
+OFFSITE_TOOLS = frozenset({"set_default_destination", "set_instance_destination"})
+# how often the central panel looks whether offsite_revision of a machine whose destinations it keeps is due
+OFFSITE_TICK = 60
 # a page of a link whose SSH tunnel is starting waits for it this long, in seconds, before it says the machine is down
 TUNNEL_WAIT = 8
 # the day the automatic backups' Try a restore runs (6: Sunday)
@@ -857,6 +868,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 scheduler.schedules = mirrored
         except (OSError, ConfigError) as exc:
             _logger.warning("the destinations of the backups were not carried to their instances: %s", exc)
+    # the off-site copies (AD-016 §16.2, offsite.py): a job of their own for each backup of a production, under a lock
+    # of the machine, started at the end of every job on a production and by a round every 10 minutes
+
+    def offsite_rotation(instance) -> tuple[int, int, int]:
+        sch = scheduler.schedules.get(f"backup.{instance.server}.{instance.role}")
+        step = sch.backup if sch is not None and sch.backup is not None else None
+        rotation = schedules.DEFAULT_ROTATION
+        return (step.daily, step.weekly, step.monthly) if step else (rotation["daily"], rotation["weekly"],
+                                                                     rotation["monthly"])
+
+    async def offsite_tell(instance, what: str, detail: str) -> str:
+        """The «If it fails, tell» of the instance's automatic backups told: the line of the job that says so."""
+        sch = scheduler.schedules.get(f"backup.{instance.server}.{instance.role}")
+        if sch is None or not sch.notify:
+            return ""
+        problems = await scheduler.tell(sch, what, detail)
+        return "--- notified: " + ", ".join(sch.notify) if not problems else "--- not notified: " + "; ".join(problems)
+
+    offsite_queue = offsite.OffsiteQueue(settings, jobs, instance_of_key, offsite_rotation, offsite_tell,
+                                         scheduler.history.copied, scheduler.history.recopied)
+    jobs.watchers.append(offsite_queue)
     access_log = AccessLog(settings.logs_dir / "access.jsonl")
 
     def audit_fields(scope: dict) -> dict:
@@ -1733,9 +1765,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise LookupError(f"{name} answered {resp.status_code} on /mcp (an OmniaCLI older than "
                                   "2026.1.5431 has no MCP through links)")
             try:
-                return resp.json()
+                answer = resp.json()
             except ValueError:
                 raise LookupError(f"{name}: its /mcp did not answer JSON") from None
+            called = (payload.get("params") or {}).get("name") if payload.get("method") == "tools/call" else None
+            if called in OFFSITE_TOOLS and isinstance(answer, dict) and "error" not in answer \
+                    and not (answer.get("result") or {}).get("isError"):
+                # a tool that writes its destinations or choices (AD-016 §16.4 point 3): its copy here read again
+                await offsite_written(name, user, f"MCP {called}")
+            return answer
 
         mcp_route, mcp_manager = create_mcp(settings, jobs, updater, sampler, authenticator, access_log,
                                             lambda name, data: add_draft_server(name, data), mcp_link_call,
@@ -1756,6 +1794,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "central_backup": lambda *a, **k: api_hooks["central_backup"](*a, **k),
                                              # the destinations of the backups (AD-016 §16.1): the pages' code
                                              "offsite": lambda *a, **k: offsite_act(*a, **k),
+                                             # list_backups with places (AD-016 slice 3): the REST API's code
+                                             "places": lambda *a, **k: rows_placed(*a, **k),
                                              # the recovery at a minute of a production: the pages' code
                                              "pitr": lambda *a, **k: pitr_act(*a, **k),
                                              # the monitor of an instance (UX-018): the pages' code
@@ -1768,6 +1808,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "link_relay": lambda *a, **k: api_hooks["link_relay"](*a, **k),
                                              # a linked machine's identities carried here (AD-018 slice 1)
                                              "identity": lambda *a, **k: api_hooks["identity"](*a, **k),
+                                             # the destinations of a linked machine kept here (AD-016 §16.4)
+                                             "offsite_link": lambda *a, **k: api_hooks["offsite_link"](*a, **k),
+                                             # a machine stopped: its copies from the destinations kept here (§16.5)
+                                             "offsite_stopped": lambda *a, **k: api_hooks["offsite_stopped"](*a, **k),
+                                             "offsite_restore": lambda *a, **k: api_hooks["offsite_restore"](*a, **k),
                                              # the portal's names and its passkeys' domain (AD-018 slice 3)
                                              "portal": lambda *a, **k: api_hooks["portal"](*a, **k),
                                              # AD-014 §6: a tool on an instance placed elsewhere asked there, and
@@ -1804,6 +1849,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         pitr_tasks.append(asyncio.get_running_loop().create_task(imports_sweep()))
         # the passes of linked machines whose answer was lost, settled by this panel (AD-018 slice 5)
         pitr_tasks.append(asyncio.get_running_loop().create_task(passing_loop()))
+        # the destinations of the linked machines kept here, looked at every 10 minutes (AD-016 slice 4)
+        pitr_tasks.append(asyncio.get_running_loop().create_task(offsite_loop()))
         postgres_tasks.append(asyncio.get_running_loop().create_task(postgres_loop()))
         # defined further down, with the Database tab's code
         replica_tasks.append(asyncio.get_running_loop().create_task(replica_loop()))
@@ -1824,6 +1871,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         consumers.start()
         # the nightly backup of this panel's own state (defined further down)
         central_backup_nightly.start()
+        offsite_queue.start_rounds()
         # not nullcontext(): it is an async context manager only from Python 3.10
         if mcp_manager:
             async with mcp_manager.run():
@@ -1843,6 +1891,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                            # defined further down, with the map's code
                            ("the map's readings", lambda: stop_map()),
                            ("auto update", updater.stop), ("schedules", scheduler.stop),
+                           ("the off-site queue", offsite_queue.stop),
                            ("the nightly backup of this panel", lambda: central_backup_nightly.stop()),
                            ("link clients", link_clients.close)):
             # a task of its own, waited for and never cancelled from here: a
@@ -1865,6 +1914,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         openapi_url=None,
     )
     app.state.settings, app.state.jobs, app.state.updater = settings, jobs, updater
+    app.state.offsite_queue = offsite_queue
     app.state.link_clients = link_clients
     app.state.sampler = sampler
     app.state.disk_history, app.state.disk_recorder = disk_history, disk_recorder
@@ -3798,7 +3848,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "agent_api": centralpages.AGENT_API, "plugins": centralpages.plugin_versions(),
                 # full or agent (AD-017 §17.3): an addition within agent_api 4, a machine that says nothing is full;
                 # a central keeps agent once said (centralpages.PANELS_FILE)
-                "panel": settings.panel}
+                "panel": settings.panel,
+                # the revision of its destinations (AD-016 §16.4 point 3, an addition within agent_api 4): a hash
+                # without a secret, said to an admin link only (the central reads the snapshot again when it changes)
+                **({"offsite_revision": await asyncio.to_thread(offsite_revision)}
+                   if user.kind == "link" and user.role == "admin" else {})}
 
     @app.get("/api/servers")
     async def server_list(request: Request):
@@ -4373,12 +4427,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return settings.backup_dir / instance.server / instance.role
 
     @app.get("/api/servers/{server}/{role}/backups")
-    async def backup_list(request: Request, server: str, role: str, dumps: bool = False,
-                          me: Principal = Depends(current_user)):
+    async def backup_list(request: Request, server: str, role: str, dumps: bool = False, offsite: bool = False,
+                          wait: bool = False, me: Principal = Depends(current_user)):
         """The backup zips of the instance, newest first; with dumps the SQL
         dumps uploaded for a restore too (the restore dialog, the server
-        page: a link's copy and the MCP list take zips only)."""
+        page: a link's copy and the MCP list take zips only). With offsite (the Backups tab, AD-016 slice 3): where
+        each one is (places), and the backups only off site as entries with here false (Bring back here); wait: a
+        listing of a destination being read waited for, at most offsite.WAIT seconds."""
         instance = get_instance(server, role)
+        if offsite:
+            rows = await backup_list(request, server, role, dumps, False, False, me)
+            rows = rows + await instance_places(request, me, instance, rows, wait)
+            return sorted(rows, key=lambda r: r["time"], reverse=True)
         can_delete = me.can(backup_role(instance))
         # a custom role without Download backups: the files listed, not their links (capabilities.py)
         no_download = refusal(me, "download", None, [server])
@@ -12683,7 +12743,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"links": list(settings.link_targets.values()), "links_file": settings.links_file,
                 "public_key": public, "ssh": ssh,
                 # the links whose machine said panel: agent, remembered here (AD-017 §17.3)
-                "agent_links": sorted(n for n in agent_panels if n in settings.link_targets)}
+                "agent_links": sorted(n for n in agent_panels if n in settings.link_targets),
+                # the links whose machine's destinations are kept here (AD-016 §16.4): the switch, when they were
+                # read, how many; never a setting, a secret or a key
+                "offsite": {n: offsite_line(n) for n in settings.link_targets if offsite_store.on(n)}}
 
     @app.get("/links", dependencies=[Depends(admin)])
     async def links_page(request: Request):
@@ -12814,6 +12877,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 # then (a new token, a CA, a host key are the same machine: after an incident too, a machine that
                 # said agent does not lift it by saying full; «Forget the agent mode» does it on purpose)
                 agent_drop(name, panel_too=before is None or another_machine(before, link))
+                if before is not None and another_machine(before, link):
+                    # the copy of the destinations was of the machine of before: never kept under another (AD-016)
+                    offsite_link_gone(name, why="with the address of its link: it may go to another machine now")
                 if relay_said(before) != relay_said(link):
                     # a machine behind NAT reached through a relay, or no longer (AD-017 §17.6)
                     access_log.record("action", me.kind, me.name, request.client.host if request.client else "",
@@ -12850,6 +12916,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return {"ok": True, "name": name}
             if new_name in settings.link_targets:
                 return refuse(f"A link named {new_name} already exists")
+            if offsite_store.on(name) and not offsitecentral.link_name_ok(new_name):
+                return refuse(f"The destinations of {name} are kept here, for a link's name of "
+                              f"{offsitecentral.LINK_MOST} characters at most: choose a shorter one")
             try:
                 renamed = parse_link(new_name, link.to_dict())
             except ConfigError as exc:
@@ -12879,6 +12948,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if was_agent:
                 agent_panels.add(new_name)
                 panels_save()
+            # the copy of its machine's destinations follows it (AD-016 §16.4)
+            offsite_link_gone(name, new_name)
             before = [(inst, inst.from_link) for inst in uses]
             try:
                 if publications != settings.publications:
@@ -12910,6 +12981,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             refused = await store_links(links)
             if refused is None:
                 agent_drop(name, seen_too=True, panel_too=True)
+                # the copy of its machine's destinations goes with it (AD-016 §16.4)
+                offsite_link_gone(name)
             return refused or {"ok": True}
 
     @app.post("/api/links/{name}/test")
@@ -12922,16 +12995,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             found["error"] = i18n.tr(request_language(request), found["error"])
         return found
 
-    async def probe_link(link: LinkTarget, who: str, role: str) -> dict:
-        """The other instance's /api/info through the link: {"ok", ...}."""
+    async def probe_link(link: LinkTarget, who: str, role: str, timeout: float = LIST_TIMEOUT) -> dict:
+        """The other instance's /api/info through the link: {"ok", ...}, within timeout seconds."""
         name = link.name
         tunnel = ssh_tunnels.status(name) if link.ssh is not None else None
         if tunnel is not None and tunnel["state"] != "up":
             return {"ok": False, "tunnel": tunnel["state"],
                     "error": f"SSH tunnel {tunnel['state']}: {tunnel['detail'] or 'starting'}"}
         try:
-            resp = await link_clients.client(link).get(
-                "/api/info", headers=link_headers(link, who, role), timeout=LIST_TIMEOUT)
+            resp = await asyncio.wait_for(link_clients.client(link).get(
+                "/api/info", headers=link_headers(link, who, role), timeout=timeout), timeout)
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": f"no answer within {timeout:g} s"}
         except httpx.HTTPError as exc:
             return {"ok": False, "error": describe_error(exc)}
         if resp.status_code == 401:
@@ -13468,11 +13543,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         segments = plain.split("/")
         if any(s in (".", "..") for s in segments) or "" in segments[:-1] or "\\" in plain:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
-        if (plain == "api/pages" or plain.startswith("api/pages/") or plain == "api/identity"
-                or plain.startswith("api/identity/")):
+        if any(plain == p or plain.startswith(p + "/") for p in ("api/pages", "api/identity", "api/offsite")):
             # the models of the pages are read by this panel, never by a browser through the link (they are drawn
             # here with the role of who looks, and its script has nothing to do with them); so are the identities
-            # of the machine's workspaces (AD-018 slice 1): their package carries secrets
+            # of the machine's workspaces (AD-018 slice 1) and its destinations (AD-016 §16.4): their snapshots
+            # carry secrets
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
         client = link_clients.client(link)
         api = path == "api" or path.startswith("api/")
@@ -13584,6 +13659,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if resp.status_code == 401:
             await resp.aclose()
             return link_failure(request, link, "the other instance refused the token: ask for a new one")
+        if request.method == "POST" and 200 <= resp.status_code < 300 and OFFSITE_WRITES.fullmatch(plain):
+            # a write of its destinations or choices made through here: its copy here read again before the answer,
+            # so it is never 10 minutes late (AD-016 §16.4 point 3)
+            await offsite_written(link.name, me.name, f"POST /{plain}")
         kept = {k: resp.headers[k] for k in _LINK_RESPONSE_HEADERS if k in resp.headers}
         read = None
         if not machine_html:
@@ -14855,7 +14934,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return {"here_name": shown_name(me), "links": links,
                     # Upload a backup…: to a workspace of this machine, or of a link (the machine's admins), each asked
                     "upload_here": bool(import_workspaces(me)),
-                    "upload_links": links if not me.scoped and me.can("admin") else []}
+                    "upload_links": links if not me.scoped and me.can("admin") else [],
+                    # the links whose destinations are kept here: a copy of theirs made an instance on another one
+                    # (AD-016 §16.6, the dialog's Server field), this panel's admins only
+                    "restore_links": [n for n in links if offsite_store.on(n)] if kept_refusal(me) is None and
+                    len(links) > 1 else []}
         if page == "machines":
             # the provisioning key, made the first time the page is opened: one step less
             try:
@@ -17442,21 +17525,46 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/servers/{server}/{role}/backups/delete")
     async def backup_delete(request: Request, server: str, role: str, payload: dict = Body(...),
                             me: Principal = Depends(current_user)):
-        """A backup of the instance deleted (an admin's for a production)."""
+        """A backup of the instance deleted (an admin's for a production). With offsite (the box «also the copy in
+        …», an admin of the machine only, UX-016 §10): its copies off site too, those of this machine (their facts)
+        or of before the facts; first, so that a copy of another machine refused leaves the backup here."""
         instance = get_instance(server, role)
         if not me.can(backup_role(instance)):
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"The {backup_role(instance)} role is required")
         name = str(payload.get("file") or "")
+        also = bool(payload.get("offsite"))
+        if also and not machine_admin(me):
+            return refuse("An admin of the machine deletes a copy off site", status.HTTP_403_FORBIDDEN)
         folder = backup_folder(instance).resolve()
         path = (folder / name).resolve()
-        if not _BACKUP_NAME.fullmatch(name) or path.parent != folder or not path.is_file():
+        if not _BACKUP_NAME.fullmatch(name) or path.parent != folder or not (path.is_file() or also):
             return refuse("No such backup", status.HTTP_404_NOT_FOUND)
         if jobs.is_busy(instance.key):
             return refuse(f"A job is running on {instance.key}: try again when it ends")
+        ip = request.client.host if request.client else ""
+        if also:
+            # a job: a destination may take minutes (a list, the facts, two deletions each); it checks whose every copy
+            # is before deleting any, writes each deletion in the access log as it happens, and says what it did
+            dests = {n: d for n, d in offsite_queue.used(load_destinations(), load_choices(),
+                                                         destinations.staging_servers(settings)).items()
+                     if destinations.usable(d, instance, settings)}
+
+            async def action(job: Job) -> None:
+                gone = await offsite_queue.delete_copies(job, instance, name, dests, lambda dest: access_log.record(
+                    "delete off-site copy", me.kind, me.name, ip, f"{instance.key}/{name} in {dest}"))
+                job.result["offsite"] = gone
+                if path.is_file():
+                    path.unlink()
+                    access_log.record("delete backup", me.kind, me.name, ip, f"{instance.key}/{name}")
+                    job.log(f"{name} deleted from this machine")
+                elif not gone:
+                    raise JobFailed(f"No copy of {name} here nor off site")
+            job = jobs.submit(f"Delete {name} of {instance.key} and its copies off site", [instance.key],
+                              f"manual: {me}", action)
+            return {"ok": True, "job": job.id}
         path.unlink()
-        access_log.record("delete backup", me.kind, me.name, request.client.host if request.client else "",
-                          f"{instance.key}/{name}")
-        return {"ok": True}
+        access_log.record("delete backup", me.kind, me.name, ip, f"{instance.key}/{name}")
+        return {"ok": True, "offsite": []}
 
     async def remote_of(instance: Instance) -> "destinations.Destination | None":
         """The destination the instance's backups go to now (destinations.effective)."""
@@ -17486,24 +17594,164 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/servers/{server}/{role}/remote-backups/fetch")
     async def remote_backup_fetch(request: Request, server: str, role: str, payload: dict = Body(...),
                                   me: Principal = Depends(current_user)):
-        """A copy brought back into the instance's backups, decrypted: a job.
-        Restoring it is then the Backups tab's Restore."""
+        """A copy brought back into the instance's backups, decrypted: a job («Bring back here»). file: the
+        backup's name (or its copy's, .ocpf); destination: where (empty: the first where its listing has it, the
+        destination of now first). Its facts are read first: a copy of another machine is not brought, and the
+        SHA-256 is checked against them. Restoring it is then the Backups tab's Restore."""
         instance = get_instance(server, role)
         if not me.can(backup_role(instance)):
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"The {backup_role(instance)} role is required")
-        dest = await remote_of(instance)
         name = str(payload.get("file") or "")
-        if dest is None:
-            return refuse("The automatic backups of this instance have no destination")
-        if not name.endswith(destinations.SUFFIX) or not _BACKUP_NAME.fullmatch(name[:-len(destinations.SUFFIX)]):
+        backup = name[:-len(destinations.SUFFIX)] if name.endswith(destinations.SUFFIX) else name
+        if not _BACKUP_NAME.fullmatch(backup):
             return refuse("No such copy", status.HTTP_404_NOT_FOUND)
-        folder = backup_folder(instance)
+        if (backup_folder(instance) / backup).exists():
+            return refuse(f"{backup} is already in the backups here")
+        dests, listed = await offsite_listed(offsite.WAIT)
+        usable = {n: d for n, d in dests.items() if destinations.usable(d, instance, settings)}
+        now = await remote_of(instance)
+        if now is not None and destinations.usable(now, instance, settings):
+            usable = {now.name: now, **usable}
+        wanted = str(payload.get("destination") or "")
+        if wanted:
+            if wanted not in usable or (hides_machine_destinations(me) and not usable[wanted].workspace):
+                return refuse(f"No destination {wanted} for {instance.key}", status.HTTP_404_NOT_FOUND)
+            dest = usable[wanted]
+        else:
+            where = offsite_queue.places_of(instance, usable, listed).get(backup, [])
+            present = [e["destination"] for e in where if e["state"] == "present"]
+            dest = usable[present[0]] if present else now
+        if dest is None:
+            return refuse("No destination of this instance has a copy of it")
         # a workspace's job (its people read it, and its access log the title) never names the machine's destination
         said = destinations.said_to(settings, instance, dest)
-        job = jobs.submit(f"Bring back {name[:-len(destinations.SUFFIX)]} from {said or dest.name}", [instance.key],
-                          f"manual: {me}", lambda job: destinations.fetch(
-                              job, dest, destinations.instance_folder(instance), name, folder, said))
+        job = jobs.submit(f"Bring back {backup} from {said or dest.name}", [instance.key], f"manual: {me}",
+                          lambda job: offsite_queue.fetch(job, instance, dest, backup + destinations.SUFFIX, said))
+        access_log.record("bring back an off-site copy", me.kind, me.name,
+                          request.client.host if request.client else "",
+                          f"{instance.key}/{backup} from {said or dest.name}", server=instance.server,
+                          workspace=settings.workspace_of(instance.server) or "")
         return {"job": job.id}
+
+    async def instance_places(request: Request, me: Principal, instance: Instance, rows: list,
+                              wait: bool = False) -> list:
+        """The Backups tab's list told where each backup is (places, in rows), and its backups only off site."""
+        dests, listed = await offsite_listed(offsite.WAIT if wait else 0.0)
+        view, found, pending = offsite_places(me, instance, dests, listed)
+        local = set()
+        for row in rows:
+            local.add(row["file"])
+            row["places"] = {"machine": {"present": True}, "offsite": view.get(row["file"], []), "pending": pending}
+            row["here"] = True
+            row["can_delete_offsite"] = bool(row.get("can_delete")) and machine_admin(me)
+        lang = request_language(request) if request is not None else "en"
+        fetch = me.can(backup_role(instance))
+        extra = []
+        for backup, entries in found.items():
+            there = [e for e in entries if e["state"] == "present"]
+            if backup in local or not there or not _BACKUP_NAME.fullmatch(backup):
+                continue
+            when = there[0]["time"]
+            extra.append({"file": backup, "size": there[0]["size"],
+                          "time": int(datetime.datetime.fromisoformat(when).timestamp()) if when else 0,
+                          "kind": ("scheduled" if backup.startswith(schedules.SCHEDULED_PREFIX)
+                                   else "pre-update" if backup.startswith(ops.PRE_UPDATE_PREFIX) else "manual"),
+                          "archive": archive_named(backup), "here": False, "download": "",
+                          "download_refused": i18n.tr(lang, ONLY_OFF_SITE), "can_fetch": fetch,
+                          "can_delete": fetch and machine_admin(me), "can_delete_offsite": fetch and machine_admin(me),
+                          "can_verify": False, "sha256": False,
+                          "verified": None,
+                          "places": {"machine": {"present": False}, "offsite": view.get(backup, []),
+                                     "pending": pending}})
+        extra.sort(key=lambda r: r["time"], reverse=True)
+        return extra
+
+    # --- where each backup is (AD-016 §16.5, slice 3): from the listing of each destination, kept in memory on the
+    # machine (offsite.Listings) and never waited for beyond offsite.WAIT; the facts are read only to bring a copy
+    # back, to delete it and by the rotation (constraint 5)
+
+    async def offsite_listed(wait: float = 0.0) -> tuple[dict, dict]:
+        """(the destinations the lists read {name: dest}, their listings {name: Listed or None})."""
+        found = load_destinations()
+        if not found:
+            return {}, {}
+        dests = offsite_queue.used(found, load_choices(), destinations.staging_servers(settings))
+        return dests, await offsite_queue.listings.ready(list(dests.values()), wait)
+
+    def offsite_places(me: Principal, instance: Instance, dests: dict, listed: dict) -> tuple[dict, dict, bool]:
+        """({backup: [its off-site places as me reads them]}, the places as the queue gives them, whether a listing of
+        a destination of instance is still to be read). A person of workspaces reads no name of the machine's
+        destinations: «off site» (constraint 8)."""
+        hide = hides_machine_destinations(me)
+        found = offsite_queue.places_of(instance, dests, listed)
+
+        def shown(entry: dict) -> dict:
+            dest = dests[entry["destination"]]
+            secret = hide and not dest.workspace
+            out = {"destination": "" if secret else dest.name, "label": "" if secret else dest.label,
+                   "workspace": dest.workspace, "state": entry["state"]}
+            out.update({k: entry[k] for k in ("copied", "job") if entry.get(k)})
+            return out
+        view = {b: sorted((shown(e) for e in entries), key=lambda e: (bool(e["workspace"]), e["destination"]))
+                for b, entries in found.items()}
+        # a listing not read, or not readable: where the copies are is not known (never «only on the machine»)
+        pending = any(listed.get(n) is None or listed[n].error
+                      for n, d in dests.items() if destinations.usable(d, instance, settings))
+        return view, found, pending
+
+    ONLY_OFF_SITE = "It is only off site: bring it back here first (Bring back here)"
+
+    def placed_rows(request: Request, me: Principal, inst: Instance, rows: list, listed: tuple, common: dict,
+                    mine: str | None) -> list:
+        """rows (inst's, of backup_rows) told where each backup is; the rows of its backups only off site."""
+        lang = request_language(request)
+        view, found, pending = offsite_places(me, inst, *listed)
+        local = set()
+        expected = inst.role == "production" and not common["staging"]
+        for row in rows:
+            local.add(row.get("file"))
+            row["places"] = {"machine": {"present": True}, "offsite": view.get(row.get("file"), []),
+                             "pending": pending}
+            row["offsite_expected"] = expected
+            row["can_delete_offsite"] = bool(row.get("can_delete")) and machine_admin(me)
+        extra = []
+        for backup, entries in sorted(found.items()):
+            there = [e for e in entries if e["state"] == "present"]
+            if backup in local or not there or not _BACKUP_NAME.fullmatch(backup):
+                continue
+            fetch = reaches(mine, backup_role(inst))
+            extra.append({**common, "file": backup, "size": there[0]["size"], "time": there[0]["time"],
+                          "kind": ("scheduled" if backup.startswith(schedules.SCHEDULED_PREFIX)
+                                   else "pre-update" if backup.startswith(ops.PRE_UPDATE_PREFIX) else "manual"),
+                          "archive": archive_named(backup), "here": False, "download": "",
+                          "download_refused": i18n.tr(lang, ONLY_OFF_SITE), "verified": None,
+                          "can_fetch": fetch, "can_delete": fetch and machine_admin(me),
+                          "can_delete_offsite": fetch and machine_admin(me), "can_stage": False, "stage_refused": i18n.tr(lang, ONLY_OFF_SITE),
+                          "can_instance": False, "instance_refused": i18n.tr(lang, ONLY_OFF_SITE),
+                          "places": {"machine": {"present": False}, "offsite": view.get(backup, []),
+                                     "pending": pending},
+                          "offsite_expected": expected})
+        return extra
+
+    def destination_states(request: Request, me: Principal, dests: dict, listed: dict) -> list:
+        """How the listing of each destination of the instances me sees is: ready, reading, slow (it does not
+        answer), error (with why); a person of workspaces reads no name nor reason of the machine's ones."""
+        lang = request_language(request)
+        hide = hides_machine_destinations(me)
+        shown = visible_servers(me)
+        instances = [i for srv in settings.active_servers() if shown is None or srv.name in shown
+                     for i in srv.instances.values() if i.plugin.has_backup]
+        out = []
+        for name, dest in dests.items():
+            if not any(destinations.usable(dest, i, settings) for i in instances):
+                continue
+            state = offsite_queue.read_state(dest, listed.get(name))
+            secret = hide and not dest.workspace
+            out.append({"destination": "" if secret else name, "label": "" if secret else dest.label,
+                        "workspace": dest.workspace, "state": state["state"],
+                        "error": "" if secret else i18n.tr(lang, state.get("error") or ""),
+                        "when": state.get("when", "")})
+        return out
 
     # --- remote destinations of the backups -----------------------------
 
@@ -17990,11 +18238,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 f"The identities of the workspaces are read by a link with the admin role; this one "
                                 f"is {me.role}")
 
-    async def identity_read(request: Request, me: Principal, what: str, make):
-        """A read of the identities through the link, in the access log with who asked through it, each time."""
+    async def identity_read(request: Request, me: Principal, what: str, make, check=None):
+        """A read of the identities (or, with check, of what else the central panel's link only reads) through the
+        link, in the access log with who asked through it, each time."""
         answered = status.HTTP_200_OK
         try:
-            identity_link_only(me)
+            (check or identity_link_only)(me)
             return await asyncio.to_thread(make)
         except HTTPException as exc:
             answered = exc.status_code
@@ -18021,6 +18270,97 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         their secrets, for the central panel's link only; written nowhere here."""
         found = await identity_read(request, me, "identities of the workspaces (export, with their secrets)",
                                     lambda: identityimport.export(identity_sources(), dict(oauth_store.clients)))
+        return JSONResponse(found, headers={"Cache-Control": "no-store"})
+
+    # --- the destinations of this machine, read by the central panel through its link (AD-016 §16.4, slice 4) -------
+    # The snapshot (offsitecentral.snapshot): the destinations whole, with their secrets and keys, the default, the
+    # instances' choices and the inventory of the instances; for the central panel's admin link only, as the export
+    # of the identities, every read in the access log with who asked through the link. No twin in /api/v1 nor MCP.
+
+    offsite_revision_cache: dict = {}
+
+    def offsite_inventory(versions: bool) -> list[dict]:
+        """The instances of this machine as the central panel knows them: server, role, workspace, production or
+        staging; with versions, Odoo's version too (read from each instance's files: the snapshot only)."""
+        staging = destinations.staging_servers(settings)
+        rows = []
+        for srv in sorted(settings.active_servers(), key=lambda s: s.name):
+            for inst in sorted(srv.instances.values(), key=lambda i: i.role):
+                row = {"server": srv.name, "role": inst.role, "workspace": settings.workspace_of(srv.name) or "",
+                       "production": inst.role == "production" and srv.name not in staging,
+                       "staging": srv.name in staging}
+                if versions:
+                    row["version"] = odoo_version(srv.name)
+                rows.append(row)
+        return rows
+
+    def offsite_found() -> tuple[dict, destinations.Choices]:
+        path = settings.destinations_file
+        found = destinations.load_destinations(path) if path is not None else {}
+        return found, destinations.load_choices(path)
+
+    def offsite_revision() -> str:
+        """offsite_revision of /api/info (offsitecentral.revision), computed again when the destinations' file or
+        the instances change; "" when the file cannot be read."""
+        path = settings.destinations_file
+        try:
+            st = path.stat() if path is not None else None
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino) if st is not None else None
+        except OSError:
+            stamp = None
+        inventory = offsite_inventory(False)
+        key = (stamp, json.dumps(inventory, sort_keys=True))
+        if offsite_revision_cache.get("key") == key:
+            return offsite_revision_cache["value"]
+        try:
+            found, choices = offsite_found()
+        except ConfigError:
+            return ""
+        value = offsitecentral.revision(found, choices, inventory)
+        offsite_revision_cache.update(key=key, value=value)
+        return value
+
+    def offsite_link_only(me: Principal) -> None:
+        """The destinations of this machine with their secrets are read by the central panel, through its link with
+        the admin role: never a person (here, or through the link's pages), a token, a workspace's scope."""
+        if me.kind != "link" or me.via or me.person:
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                "The destinations of this machine are read by the central panel's link only")
+        if me.role != "admin":
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                f"The destinations of this machine are read by a link with the admin role; this one "
+                                f"is {me.role}")
+
+    def offsite_oldest(found: dict) -> dict:
+        """Per destination, the birth of the oldest copy in its listing kept in memory (offsite.Listings): "" none,
+        None not listed yet (asked in the background after the answer). The central keeps a superseded key while it
+        may open one of them (offsitecentral.still_needed)."""
+        out = {}
+        for name, dest in found.items():
+            listed = offsite_queue.listings.current(dest)
+            out[name] = None if listed is None or listed.error else offsitecentral.oldest_copy(listed.files)
+        return out
+
+    def offsite_snapshot_made() -> dict:
+        try:
+            found, choices = offsite_found()
+        except ConfigError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"The destinations cannot be read: {exc}") from None
+        return offsitecentral.snapshot(offsite_queue.machine.get("id") or "", found, choices, offsite_inventory(True),
+                                       destinations.now(), offsite_oldest(found))
+
+    @app.get(offsitecentral.API + "/snapshot")
+    async def offsite_snapshot(request: Request, me: Principal = Depends(current_user)):
+        """The snapshot of this machine's destinations (AD-016 §16.4 point 1), for the central panel's admin link
+        only; written nowhere here, never cached."""
+        found = await identity_read(request, me, "destinations of this machine (snapshot, with their secrets)",
+                                    offsite_snapshot_made, check=offsite_link_only)
+        # the listings not read yet are read now, for the next snapshot
+        with contextlib.suppress(ConfigError, OSError):
+            given = offsite_found()[0]
+            for name, place in found.get("places", {}).items():
+                if place.get("oldest") is None and name in given:
+                    offsite_queue.listings.refresh(given[name])
         return JSONResponse(found, headers={"Cache-Control": "no-store"})
 
     @app.get(identityimport.API + "/home")
@@ -19161,6 +19501,535 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return identity_answer(request, *await identity_act("delete", name, me, f"manual: {me}", central_ip(request),
                                                             payload))
 
+    # --- the destinations of the linked machines kept on this panel (AD-016 §16.4, slice 4; offsitecentral.py) ------
+    # A switch per link, off by default («Keep its destinations here…» on the Links page, the link's name typed; REST
+    # and MCP the same, in the access log). On: the machine's snapshot read through its admin link into
+    # machine-destinations/<link>.json (600, folder 700), read again when its offsite_revision changes (looked at every
+    # READ_EVERY) and at once after a write of its destinations made through here; never in a page's model, an answer
+    # or a log. Off: the file deleted.
+
+    offsite_store = offsitecentral.Store(settings.jobs_dir.parent)
+    app.state.offsite_store = offsite_store
+    # the switches turned off and the revocations: what a restore of this panel's backup must not bring back
+    offsite_ledger = offsitecentral.Ledger(settings.jobs_dir.parent)
+    app.state.offsite_ledger = offsite_ledger
+    for gone in [n for n in offsite_store.links() if n not in settings.link_targets]:
+        # a link taken out of links.yaml by hand: its copy goes too, and the ledger says so
+        try:
+            offsite_store.delete(gone)
+            offsite_ledger.off(gone, datetime.datetime.now())
+        except (OSError, ValueError) as exc:
+            _logger.warning("the copy of the destinations of %s: %s", gone, exc)
+        else:
+            access_log.record("action", "system", "", "", f"the copy of the destinations of {gone} deleted: no link "
+                                                          f"{gone} any more")
+    offsite_locks: dict[str, asyncio.Lock] = {}
+    # when each link's revision was last looked at (time.monotonic)
+    offsite_checked: dict[str, float] = {}
+    # who reads, said to the machine (its access log, on_behalf), when nobody asked: the look every 10 minutes
+    OFFSITE_ROUND = "offsite-round"
+
+    async def offsite_ask(link: LinkTarget, who: str) -> tuple[object | None, str]:
+        """The machine's snapshot through the link, parsed, or why there is none: read whole within
+        offsitecentral.TIMEOUT and MAX_SNAPSHOT bytes (a machine never holds this panel nor fills its memory)."""
+        most = offsitecentral.MAX_SNAPSHOT
+
+        async def read() -> tuple[int, bytes]:
+            async with link_clients.client(link).stream(
+                    "GET", offsitecentral.API + "/snapshot", timeout=offsitecentral.TIMEOUT,
+                    headers={**link_headers(link, who, "admin"), "Accept": "application/json"}) as resp:
+                chunks, size = [], 0
+                async for chunk in resp.aiter_bytes():
+                    size += len(chunk)
+                    if size > most:
+                        raise offsitecentral.SnapshotError(f"{link.name} answered more than {most} bytes: refused")
+                    chunks.append(chunk)
+                return resp.status_code, b"".join(chunks)
+        try:
+            code, raw = await asyncio.wait_for(read(), offsitecentral.TIMEOUT)
+        except asyncio.TimeoutError:
+            return None, f"{link.name} did not answer within {offsitecentral.TIMEOUT:g} s"
+        except offsitecentral.SnapshotError as exc:
+            return None, str(exc)
+        except httpx.HTTPError as exc:
+            return None, describe_error(exc)
+        try:
+            # up to MAX_SNAPSHOT bytes: parsed in a thread; nested too deep it is no snapshot either
+            found = await asyncio.to_thread(json.loads, raw) if raw else None
+        except (ValueError, RecursionError):
+            found = None
+        if code == 404:
+            return None, f"{link.name} has no snapshot of its destinations: its OmniaCLI is older, update it first"
+        if code != 200:
+            said = str(found.get("detail") or found.get("error") or "")[:300] if isinstance(found, dict) else ""
+            return None, f"{link.name} answered {code}" + (f": {said}" if said else "")
+        if found is None:
+            return None, f"{link.name} did not answer JSON"
+        return found, ""
+
+    def offsite_failed(name: str, record: dict, error: str, kind: str, who: str) -> dict:
+        """A read that did not happen: the copy of before stays as it was, the reason said with it."""
+        record["read"] = {**(record.get("read") or {}), "error": error[:300],
+                          "failed_at": datetime.datetime.now().isoformat(timespec="seconds")}
+        offsite_store.save(name, record)
+        access_log.record("failed", kind, who, "", f"the destinations of {name} not read: {error}"[:300])
+        return offsitecentral.said(record)
+
+    async def offsite_refresh(name: str, who: str, why: str, force: bool = False, kind: str = "system") -> dict:
+        """The copy of link name's destinations read again (offsitecentral.merge) when its offsite_revision changed,
+        or with force at once; what the switch says after it (offsitecentral.said). who: the person a read is made
+        for (the machine's access log says it), or OFFSITE_ROUND."""
+        link = settings.link_targets.get(name)
+        if link is None or not offsite_store.on(name):
+            return {"on": offsite_store.on(name)}
+        async with offsite_locks.setdefault(name, asyncio.Lock()):
+            record = offsite_store.load(name)
+            if record is None:
+                return {"on": False}
+            offsite_checked[name] = time.monotonic()
+            if not force:
+                found = await probe_link(link, who, "admin")
+                if not found["ok"]:
+                    return offsite_failed(name, record, str(found.get("error") or "it does not answer"), kind, who)
+                rev = found.get("offsite_revision")
+                if rev is None:
+                    return offsite_failed(name, record, f"{name} says no revision of its destinations: its OmniaCLI "
+                                                        "is older, update it first", kind, who)
+                if rev == record.get("revision") and not (record.get("read") or {}).get("error"):
+                    return offsitecentral.said(record)
+            snap, error = await offsite_ask(link, who)
+            if snap is None:
+                return offsite_failed(name, record, error, kind, who)
+            try:
+                taken = offsitecentral.checked(snap)
+            except offsitecentral.SnapshotError as exc:
+                return offsite_failed(name, record, f"{name} answered a snapshot this panel does not take: {exc}",
+                                      kind, who)
+            if record.get("machine") and taken["machine"] != record["machine"]:
+                # the link reaches another machine than the one whose destinations are kept (its address changed by
+                # hand, a machine put in its place): nothing of it is taken, nothing of the copy changes
+                return offsite_failed(name, record, f"{name} answers as another machine than the one whose "
+                                                    "destinations are kept here: nothing read; switch it off, then "
+                                                    "on again if that machine's are to be kept", kind, who)
+            changed = offsitecentral.merge(record, taken, datetime.datetime.now())
+            if not await asyncio.to_thread(offsite_store.save, name, record):
+                # switched off while it was read: nothing written back
+                return {"on": False}
+            # a revocation is never brought back by a restore of this panel's backup
+            await asyncio.to_thread(offsite_ledger.revoked, name, changed.pop("revoked_keys"),
+                                    datetime.datetime.now())
+            parts = [f"{len(record['destinations'])} destinations"]
+            parts += [f"{k} {', '.join(v)}" for k, v in changed.items() if v]
+            access_log.record("read", kind, who, "", (f"the destinations of {name} read through its link ({why}), "
+                                                      f"with their secrets: " + "; ".join(parts))[:300],
+                              what="destinations of a linked machine")
+            return offsitecentral.said(record)
+
+    async def offsite_written(name: str, who: str, why: str) -> None:
+        """A write of link name's destinations made through here: its copy read again at once (never an error of the
+        write itself)."""
+        if not offsite_store.on(name):
+            return
+        try:
+            await offsite_refresh(name, who, f"after {why}", force=True, kind="user")
+        except Exception:  # noqa: BLE001 - the write succeeded there; the next look reads it again
+            _logger.exception("the destinations of %s not read again after %s", name, why)
+
+    async def offsite_loop() -> None:
+        """The look at the revision of every machine whose destinations are kept here, each READ_EVERY."""
+        await asyncio.sleep(OFFSITE_TICK / 2)
+        while True:
+            try:
+                now = time.monotonic()
+                for name in offsite_store.links():
+                    if name in settings.link_targets and \
+                            now - offsite_checked.get(name, float("-inf")) >= centralpages.READ_EVERY:
+                        await offsite_refresh(name, OFFSITE_ROUND, "its revision, every 10 minutes")
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the loop must survive
+                _logger.exception("the look at the destinations of the linked machines failed")
+            await asyncio.sleep(OFFSITE_TICK)
+
+    def kept_refusal(me: Principal) -> tuple[int, dict] | None:
+        """Who keeps a machine's destinations here: this panel's admins, a person here or a token of the machine;
+        never a workspace's token, a CI's or a link."""
+        if me.kind == "link" or me.via:
+            return 403, {"error": "The destinations of a machine are kept on the central panel, not through a link",
+                         "code": "forbidden"}
+        if me.scoped:
+            return 403, {"error": "The destinations of a machine are kept with a token of the machine: a workspace's "
+                                  "token never reaches them", "code": "machine_token_required"}
+        if me.ci or (me.kind == "token" and settings.token_ci(me.name)):
+            return 403, {"error": "A CI token never keeps the destinations of a machine", "code": "forbidden"}
+        if me.kind == "token" and settings.token_servers(me.name):
+            # a token limited to some servers never reaches another machine's destinations nor its copies (the
+            # review of b0922e3: the REST list of a machine's copies answered one)
+            return 403, {"error": "This token reaches some servers only: a machine's destinations and copies need a "
+                                  "token of the whole machine", "code": "forbidden"}
+        if not me.can("admin"):
+            return 403, {"error": f"The destinations of a machine need the admin role; this one is {me.role}",
+                         "code": "forbidden"}
+        return None
+
+    async def kept_act(op: str, name: str, me: Principal, source: str, ip: str = "",
+                          body: Optional[dict] = None) -> tuple[int, dict]:
+        """(status, answer) of op on the switch of link name: status, or switch (on: true or false, confirm = the
+        link's name). As the Links page, the REST API and MCP ask it. Never a setting, a secret or a key."""
+        refused = kept_refusal(me)
+        if refused is not None:
+            return refused
+        body = dict(body or {})
+        if name not in settings.link_targets:
+            return 404, {"error": f"No link {name}", "code": "not_found"}
+        if op == "status":
+            return 200, {"link": name, **offsitecentral.said(offsite_store.load(name))}
+        if not offsitecentral.link_name_ok(name):
+            return 400, {"error": f"The destinations of a link are kept for a name of {offsitecentral.LINK_MOST} "
+                                  "characters at most: rename the link first", "code": "invalid"}
+        if str(body.get("confirm") or "") != name:
+            return 400, {"error": f"Type the name of the link, {name}, to confirm", "code": "confirm_required"}
+        if body.get("on") is True:
+            if not offsite_store.on(name):
+                await asyncio.to_thread(offsite_store.switch_on, name,
+                                        datetime.datetime.now().isoformat(timespec="seconds"), str(me))
+                access_log.record("action", me.kind, me.name, ip,
+                                  f"the destinations of {name} kept on this panel (AD-016 §16.4), with their secrets "
+                                  "and keys: read through its link now and when they change")
+            found = await offsite_refresh(name, me.name if me.kind == "user" else OFFSITE_ROUND,
+                                          f"switched on by {me}", force=True, kind=me.kind)
+            return 200, {"link": name, **found}
+        if body.get("on") is not False:
+            return 400, {"error": "on: true or false", "code": "invalid"}
+        async with offsite_locks.setdefault(name, asyncio.Lock()):
+            gone = await asyncio.to_thread(offsite_store.delete, name)
+            await asyncio.to_thread(offsite_ledger.off, name, datetime.datetime.now())
+        offsite_checked.pop(name, None)
+        if gone:
+            access_log.record("action", me.kind, me.name, ip, f"the destinations of {name} no more kept on this "
+                                                              "panel: its copy here deleted")
+        return 200, {"link": name, "on": False, "deleted": gone}
+
+    def offsite_link_gone(name: str, new_name: str = "", why: str = "with its link") -> None:
+        """A link deleted, or saved with an address of another machine (its copy deleted, why), or renamed (its copy
+        follows it). The ledger says the name is off: a restore never brings it back under it."""
+        try:
+            if new_name:
+                moved = offsite_store.rename(name, new_name)
+            else:
+                moved = offsite_store.delete(name)
+            offsite_ledger.off(name, datetime.datetime.now())
+        except (OSError, ValueError) as exc:
+            _logger.warning("the copy of the destinations of %s: %s", name, exc)
+            return
+        offsite_checked.pop(name, None)
+        if moved:
+            access_log.record("action", "system", "", "", (f"the copy of the destinations of {name} follows its link, "
+                                                           f"renamed {new_name}" if new_name else
+                                                           f"the copy of the destinations of {name} deleted {why}"))
+
+    def offsite_line(name: str) -> dict:
+        """The switch of a link as its row on the Links page says it."""
+        found = offsitecentral.said(offsite_store.load(name))
+        return {"read_at": found.get("read_at") or "", "error": found.get("error") or "",
+                "count": len(found.get("destinations") or []), "superseded": len(found.get("superseded") or [])}
+
+    api_hooks["offsite_link"] = kept_act
+    app.state.offsite_refresh = offsite_refresh
+
+    @app.get("/api/link-destinations/{name}", dependencies=[Depends(admin)])
+    async def link_destinations_get(request: Request, name: str, me: Principal = Depends(current_user)):
+        return identity_answer(request, *await kept_act("status", name, me, "", central_ip(request)))
+
+    @app.post("/api/link-destinations/{name}", dependencies=[Depends(admin)])
+    async def link_destinations_switch(request: Request, name: str, payload: dict = Body(...),
+                                       me: Principal = Depends(current_user)):
+        return identity_answer(request, *await kept_act("switch", name, me, f"manual: {me}", central_ip(request),
+                                                        payload))
+
+    # --- a machine stopped (AD-016 §16.5, slice 5; offsitestopped.py) ------------------------------------------------
+    # When a linked machine whose destinations are kept here does not answer, this panel lists those destinations
+    # itself (once each, together, 5 s each, never kept: AD-017 8.4) and makes rows «Machine ?» of the copies of its
+    # instances that have their facts; one of them is downloaded decrypted while it arrives, never a file on this disk.
+    # This panel's admins only (kept_refusal); every use of the credentials kept is in the access log with on_behalf.
+
+    # when the list of a link has not answered within this, the listing of its destinations starts beside it: a machine
+    # that does not answer at all (LIST_TIMEOUT) has its rows within STOPPED_AFTER + offsitestopped.LIST_WAIT seconds
+    STOPPED_AFTER = 2.0
+    # its /api/info asked beside the listing, at most this: a machine that hangs has its rows within the 7 s still
+    STOPPED_PROBE = LIST_TIMEOUT - STOPPED_AFTER
+
+    def stopped_used(me: Principal, ip: str, link: str, names, why: str) -> None:
+        access_log.record("read", me.kind, me.name, ip,
+                          (f"the copies off site of {link} listed in {', '.join(names) or 'no destination'} with the "
+                           f"credentials kept here: {link} does not answer ({why})")[:300],
+                          on_behalf=me.name, server=link, what="credentials of a linked machine's destinations")
+
+    async def stopped_copies(link: str, me: Principal, ip: str, why: str, listing=None) -> dict | None:
+        """The rows of link's copies off site (offsitestopped.said_rows), or None when its destinations are not kept
+        here. listing: the task already listing them (STOPPED_AFTER)."""
+        record = offsite_store.load(link)
+        if record is None:
+            if listing is not None:
+                listing.cancel()
+            return None
+        listings = await (listing if listing is not None else offsitestopped.list_kept(record))
+        stopped_used(me, ip, link, sorted(listings), why)
+        found = offsitestopped.said_rows(record, listings, link)
+        return {**found, "read_at": (record.get("read") or {}).get("at") or ""}
+
+    async def stopped_act(name: str, me: Principal, ip: str) -> tuple[int, dict]:
+        """The copies of the machine of link name as REST and MCP ask them: {link, answers: true} when it answers (its
+        own list says where its backups are), else its rows from the destinations kept here."""
+        refused = kept_refusal(me)
+        if refused is not None:
+            return refused
+        link = settings.link_targets.get(name)
+        if link is None:
+            return 404, {"error": f"No link {name}", "code": "not_found"}
+        if not offsite_store.on(name):
+            return 409, {"error": f"The destinations of {name} are not kept on this panel: its copies off site are "
+                                  "read from here only with its switch on (Links)", "code": "not_kept"}
+        found = await probe_link(link, me.name, "admin")
+        if found["ok"]:
+            return 200, {"link": name, "answers": True}
+        rows = await stopped_copies(name, me, ip, str(found.get("error") or "it does not answer"))
+        if rows is None:
+            return 409, {"error": f"The destinations of {name} are not kept on this panel", "code": "not_kept"}
+        return 200, {"link": name, "answers": False, "error": str(found.get("error") or ""), **rows}
+
+    api_hooks["offsite_stopped"] = stopped_act
+
+    @app.get("/offsite-copies/{link_name}/{destination}/{server}/{role}/{file}")
+    async def stopped_download(request: Request, link_name: str, destination: str, server: str, role: str, file: str,
+                               me: Principal = Depends(current_user)):
+        """A copy off site of a machine that does not answer, downloaded decrypted while it arrives (AD-016 §16.5):
+        nothing on this panel's disk; the connection ends before the end when a chunk does not open or the whole is
+        not the SHA-256 and size of its facts (the browser has a download failed)."""
+        lang = request_language(request)
+        ip = central_ip(request)
+
+        def refused(code: int, text: str) -> JSONResponse:
+            return JSONResponse({"error": i18n.tr(lang, text)}, status_code=code, headers={"Cache-Control": "no-store"})
+        refusal_found = kept_refusal(me)
+        if refusal_found is not None:
+            return refused(refusal_found[0], refusal_found[1]["error"])
+        link = settings.link_targets.get(link_name)
+        record = offsite_store.load(link_name) if link is not None else None
+        if record is None:
+            return refused(404, f"No copy of the destinations of {link_name} on this panel")
+        answer = await probe_link(link, me.name, "admin")
+        if answer["ok"]:
+            return refused(409, f"{link_name} answers: download the backup from its own row")
+        # the credentials kept are used from here on: every way this ends is in the access log, with on_behalf
+        try:
+            dest, facts = await offsitestopped.facts_of(record, destination, server, role, file)
+            body = offsitestopped.decrypted(dest, server, role, file, facts)
+            # the first piece before the answer starts: a copy that cannot be read at all is an error said, not a
+            # download that fails
+            try:
+                first = await body.__anext__()
+            except StopAsyncIteration:
+                first, body = b"", None
+        except offsitestopped.Refused as exc:
+            access_log.record("download", me.kind, me.name, ip, f"{link_name}: {server}/{role}/{file} from "
+                                                                f"{destination} refused: {exc}"[:300],
+                              on_behalf=me.name, server=link_name, status=409)
+            return refused(409, str(exc))
+        except (JobFailed, PullerCryptoError) as exc:
+            access_log.record("download", me.kind, me.name, ip, f"{link_name}: {server}/{role}/{file} from "
+                                                                f"{destination} failed: {exc}"[:300],
+                              on_behalf=me.name, server=link_name, status=502)
+            return refused(502, f"{file} could not be read from {destination}: {exc}")
+        access_log.record("download", me.kind, me.name, ip,
+                          f"{link_name}: {server}/{role}/{file} from {destination}, decrypted here while it arrives "
+                          f"({facts['size']} bytes): {link_name} does not answer"[:300],
+                          on_behalf=me.name, server=link_name, what="a copy off site of a linked machine")
+
+        async def stream():
+            try:
+                if first:
+                    yield first
+                if body is not None:
+                    async for piece in body:
+                        yield piece
+            except BaseException as exc:
+                text = str(exc) or type(exc).__name__
+                access_log.record("download", me.kind, me.name, ip,
+                                  f"{link_name}: {server}/{role}/{file} from {destination} ended before its end: "
+                                  f"{text}"[:300], on_behalf=me.name, server=link_name, status=502, context=False)
+                raise
+            finally:
+                if body is not None:
+                    await body.aclose()
+            access_log.record("download", me.kind, me.name, ip,
+                              f"{link_name}: {server}/{role}/{file} from {destination} downloaded whole, its SHA-256 "
+                              "the one of its facts"[:300], on_behalf=me.name, server=link_name, context=False)
+        # Content-Length is what makes an answer ended early a download failed: without it the middleware ends a
+        # chunked answer cleanly and the browser would keep a shorter file as whole (the stand-ins, 30/11/2026)
+        return StreamingResponse(stream(), media_type="application/zip" if file.endswith(".zip") else
+                                 "application/octet-stream",
+                                 headers={"Content-Length": str(facts["size"]), "Cache-Control": "no-store",
+                                          "Content-Disposition": f'attachment; filename="{file}"'})
+
+    # --- a copy off site restored on another machine (AD-016 §16.6, slice 6; offsiterestore.py) ----------------------
+    # This panel opens the facts of the copy (a few KB, with the key kept for its destination) and sends them to the
+    # machine chosen, whose internal route (its admin link only) makes the plan from them; the creation carries the
+    # destination whole in the body of the same request, and the machine brings the copy from the destination itself,
+    # never through here nor from the machine of the copy. This panel's admins only (kept_refusal); every use of the
+    # credentials kept in the access log with on_behalf. REST and MCP: restore_offsite_copy.
+
+    OFFSITE_RESTORE_KEYS = ("link", "destination", "server", "role", "file", "target", "workspace", "name")
+
+    async def offsite_restore_ask(target: LinkTarget, me: Principal, lang: str, body: dict,
+                                  wait: float) -> tuple[int | None, dict]:
+        """(status, answer) of the internal route of the machine of target, within wait seconds; (None, {error}) when
+        it does not answer."""
+        headers = {**link_headers(target, me.name, "admin"), "Accept": "application/json"}
+        if lang:
+            headers["Accept-Language"] = lang
+        try:
+            resp = await asyncio.wait_for(link_clients.client(target).post(
+                offsiterestore.API, json=body, headers=headers, timeout=wait), wait)
+        except asyncio.TimeoutError:
+            return None, {"error": f"{target.name} did not answer within {wait:g} s"}
+        except httpx.HTTPError as exc:
+            return None, {"error": f"{target.name} does not answer ({describe_error(exc)})"}
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        if resp.status_code == 404:
+            return 404, {"error": f"{target.name} has an older OmniaCLI: it restores no copy of another machine yet "
+                                  "(update it)"}
+        if resp.status_code == 403:
+            return 403, {"error": f"The link to {target.name} has not the admin role there"}
+        if resp.status_code >= 400:
+            return resp.status_code, {"error": str(data.get("error") or data.get("detail") or
+                                                   f"{target.name} refused it (HTTP {resp.status_code})")}
+        return resp.status_code, data
+
+    def offsite_restore_targets(source: str) -> list[str]:
+        """The machines a copy of source may be restored on from here: every other link of this panel."""
+        return [n for n in sorted(settings.link_targets) if n != source]
+
+    async def offsite_restore_act(kind: str, me: Principal, ip: str, params: dict,
+                                  lang: str = "en") -> tuple[int, dict]:
+        """plan: the facts of the copy (link, destination, server, role, file) read with the credentials kept here
+        and sent to target (empty: to every other machine, the first that can hold it chosen), with each machine's
+        reason when it cannot; the plan of the chosen one. create: the same with the destination whole in the body,
+        and the job it starts there. Both in the access log with on_behalf."""
+        refused = kept_refusal(me)
+        if refused is not None:
+            return refused
+        given = {k: str(params.get(k) or "").strip() for k in OFFSITE_RESTORE_KEYS}
+        link, target_name = given["link"], given["target"]
+        role = given["role"] or "production"
+        if link not in settings.link_targets:
+            return 404, {"error": f"No link {link}", "code": "not_found"}
+        record = offsite_store.load(link)
+        if record is None:
+            return 409, {"error": f"The destinations of {link} are not kept on this panel: a copy of it is restored "
+                                  "elsewhere only with its switch on (Links)", "code": "not_kept"}
+        if target_name and target_name not in offsite_restore_targets(link):
+            return 404, {"error": f"No other machine {target_name} linked here", "code": "not_found"}
+        if kind == "create" and not target_name:
+            # before the facts are read with the credentials kept here (the review of 1c2e961)
+            return 400, {"error": "target: the machine the instance is made on", "code": "bad_request"}
+        what = f"{given['server']}/{role}/{given['file']} of {link} from {given['destination']}"[:200]
+
+        def used(text: str, code: int = 200) -> None:
+            access_log.record("restore from a copy off site", me.kind, me.name, ip, f"{what}: {text}"[:300],
+                              on_behalf=me.name, server=link, status=code,
+                              what="credentials of a linked machine's destinations")
+        try:
+            dest, facts = await offsitestopped.facts_of(record, given["destination"], given["server"], role,
+                                                        given["file"])
+        except offsitestopped.Refused as exc:
+            used(f"refused, {exc}", 409)
+            return 409, {"error": str(exc), "code": "refused"}
+        except (JobFailed, PullerCryptoError) as exc:
+            text = offsitestopped.hidden(str(exc), kept_destination(record, given["destination"]))
+            used(f"its facts not read, {text}", 502)
+            return 502, {"error": f"The facts of {given['file']} could not be read from {given['destination']}: "
+                                  f"{text}", "code": "not_read"}
+        # what the plan reads of the facts (offsiterestore.SENT_FACTS): never the id of the machine of the copy nor its
+        # workspace; the database stays, the new instance's name is made of it when none is given (new_instance_name)
+        body = {"file": given["file"], "facts": {k: v for k, v in facts.items() if k in offsiterestore.SENT_FACTS},
+                "workspace": given["workspace"], "name": given["name"],
+                "neutralize": params.get("neutralize", True) is not False,
+                "add_repositories": bool(params.get("add_repositories")),
+                "allow_missing": bool(params.get("allow_missing")),
+                "origin": {"link": link, "server": given["server"], "role": role,
+                           "destination": given["destination"]}}
+        if kind == "create":
+            code, data = await offsite_restore_ask(settings.link_targets[target_name], me, lang,
+                                                   {**body, "dry_run": False,
+                                                    "destination": offsiterestore.carried(dest)},
+                                                   offsiterestore.CREATE_WAIT)
+            del dest
+            if code != 200 or not data.get("job"):
+                used(f"not started on {target_name}, {data.get('error') or 'no job'}", code or 502)
+                return code if code and code >= 400 else 502, {"error": data.get("error") or
+                                                               f"{target_name} started no job", "code": "refused"}
+            used(f"restored on {target_name} by its job {data['job']} ({data.get('server')}), the credentials "
+                 "given for that job")
+            return 200, {"target": target_name, "job": data["job"], "server": data.get("server") or "",
+                         "workspace": data.get("workspace") or "",
+                         "url": f"/links/{target_name}/jobs/{data['job']}"}
+        del dest
+        names = [target_name] if target_name else offsite_restore_targets(link)
+        asked = await asyncio.gather(*(offsite_restore_ask(settings.link_targets[n], me, lang, {**body, "dry_run": True},
+                                                           offsiterestore.PLAN_WAIT) for n in names))
+        targets, chosen, plan = [], "", None
+        for name, (code, data) in zip(names, asked):
+            why = "" if code == 200 else str(data.get("error") or "")
+            if code == 200 and not any(not w.get("why") for w in data.get("workspaces") or []):
+                why = "No workspace of this machine can hold a new instance now"
+            targets.append({"name": name, "why": why})
+            if not why and plan is None:
+                chosen, plan = name, data
+        used(f"its facts sent for a plan to {', '.join(names) or 'no machine'}"
+             + (f", {chosen} chosen" if chosen else ", none can hold it"))
+        answer = {"link": link, "file": given["file"], "time": facts.get("time") or "", "size": facts["size"],
+                  "odoo": facts.get("odoo") or "", "targets": targets, "target": chosen}
+        if plan is not None:
+            answer["plan"] = plan
+        elif target_name:
+            return 409, {**answer, "error": targets[0]["why"], "code": "refused"}
+        return 200, answer
+
+    def kept_destination(record: dict, name: str) -> destinations.Destination:
+        """A destination kept for a link, to hide its places in what rclone said (a name alone when it is none)."""
+        return offsitestopped.kept_destinations(record).get(name) or destinations.Destination(name, "sftp", "x")
+
+    api_hooks["offsite_restore"] = offsite_restore_act
+
+    @app.get("/api/offsite-restore", dependencies=[Depends(admin)])
+    async def offsite_restore_plan(request: Request, link: str = "", destination: str = "", server: str = "",
+                                   role: str = "production", file: str = "", target: str = "", workspace: str = "",
+                                   name: str = "", me: Principal = Depends(current_user)):
+        """The plan of a new instance on another machine from a copy off site of link (UX-016 §8): the machines it may
+        go to, each with why not, and the plan of the one chosen."""
+        lang = request_language(request)
+        code, data = await offsite_restore_act("plan", me, central_ip(request), {
+            "link": link, "destination": destination, "server": server, "role": role, "file": file, "target": target,
+            "workspace": workspace, "name": name}, lang)
+        data = {**data, **({"error": i18n.tr(lang, data["error"])} if data.get("error") else {})}
+        data["targets"] = [{**t, "why": i18n.tr(lang, t["why"])} for t in data.get("targets") or []]
+        return JSONResponse(data, status_code=code, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/offsite-restore", dependencies=[Depends(admin)])
+    async def offsite_restore_create(request: Request, payload: dict = Body(...),
+                                     me: Principal = Depends(current_user)):
+        """«Create the instance»: the job on the machine chosen, which brings the copy from its destination."""
+        lang = request_language(request)
+        code, data = await offsite_restore_act("create", me, central_ip(request), payload, lang)
+        if data.get("error"):
+            data = {**data, "error": i18n.tr(lang, data["error"])}
+        return JSONResponse(data, status_code=code, headers={"Cache-Control": "no-store"})
+
     # --- the lists of every machine: Instances and Backups (docs/ux/UX-008 §4) --
     # this machine's lists, and each link's asked through it, one request a
     # machine (the page asks them all at once: one that does not answer is a
@@ -19180,6 +20049,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"scheduled": bool(sch is not None and sch.enabled and sch.backup),
                 "last": None if last is None else {
                     "time": last.get("time"), "status": last.get("status"), "ok": last.get("status") == SUCCESS,
+                    # failed for its off-site copy (schedules.ScheduleHistory.runs): the backup itself was made
+                    "offsite": bool(last.get("offsite")),
                     "job": last.get("job"), "message": i18n.tr(lang, last.get("message") or "")}}
 
     def odoo_version(server: str) -> str:
@@ -19280,10 +20151,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     "older": why == LINK_LIST_OLDER}
         return {"name": link, "link": link, "servers": found}
 
-    def backup_rows(request: Request, me: Principal) -> dict:
+    def backup_rows(request: Request, me: Principal, listed: tuple | None = None) -> dict:
         """The backups of this machine me may see, the newest first, with the
         automatic runs that did not end well as rows of their own, and the
-        count of the runs of the last day."""
+        count of the runs of the last day. listed: (destinations, their listings) of offsite_listed: each row says
+        where it is (places), and the backups only off site are rows too (AD-016 §16.5)."""
         lang = request_language(request)
         known = stagings.load(stagings_file)
         since = (datetime.datetime.now() - TONIGHT).isoformat(timespec="seconds")
@@ -19311,6 +20183,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 stage = not not_staged
                 not_made = instance_from_backup_refused(me, inst, usable)
                 no_download = refusal(me, "download", None, [srv.name])
+                first = len(rows)
+                # its SHA-256 and its last restore, read once for the folder
+                receipts = backupcheck.load(folder)
                 for p in (sorted(folder.glob("*.zip")) if folder.is_dir() else []):
                     stat = p.stat()
                     archived = archive_named(p.name)
@@ -19323,12 +20198,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                  "download": "" if no_download else f"/backups/{srv.name}/{role}/{p.name}",
                                  **({"download_refused": i18n.tr(request_language(request), no_download)}
                                     if no_download else {}),
-                                 "verified": backupcheck.state(folder, p.name).get("verified"),
+                                 "verified": (receipts.get(p.name) or {}).get("verified"),
                                  "can_delete": reaches(mine, backup_role(inst)), "can_stage": stage,
                                  **({"stage_refused": i18n.tr(lang, not_staged)} if not_staged else {}),
                                  # its absence tells an OmniaCLI older than the page's New instance from a backup
                                  "can_instance": not why_not,
                                  **({"instance_refused": i18n.tr(lang, why_not)} if why_not else {})})
+                if listed is not None:
+                    rows.extend(placed_rows(request, me, inst, rows[first:], listed, common, mine))
                 sch = scheduler.schedules.get(backup_schedule_name(inst))
                 for run in scheduler.history.runs(sch.name, jobs) if sch is not None else []:
                     done = run.get("status")
@@ -19349,23 +20226,91 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return _TEMPLATES.TemplateResponse(request, "backups.html", await page_context("backups", request))
 
     @app.get("/api/backups")
-    async def backups_list(request: Request, link: str = "", me: Principal = Depends(current_user)):
-        """The backups of this machine ({name, rows, tonight, links}), or of
-        one link ({name, link, rows, tonight} or {name, link, error})."""
+    async def backups_list(request: Request, link: str = "", wait: bool = False,
+                           me: Principal = Depends(current_user)):
+        """The backups of this machine ({name, rows, tonight, links, destinations, places_pending}), or of
+        one link ({name, link, rows, tonight} or {name, link, error}). Each row says where it is (places): the
+        listings of the destinations are the ones in memory; wait: a listing being read is waited for, at most
+        offsite.WAIT seconds (the page asks again so when places_pending)."""
         if not sees_backups(me):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "The developer role is required")
         if not link:
-            found = backup_rows(request, me)
+            listed = await offsite_listed(offsite.WAIT if wait else 0.0)
+            found = backup_rows(request, me, listed)
             found["rows"] = await placed_backup_rows(request, me, found["rows"])
-            return {"name": shown_name(me), "link": "", **found, "links": listed_links(me)}
-        found, why = await link_list(request, me, link, "/api/backups")
+            states = destination_states(request, me, *listed)
+            return {"name": shown_name(me), "link": "", **found, "links": listed_links(me),
+                    "destinations": states, "places_pending": any(d["state"] == "reading" for d in states)}
+        # a machine whose destinations are kept here: its copies are listed from them when it does not answer, the
+        # listing started beside the list once that has not answered within STOPPED_AFTER (AD-016 §16.5)
+        stops = link in listed_links(me) and kept_refusal(me) is None and offsite_store.on(link)
+        asked = asyncio.ensure_future(link_list(request, me, link, "/api/backups" + ("?wait=1" if wait else "")))
+        listing = probing = None
+        if stops:
+            await asyncio.wait({asked}, timeout=STOPPED_AFTER)
+            record = offsite_store.load(link) if not asked.done() else None
+            if record is not None:
+                listing = asyncio.ensure_future(offsitestopped.list_kept(record))
+                # whether it answers is what the download and REST decide by (its /api/info): asked beside, so a
+                # machine whose list fails but that answers never has rows «Machine ?» whose download says «it answers»
+                probing = asyncio.ensure_future(probe_link(settings.link_targets[link], me.name, "admin",
+                                                           STOPPED_PROBE))
+        try:
+            found, why = await asked
+        except BaseException:
+            for task in (listing, probing):
+                if task is not None:
+                    task.cancel()
+            raise
         if found is not None and not (isinstance(found, dict) and isinstance(found.get("rows"), list)):
             found, why = None, "it did not answer a list"
+        if found is not None:
+            for task in (listing, probing):
+                if task is not None:
+                    task.cancel()
         if found is None:
-            return {"name": link, "link": link, "error": i18n.tr(request_language(request), why),
+            lang = request_language(request)
+            said = {"name": link, "link": link, "error": i18n.tr(lang, why),
                     # it answers, it is only older than this list
                     "older": why == LINK_LIST_OLDER}
-        return {"name": link, "link": link, "rows": found["rows"], "tonight": found.get("tonight") or {}}
+            answers = False
+            if stops and why != LINK_LIST_OLDER:
+                probed = await (probing if probing is not None else
+                                probe_link(settings.link_targets[link], me.name, "admin", STOPPED_PROBE))
+                answers = bool(probed.get("ok"))
+            else:
+                # its OmniaCLI is older, it answers: neither its /api/info nor the listing goes on
+                for task in (probing, listing):
+                    if task is not None:
+                        task.cancel()
+            if answers or not (stops and why != LINK_LIST_OLDER):
+                if listing is not None:
+                    listing.cancel()
+                    # the listing had started with the credentials kept here: its use said, as every other (the
+                    # review of 1c2e961: none runs unlogged)
+                    kept = sorted(((offsite_store.load(link) or {}).get("destinations") or {}))
+                    access_log.record("read", me.kind, me.name, central_ip(request),
+                                      (f"the copies off site of {link} listed in {', '.join(kept) or 'no destination'} "
+                                       f"with the credentials kept here, started after {STOPPED_AFTER:g} s without "
+                                       f"its list and stopped: {link} answers ({why})")[:300],
+                                      on_behalf=me.name, server=link,
+                                      what="credentials of a linked machine's destinations")
+                listing = None
+            if stops and why != LINK_LIST_OLDER and not answers:
+                copies = await stopped_copies(link, me, central_ip(request), why, listing)
+                if copies is not None:
+                    said.update(stopped=True, rows=copies["rows"], count=copies["count"],
+                                destinations=[{**d, "error": i18n.tr(lang, d["error"])} for d in copies["destinations"]],
+                                tonight={})
+            elif listing is not None:
+                listing.cancel()
+            if why != LINK_LIST_OLDER and link in listed_links(me) and kept_refusal(me) is None \
+                    and not offsite_store.on(link):
+                # this panel does not know its destinations: where its copies are read from, next time
+                said["not_kept"] = True
+            return said
+        return {"name": link, "link": link, "rows": found["rows"], "tonight": found.get("tonight") or {},
+                **{k: found[k] for k in ("destinations", "places_pending") if k in found}}
 
     # --- the map of the infrastructure (docs/ux/UX-009) ----------------------
     # One route, read only: what the lists above already say (the instances,
@@ -19564,16 +20509,29 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             tonight["failed"] += night["failed"]
             if not state["scheduled"]:
                 tonight["unscheduled"] += 1
-            # where its backups go (destinations.effective); a customer reads no name of the machine's destinations
-            dest = destinations.effective(settings, prod, found_dest or None, staging=set(known)).destination \
-                if state["scheduled"] else None
+            # where its backups go (destinations.effective): every backup of a production, not only the automatic
+            # ones (AD-016 §16.2); a customer reads no name of the machine's destinations
+            eff = destinations.effective(settings, prod, found_dest or None, staging=set(known))
+            dest = eff.destination
             name = dest.name if dest is not None and not (view is not None and not dest.workspace) else ""
             last = state["last"]
+            # its copies that failed since the last one that came (offsite.failing): one thing to look at a streak
+            failed = offsite.failing(settings.backup_dir / prod.server / prod.role, dest.name) if dest else None
+
+            folder = settings.backup_dir / prod.server / prod.role
             return {"scheduled": state["scheduled"], "time": at if state["scheduled"] else None,
                     "destination": name or None, "destination_id": f"{inframap.HERE}/dest:{name}" if name else None,
                     # its runs of the last day: what the counts of the head light
                     "tonight": night,
-                    "last": last and {"time": last.get("time"), "ok": bool(last.get("ok")), "job": last.get("job")}}
+                    "last": last and {"time": last.get("time"), "ok": bool(last.get("ok")), "job": last.get("job"),
+                                      # the run failed for its off-site copy: the copy's thing to look at says it
+                                      "offsite": bool(last.get("offsite"))},
+                    # without a destination, from its first backup made here: one thing to look at (UX-016 §6)
+                    "offsite": {"none": eff.why == destinations.FROM_NONE and bool(offsite.made_here(folder)),
+                                "failed": failed and {"since": failed["since"], "job": failed["job"],
+                                                      "error": scrub(i18n.tr(lang, failed["error"]))},
+                                # backups whose copy was stopped or failed its tries: nothing takes them again
+                                "given_up": len(offsite.given_up(folder, dest.name)) if dest else 0}}
 
         def light(srv: Server) -> dict:
             """What is in memory of an instance: its states, names, monitor, backup, certificate."""
@@ -19724,6 +20682,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             earlier = again in redone
             redone.add(again)
             if (job.finished or "") < since or job.outcome == SUCCESS or job.id in backups_failed or earlier:
+                continue
+            # an off-site copy, and a backup whose only warning is its missing destination: the production's own
+            # thing to look at says them, once (AD-016 constraint 7), not a job each night
+            if offsite.is_copy(job) or offsite.warned_for_none_only(job):
                 continue
             server = job.servers[0] if job.servers else ""
             if server and server != MACHINE_KEY and server not in settings.servers:
@@ -20571,12 +21533,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def restore_new(who: str, role: str, scope: str, workspace: str = "", file: str = "",
                           backup_of: str = "", name: str = "", neutralize: bool = True, staging_of: str = "",
                           dry_run: bool = True, add_repositories_: bool = False, allow_missing: bool = False,
-                          source: str = "", backup_any: bool = False) -> dict:
+                          source: str = "", backup_any: bool = False, offsite: dict | None = None) -> dict:
         """restore_new_instance: the plan (dry_run), or the job of a new
         instance of workspace loaded with file (ActionRefused: why not).
         The Backups page's New instance (from_backup_plan) calls it too:
         source, its job's (a person's, not a token's); backup_any, a backup of
-        a server of another workspace (a machine's admin, checked there)."""
+        a server of another workspace (a machine's admin, checked there).
+        offsite: a copy off site of another machine (AD-016 §16.6, slice 6):
+        {info (offsiterestore.info_of its facts), sealed (the bytes of the
+        encrypted copy), fetch (job -> the backup's path, brought into a folder
+        of the job's own), done (path -> its folder removed)}: the plan is made
+        from the facts, nothing read here; the job brings the file first."""
         me = Principal(who, role, "token")
         job_source = source or mcp_source(who)
         workspace = str(workspace or "").strip() or scope
@@ -20590,7 +21557,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         file = str(file or "").strip()
         if not sqldump.RESTORE_NAME.fullmatch(file):
             raise ActionRefused("file: the name upload_backup answered, or a backup of list_backups with backup_of")
-        if backup_of:
+        if offsite is not None:
+            # the copy is brought by the job (offsite["fetch"]): its plan is made from its facts, nothing read here
+            if backup_of or staging_of:
+                raise ActionRefused("A copy off site of another machine becomes a new instance, never a staging")
+            folder = imports_folder(ws.name)
+            path = folder / file
+            info = offsite["info"]
+        elif backup_of:
             server, _, from_role = backup_of.partition("/")
             if (server not in ws.servers and not backup_any) or server not in settings.servers \
                     or (from_role or "production") not in ROLES:
@@ -20598,14 +21572,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             folder = settings.backup_dir / server / (from_role or "production")
         else:
             folder = imports_folder(ws.name)
-        path = folder / file
-        if not path.is_file():
-            raise ActionRefused(f"No file {file} in " + (f"the backups of {backup_of}" if backup_of
-                                                         else f"the import area of workspace {ws.name}: upload it with upload_backup"))
-        try:
-            info = await dump_info(path)
-        except dumpinfo.DumpError as exc:
-            raise ActionRefused(str(exc)) from None
+        if offsite is None:
+            path = folder / file
+            if not path.is_file():
+                raise ActionRefused(f"No file {file} in " + (f"the backups of {backup_of}" if backup_of
+                                                             else f"the import area of workspace {ws.name}: upload it with upload_backup"))
+            try:
+                info = await dump_info(path)
+            except dumpinfo.DumpError as exc:
+                raise ActionRefused(str(exc)) from None
         major = info["major"]
         if major is None:
             raise ActionRefused(f"{file} says no Odoo version (no manifest.json, no version of the module base)")
@@ -20658,6 +21633,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # indexes take about three times its text (methydor_poc, 21/11/2026:
         # 37 MB of dump.sql, 112 MB of database), plus the files
         need = 4 * info["size"]
+        if offsite is not None:
+            # the encrypted copy brought beside it, until it is decrypted (AD-016 §16.6 point 1)
+            need += offsite["sealed"]
         instance = None if parent else new_instance_name(ws, str(name or "").strip(), info, path)
         server = workspaceops.server_name(ws, instance) if instance else f"{staging_of} (a staging, dated today)"
         report = {
@@ -20802,13 +21780,42 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise ActionRefused(refused)
 
         async def action(job):
-            made = await make_instance(job, settings.workspaces[ws.name], instance, template, template.values({}))
-            await load(job, settings.servers[server].production)
+            nonlocal path, folder, info, modules
+            if offsite is not None:
+                try:
+                    path = await offsite["fetch"](job)
+                    folder = path.parent
+                    try:
+                        info = await dump_info(path)
+                    except dumpinfo.DumpError as exc:
+                        raise JobFailed(str(exc)) from None
+                    if info["major"] != major:
+                        raise JobFailed(f"{file} is a database of Odoo {info['major']}, its facts said {major}: "
+                                        "not restored")
+                    modules = info["modules"] or []
+                except BaseException:
+                    # nothing made: the name the workspace kept for it is free again
+                    await rename_in_workspaces(server, None)
+                    offsite["done"](job)
+                    raise
+            try:
+                made = await make_instance(job, settings.workspaces[ws.name], instance, template, template.values({}))
+                await load(job, settings.servers[server].production)
+            finally:
+                if offsite is not None:
+                    offsite["done"](job)
+            job.result.pop("if_interrupted", None)
+            job.result.pop("reserved", None)
             job.result.update(server=server, port=made.production.options.http_port)
             job.log(f"{server} is made from {file}" + (", neutralized" if neutralize else ""))
 
         job = jobs.submit(f"Create {server} from {file}", [f"{server}/production", f"{server}/test"],
                           job_source, action, workspace=ws.name)
+        if offsite is not None:
+            # written before the job runs (nothing awaited since the name was kept): a restart of this machine at any
+            # point fails it with its reason, the credentials being gone, and frees the name (offsite_restore_freed)
+            job.result.update(if_interrupted=offsiterestore.IF_INTERRUPTED, reserved=server)
+            jobs.save(job)
         return {**report, "dry_run": False, "job": job.id, "server": server}
 
     # --- a new instance from a backup of the Backups page (README, Instances and
@@ -21025,6 +22032,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if not folder.is_dir():
                 continue
             for path in list(folder.iterdir()):
+                if path.name.startswith(offsiterestore.FOLDER_PREFIX) and path.is_dir():
+                    # the folder of a restore from a copy off site whose job is not running (OmniaCLI restarted
+                    # in its middle): its job failed, the copy brought there goes
+                    job = jobs.get(path.name[len(offsiterestore.FOLDER_PREFIX):])
+                    if job is None or job.finished_flag:
+                        shutil.rmtree(path, ignore_errors=True)
+                        gone.append(f"{ws.name}/{path.name}")
+                    continue
                 try:
                     age = now - path.stat().st_mtime
                 except OSError:
@@ -21043,8 +22058,40 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     app.state.imports_swept = imports_swept
 
+    async def offsite_restore_freed() -> list[str]:
+        """The names the workspaces kept for restores from a copy off site that a restart of OmniaCLI failed (their
+        job's result says it, reserved) and that are no server: freed, so that «Try again from the central panel» may
+        use the same name (lab4, 30/11/2026: acme-mid stayed in the workspace after the restart)."""
+        freed = []
+        for job in list(jobs.jobs.values()):
+            name = job.result.get("reserved") if isinstance(job.result, dict) else None
+            if job.status != "failed" or job.error != offsiterestore.IF_INTERRUPTED or not isinstance(name, str):
+                continue
+            if name not in settings.servers and any(name in ws.servers for ws in settings.workspaces.values()):
+                await rename_in_workspaces(name, None)
+                freed.append(name)
+                access_log.record("action", "system", "", "", f"{name}: the name kept for the job {job.id} freed, "
+                                  "its restore from a copy off site failed with a restart", context=False)
+            elif name in settings.servers:
+                # the restart came after the instance was made: it is never deleted by itself (its disk, its
+                # database); the job says it, and what to do before asking the same name again
+                job.error = (f"{job.error}. {name} was made before the restart and holds no restored database: "
+                             f"delete it (its page, Delete…) before trying again with the same name, or choose "
+                             "another name")
+                job.log(f"FAILED: {job.error}")
+            job.result.pop("reserved", None)
+            jobs.save(job)
+        return freed
+
+    app.state.offsite_restore_freed = offsite_restore_freed
+
     async def imports_sweep() -> None:
-        """imports_swept when OmniaCLI starts and each hour."""
+        """imports_swept when OmniaCLI starts and each hour (and, at the start, the names of restores a restart
+        failed freed)."""
+        try:
+            await offsite_restore_freed()
+        except Exception:  # noqa: BLE001 - the start goes on; the access log says what was freed
+            _logger.exception("the names of the restores failed by a restart not freed")
         while True:
             try:
                 await asyncio.to_thread(imports_swept)
@@ -21238,6 +22285,111 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except ActionRefused as exc:
             return refuse(str(exc))
         return {"job": made["job"], "server": made["server"]}
+
+    # --- a copy off site of another machine restored here (AD-016 §16.6, slice 6; offsiterestore.py) ----------------
+    # The central panel's admin link only (offsite_link_only), refused by the proxy with 404 (api/offsite). The plan
+    # from the facts the central sends; the creation with the whole destination in the body, kept in the job's memory
+    # only: never in destinations.yaml, never in a log. Every request in the access log with on_behalf.
+
+    def offsite_restore_folder(ws_name: str, job_id: str) -> Path:
+        """The folder of a job's copy in the workspace's import area (700): removed at its end, whatever the end."""
+        return imports_folder(ws_name) / f"{offsiterestore.FOLDER_PREFIX}{job_id}"
+
+    @app.post(offsiterestore.API)
+    async def offsite_restore_here(request: Request, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """The plan (dry_run, the default) or the job of a new instance of a workspace of this machine from a copy off
+        site of another machine: payload {file, facts, workspace, name, neutralize, add_repositories, allow_missing,
+        dry_run, origin {link, server, role, destination}, destination (the destination whole: a creation only)}.
+        The job brings the copy from the destination itself, never from a machine."""
+        ip = request.client.host if request.client else ""
+        lang = request_language(request)
+        origin = payload.get("origin") if isinstance(payload.get("origin"), dict) else {}
+        server, role = str(origin.get("server") or ""), str(origin.get("role") or "production")
+        file, dry_run = str(payload.get("file") or ""), payload.get("dry_run") is not False
+        where = str(origin.get("destination") or "")
+        said = (f"{file[:120]} of {str(origin.get('link') or '?')[:60]} ({server[:60]}/{role[:20]}) from "
+                f"{where[:40]}")
+
+        def logged(code: int, text: str) -> None:
+            access_log.record("restore from a copy off site", me.kind, me.name, ip, text[:300],
+                              on_behalf=me.on_behalf or me.name, status=code,
+                              what="credentials of a destination of another machine" if not dry_run else "")
+        try:
+            offsite_link_only(me)
+        except HTTPException as exc:
+            logged(exc.status_code, f"{said}: refused, {exc.detail}")
+            raise
+        try:
+            facts = offsiterestore.checked_facts(payload.get("facts"), file)
+            if not destinations.NAME.fullmatch(where) or f"{facts.get('server')}/{facts.get('role')}" != \
+                    f"{server}/{role}" or role not in ROLES:
+                raise offsiterestore.FactsError("origin: the destination, the server and the role of the copy")
+        except offsiterestore.FactsError as exc:
+            logged(400, f"{said}: refused, {exc}")
+            return refuse(i18n.tr(lang, str(exc)))
+        holder: dict = {}
+        if not dry_run:
+            try:
+                holder["dest"] = offsiterestore.taken(payload.get("destination"))
+            except ConfigError:
+                # its message may say a value given: never in the answer nor in the log
+                logged(400, f"{said}: refused, the destination carried is not one")
+                return refuse("destination: the destination of the copy, whole")
+            if holder["dest"].name != where:
+                logged(400, f"{said}: refused, the destination carried is another")
+                return refuse("destination: the destination of the copy, whole")
+        workspace = str(payload.get("workspace") or "")
+        if not workspace:
+            workspace = next((w["name"] for w in offered_workspaces(me) if not w["why"]), "")
+        copy = file + destinations.SUFFIX
+
+        async def fetch(job) -> Path:
+            dest = holder.pop("dest", None)
+            if dest is None:
+                raise JobFailed(offsiterestore.IF_INTERRUPTED)
+            job.log(f"--- Bring the backup from {dest.name}")
+            here = private.backup_folder(offsite_restore_folder(workspace, job.id))
+            try:
+                target = await offsiterestore.bring(dest, f"{server}/{role}", copy, here)
+            finally:
+                # the credentials leave the job's memory as soon as the copy is here, or is not
+                del dest
+            sha = await asyncio.to_thread(backupcheck._sha256, target)
+            if sha != facts["sha256"] or target.stat().st_size != facts["size"]:
+                raise JobFailed(f"{file}: its SHA-256 or its size is not the one of its facts (a damaged copy, or "
+                                "another one): not restored")
+            job.log(f"{file} is here, decrypted ({target.stat().st_size} bytes)")
+            job.log("its SHA-256 is the one of its facts")
+            return target
+
+        def done(job) -> None:
+            shutil.rmtree(offsite_restore_folder(workspace, job.id), ignore_errors=True)
+        try:
+            plan = await restore_new(me.on_behalf or me.name, me.role, "", workspace=workspace, file=file,
+                                     name=str(payload.get("name") or "").strip(),
+                                     neutralize=bool(payload.get("neutralize", True)), dry_run=dry_run,
+                                     add_repositories_=bool(payload.get("add_repositories")),
+                                     allow_missing=bool(payload.get("allow_missing")), source=f"manual: {me}",
+                                     offsite={"info": offsiterestore.info_of(facts), "sealed": facts["size"],
+                                              "fetch": fetch, "done": done})
+        except ActionRefused as exc:
+            holder.clear()
+            logged(400, f"{said}: refused, {exc}")
+            return refuse(i18n.tr(lang, str(exc)))
+        if not dry_run:
+            logged(200, f"{said}: the job {plan['job']} brings it from {where} with the credentials given for it, "
+                        f"into {plan['server']}")
+            return {"job": plan["job"], "server": plan["server"], "workspace": workspace}
+        logged(200, f"{said}: planned from its facts into workspace {workspace or '?'}")
+        for key in ("message", "next", "dry_run"):
+            plan.pop(key, None)
+        if "problem" in plan["room"]:
+            plan["room"]["problem"] = i18n.tr(lang, plan["room"]["problem"])
+        if plan.get("pgvector"):
+            plan["pgvector"] = {k: i18n.tr(lang, v) if v else v for k, v in plan["pgvector"].items()}
+        made = plan["new_instance"]["server"]
+        return {**plan, "instance": made[len(workspace) + 1:], "name_problem": "",
+                "workspaces": [{**w, "why": i18n.tr(lang, w["why"])} for w in offered_workspaces(me)]}
 
     # --- the caller's own password --------------------------------------
 
@@ -33336,16 +34488,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "offset": offset, "next_offset": offset + len(given), "lines": given}
 
     @api_router.get(P + "/instances/{server}/{role}/backups", response_model=List[apiv1.BackupRow],
-                    summary="List the backups", description="An instance's backup zips, newest first.")
-    async def api_backups(server: str = PathParam(description="The server's name"),
+                    summary="List the backups",
+                    description="An instance's backup zips, newest first, each with where it is (places: this "
+                                "machine, the destinations off site, AD-016); the backups only off site too (here "
+                                "false, no download: bring one back first). The listings of the destinations are "
+                                "the machine's of the last 10 minutes, waited for at most 5 s.")
+    async def api_backups(request: Request, server: str = PathParam(description="The server's name"),
                           role: str = PathParam(description="production or test"), me: Principal = Depends(api_token)):
         inst = api_instance(me, server, role)
         folder = backup_folder(inst)
         found = sorted(folder.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.is_dir() else []
-        return [{"file": p.name, "size": p.stat().st_size, "time": int(p.stat().st_mtime),
+        rows = [{"file": p.name, "size": p.stat().st_size, "time": int(p.stat().st_mtime),
                  "kind": ("scheduled" if p.name.startswith(schedules.SCHEDULED_PREFIX)
                           else "pre-update" if p.name.startswith(ops.PRE_UPDATE_PREFIX) else "manual"),
                  "download": f"{P}/instances/{server}/{role}/backups/{p.name}"} for p in found]
+        return await rows_placed(request, me, inst, rows)
+
+    async def rows_placed(request: Request | None, me: Principal, inst: Instance, rows: list) -> list:
+        """The REST API's and MCP's list of backups with places, and the backups only off site (here false)."""
+        extra = await instance_places(request, me, inst, rows, True)
+        keep = ("file", "size", "time", "kind", "download", "places", "here")
+        return sorted(rows + [{k: r[k] for k in keep if k in r} for r in extra], key=lambda r: r["time"], reverse=True)
 
     @api_router.get(P + "/instances/{server}/{role}/backups/{file}", summary="Download a backup",
                     response_class=FileResponse,
@@ -34145,6 +35308,55 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                   me: Principal = Depends(api_token)):
         return api_central_answer(request, *await identity_act("home", name, me, f"api: {me}", api_ip(request),
                                                                body.model_dump()))
+
+    # --- the destinations of a linked machine kept here (AD-016 §16.4, slice 4): the pages' code (kept_act)
+
+    @api_router.get(P + "/links/{name}/destinations", summary="A machine's destinations kept here",
+                    description="Whether this panel keeps a copy of the linked machine's backup destinations: on, "
+                                "since when and by whom, when they were read last and why not, the destinations "
+                                "(name, workspace, kind, the fingerprint of the key, first and last seen) and the "
+                                "superseded keys kept (with the oldest copy at their place: why). Never a "
+                                "setting, a secret or a key.")
+    async def api_link_destinations(request: Request, name: str = PathParam(description="The link's name (Links page)"),
+                                    me: Principal = Depends(api_token)):
+        return api_central_answer(request, *await kept_act("status", name, me, f"api: {me}", api_ip(request)))
+
+    @api_router.get(P + "/links/{name}/copies", summary="The copies off site of a machine that does not answer",
+                    description="AD-016 §16.5: when the linked machine does not answer and its destinations are kept "
+                                "here, this panel lists them itself (5 s each, nothing kept) and says the backups of its "
+                                "instances found there with their facts: server, role, file, time, kind, size and the "
+                                "destinations holding each (places: machine present null, «Machine ?»), with download, "
+                                "the page's address of the decrypted download. answers: true and no rows when it "
+                                "answers. Each listing is in the access log. Never a setting, a secret, a key or a path.")
+    async def api_link_copies(request: Request, name: str = PathParam(description="The link's name (Links page)"),
+                              me: Principal = Depends(api_token)):
+        return api_central_answer(request, *await stopped_act(name, me, api_ip(request)))
+
+    @api_router.post(P + "/links/{name}/copies/restore", summary="A copy off site made an instance on another machine",
+                     description="AD-016 §16.6: the copy (destination, server, role, file: a row of GET "
+                                 "…/links/{name}/copies) made a new instance on the machine of the link target. This "
+                                 "panel opens its facts with the credentials it keeps and sends them to that machine, "
+                                 "which plans from them; created, the machine brings the copy from the destination "
+                                 "itself in its job, decrypts it and checks its SHA-256. dry_run true (the default): "
+                                 "the machines it may go to (targets, each with why not) and the plan of the one "
+                                 "chosen; false: the job there. In the access log. Never a setting, a secret or a key.")
+    async def api_link_copies_restore(request: Request, body: apiv1.OffsiteRestoreBody,
+                                      name: str = PathParam(description="The link's name (Links page)"),
+                                      me: Principal = Depends(api_token)):
+        params = {**body.model_dump(), "link": name}
+        return api_central_answer(request, *await offsite_restore_act("plan" if body.dry_run else "create", me,
+                                                                      api_ip(request), params))
+
+    @api_router.post(P + "/links/{name}/destinations", summary="Keep a machine's destinations here, or no more",
+                     description="on: true, this panel keeps a copy of the linked machine's backup destinations with "
+                                 "their passwords and keys (read through the link now, again when they change, at "
+                                 "most 10 minutes later), for a machine stopped to be restored elsewhere. on: false, "
+                                 "the copy here is deleted. confirm = the link's name.")
+    async def api_link_destinations_switch(request: Request, body: apiv1.LinkDestinationsBody,
+                                           name: str = PathParam(description="The link's name (Links page)"),
+                                           me: Principal = Depends(api_token)):
+        return api_central_answer(request, *await kept_act("switch", name, me, f"api: {me}", api_ip(request),
+                                                           body.model_dump()))
 
     @api_router.post(P + "/links/{name}/identities/pass", summary="Pass a machine's workspaces to this panel",
                      description="AD-018 slice 5: the workspaces this panel serves for the machine are frozen there "

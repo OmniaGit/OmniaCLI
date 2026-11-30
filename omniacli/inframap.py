@@ -41,7 +41,8 @@ CERT_CRITICAL = 3
 LEVELS = {"stopped": "warning", "down": "critical", "backup_failed": "critical", "certificate": "warning",
           "names": "warning", "restarted": "warning", "job_failed": "critical", "job_warned": "warning",
           "disk": "warning", "load": "warning", "replica": "warning", "machine_older": "warning",
-          "machine_unread": "critical", "relay": "warning"}
+          "machine_unread": "critical", "relay": "warning", "offsite_none": "warning", "offsite_failed": "critical",
+          "offsite_given_up": "warning"}
 
 
 def leveled(watch: list[dict]) -> list[dict]:
@@ -261,10 +262,27 @@ def watch_of(instance: dict, say) -> list[dict]:
         out.append({"kind": "restarted", "node": node, "since": restarted, "job": monitor.get("restart_job"),
                     "page": f"/jobs/{monitor['restart_job']}" if monitor.get("restart_job") else None,
                     "text": say("{name} did not answer and was restarted automatically", name=label)})
-    last = (instance.get("backup") or {}).get("last")
-    if last and not last.get("ok"):
+    backup = instance.get("backup") or {}
+    last = backup.get("last")
+    if last and not last.get("ok") and not last.get("offsite"):
         out.append({"kind": "backup_failed", "node": node, "since": last.get("time"), "job": last.get("job"),
                     "text": say("The automatic backup of {name} failed", name=label)})
+    # AD-016 §16.2: a production whose backups stay on the machine only, and one whose off-site copies fail; each one
+    # thing while it lasts (a streak of failures keeps the moment of its first: the same key), never one a night
+    offsite = backup.get("offsite") or {}
+    if offsite.get("none"):
+        out.append({"kind": "offsite_none", "node": node, "since": None,
+                    "text": say("{name}: the backups stay on the machine only (no destination)", name=label)})
+    if offsite.get("given_up"):
+        out.append({"kind": "offsite_given_up", "node": node, "since": None,
+                    "text": say("{name}: {count} backups are not off site: their copy was stopped, or failed {tries} times",
+                                name=label, count=offsite["given_up"], tries=3)})
+    failed = offsite.get("failed")
+    if failed:
+        out.append({"kind": "offsite_failed", "node": node, "since": failed.get("since"),
+                    "page": f"/jobs/{failed['job']}" if failed.get("job") else None,
+                    "text": say("The off-site copy of {name} failed: {error}", name=label,
+                                error=failed.get("error") or "?")})
     certificate = instance.get("certificate")
     if certificate and certificate.get("days") is not None and certificate["days"] < CERT_DAYS:
         out.append({"kind": "certificate", "node": node, "since": certificate.get("checked"),

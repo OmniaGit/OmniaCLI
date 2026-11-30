@@ -575,6 +575,14 @@ a.disk-compact { color: inherit; text-decoration: none; } a.disk-compact:hover .
 .badge.draft, .badge.warn { color: var(--warn); background: var(--warn-soft); }
 .badge.error, .badge.err { color: var(--err); background: var(--err-soft); }
 .badge.info { color: var(--info); background: var(--info-soft); }
+/* where a backup is (UX-016 §7, the Backups page and tab): a word and a sign, never the colour alone */
+.bk-place { display: inline-flex; align-items: center; font-size: var(--fs-12); font-weight: var(--fw-semibold); padding: 2px 8px;
+  margin: 0 4px 2px 0; border-radius: var(--r-pill); line-height: var(--lh-18); white-space: nowrap; }
+.bk-place.here { color: var(--ok); background: var(--ok-soft); }
+.bk-place.off { color: var(--info); background: var(--info-soft); }
+.bk-place.wait { color: var(--muted); background: var(--panel-2); }
+a.bk-place { text-decoration: none; }
+.bk-place .i { width: 12px; height: 12px; margin-left: 4px; }
 summary { cursor: pointer; color: var(--muted); }
 @media (max-width: 991.98px) { .instance-grid { grid-template-columns: 1fr; } }
 .crumbs ol { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: -8px 0 10px; padding: 0;
@@ -1201,15 +1209,21 @@ window.omniaMarked = (name, text, className = "") => {
   dialog.setAttribute("aria-labelledby", "omnia-ask-text");
   dialog.innerHTML = '<form method="dialog"><p class="omnia-ask-text" id="omnia-ask-text" style="max-width: 520px; white-space: pre-line"></p>'
     + '<p class="omnia-ask-name" hidden><input type="text" autocomplete="off" spellcheck="false" style="width: 100%"></p>'
+    + '<p class="omnia-ask-check" hidden><label><input type="checkbox"> <span></span></label></p>'
     + '<div class="form-actions"><button type="button" class="omnia-ask-go" title="-"></button>'
     + '<button type="button" class="omnia-ask-cancel" title="-"></button></div></form>'
     + {{ dialog_x() | tojson }};
   const text = dialog.querySelector(".omnia-ask-text"), nameBox = dialog.querySelector(".omnia-ask-name");
   const input = nameBox.querySelector("input"), go = dialog.querySelector(".omnia-ask-go");
   const cancel = dialog.querySelector(".omnia-ask-cancel");
-  let done = () => {}, writing = false;
-  // a text to write answers what is written (null: Cancel), the others true or false
-  const finish = (answer) => { const d = done; done = () => {}; dialog.close(); d(writing ? (answer ? input.value : null) : answer); };
+  const checkBox = dialog.querySelector(".omnia-ask-check"), check = checkBox.querySelector("input");
+  let done = () => {}, writing = false, checking = false, needed = false;
+  // a text to write answers what is written (null: Cancel), a box {checked} (null: Cancel), the others true or false
+  const finish = (answer) => {
+    const d = done; done = () => {}; dialog.close();
+    d(writing ? (answer ? input.value : null) : checking ? (answer ? {checked: check.checked} : null) : answer);
+  };
+  check.addEventListener("change", () => { if (needed) go.disabled = !check.checked; });
   go.addEventListener("click", () => finish(true));
   cancel.addEventListener("click", () => finish(false));
   // Enter in the text: the go button, when it is on
@@ -1224,12 +1238,17 @@ window.omniaMarked = (name, text, className = "") => {
     if (!dialog.isConnected) document.body.append(dialog);
     const name = entry && "name" in entry ? String(entry.name) : "";
     writing = !!entry && "value" in entry;
+    checking = !!entry && "check" in entry;
+    needed = checking && !!entry.required;
+    checkBox.hidden = !checking; check.checked = false;
+    checkBox.querySelector("span").textContent = checking ? String(entry.check) : "";
+    checkBox.querySelector("label").title = checking ? String(entry.checkTitle || entry.check) : "";
     text.textContent = message;
     nameBox.hidden = !name && !writing;
     input.value = writing ? String(entry.value ?? "") : ""; input.dataset.name = name;
     go.textContent = labels.go; go.title = labels.goTitle || labels.go;
     go.className = "omnia-ask-go" + (labels.danger ? " primary danger" : " primary");
-    go.disabled = !!name;
+    go.disabled = !!name || needed;
     cancel.hidden = !labels.cancel; cancel.textContent = labels.cancel || "";
     cancel.title = {{ _("Closes without changing anything") | tojson }};
     done = resolve;
@@ -1255,6 +1274,11 @@ window.omniaMarked = (name, text, className = "") => {
     const title = goTitle || (goLabel instanceof Element ? goLabel.title : "") || label;
     return open(String(message), {go: label, goTitle: title, danger, cancel: {{ _("Cancel") | tojson }}});
   };
+  // a question with a box (a deletion that may reach the copy off site too, UX-016 §10): {checked} for the go
+  // button, null for Cancel or Esc; the box starts not ticked; required: the go button stays off until it is
+  window.omniaAskCheck = (message, goLabel, box, {danger = false, goTitle = "", boxTitle = "", required = false} = {}) =>
+    open(String(message), {go: String(goLabel), goTitle: goTitle || String(goLabel), danger, cancel: {{ _("Cancel") | tojson }}},
+         {check: box, checkTitle: boxTitle, required});
   // a form with data-confirm asks it before it is posted. The go button: the
   // button pressed (data-confirm-go: another verb), red when that button is
   // or with data-confirm-danger; on yes the form is sent again by the same

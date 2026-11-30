@@ -332,3 +332,71 @@ def decrypt_file(key: bytes, puller: str, src: Path, dst: Path, progress: Progre
         os.replace(partial, dst)
     finally:
         partial.unlink(missing_ok=True)
+
+
+class StreamDecryptor:
+    """An encrypted file decrypted as its bytes arrive (AD-016 §16.5, a copy off site downloaded through the central
+    panel): feed gives the plaintext of every chunk known not to be the last (more bytes came after it), finish the
+    last one. A chunk is never given before it opened; a file cut short, lengthened or reordered raises
+    PullerCryptoError at the chunk where it shows, at the latest in finish: what was given before is never the whole
+    file."""
+
+    def __init__(self, key: bytes, puller: str, name: str = "the file"):
+        self.key, self.puller, self.name = key, puller, name
+        self._buf = bytearray()
+        self._header = b""
+        self._aead: Optional[AESGCM] = None
+        self._size = 0
+        self._counter = 0
+        self.done = False
+
+    def _start(self) -> None:
+        header = bytes(self._buf[:_HEADER.size])
+        magic, chunk, salt = _HEADER.unpack(header)
+        if magic != FILE_MAGIC:
+            raise PullerCryptoError(f"{self.name} is not an encrypted backup")
+        if not 0 < chunk <= 64 << 20:
+            raise PullerCryptoError(f"{self.name}: bad chunk size")
+        del self._buf[:_HEADER.size]
+        self._header, self._size = header, chunk + _TAG
+        self._aead = _file_aead(self.key, self.puller, salt)
+
+    def _open(self, block: bytes, last: bool) -> bytes:
+        try:
+            plain = self._aead.decrypt(_chunk_nonce(self._counter, last), block, self._header)
+        except InvalidTag as exc:
+            raise PullerCryptoError(f"{self.name} does not decrypt with this key: another key, or the file is "
+                                    "damaged or cut short") from exc
+        self._counter += 1
+        return plain
+
+    def feed(self, data: bytes) -> bytes:
+        if self.done:
+            raise PullerCryptoError(f"{self.name}: bytes after its end")
+        self._buf += data
+        if self._aead is None:
+            if len(self._buf) < _HEADER.size:
+                return b""
+            self._start()
+        out = []
+        # a chunk is not the last while more bytes follow it
+        while len(self._buf) > self._size:
+            out.append(self._open(bytes(self._buf[:self._size]), False))
+            del self._buf[:self._size]
+        return b"".join(out)
+
+    def finish(self) -> bytes:
+        if self._aead is None:
+            raise PullerCryptoError(f"{self.name} is not an encrypted backup")
+        if not self._buf:
+            raise PullerCryptoError(f"{self.name} is cut short: its last chunk is missing")
+        plain = self._open(bytes(self._buf), True)
+        self._buf.clear()
+        self.done = True
+        return plain
+
+
+def decrypt_bytes(key: bytes, puller: str, data: bytes, name: str = "the file") -> bytes:
+    """A small encrypted file (the facts of a copy) decrypted in memory, never on a disk."""
+    opener = StreamDecryptor(key, puller, name)
+    return opener.feed(data) + opener.finish()

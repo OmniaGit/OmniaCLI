@@ -158,6 +158,9 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               **{t: "admin" for t in ("identity_import_status", "identity_import", "identity_import_delete",
                                       "identity_home", "identity_pass", "identity_return", "identity_factor_link",
                                       "identity_reconcile")},
+              # the destinations of a linked machine kept on the central panel (AD-016 §16.4): its admins only
+              "link_destinations_status": "admin", "keep_link_destinations": "admin",
+              "link_offsite_copies": "admin", "restore_offsite_copy": "admin",
               # the portal's names and its passkeys' domain (AD-018 slice 3): the machine's admins only
               **{t: "admin" for t in ("portal_status", "portal_publish", "portal_passkeys",
                                       "portal_panel_second_factor")},
@@ -169,7 +172,9 @@ CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_b
                  "central_backup_confirm_key", "central_backup_run",
                  "agent_relay_status", "agent_relay_publish", "agent_relay_remove", "link_relay",
                  "identity_import_status", "identity_import", "identity_import_delete", "identity_home",
-                 "identity_pass", "identity_return", "identity_factor_link", "identity_reconcile"}
+                 "identity_pass", "identity_return", "identity_factor_link", "identity_reconcile",
+                 "link_destinations_status", "keep_link_destinations", "link_offsite_copies",
+                 "restore_offsite_copy"}
 # the tools that change something: a write in the rate limit of a token (apiguard.RateLimiter)
 WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "restart_instance", "start_instance",
                "stop_instance", "run_action", "verify_backup", "full_archive", "stop_job", "update_production",
@@ -180,7 +185,8 @@ WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "rest
                "identity_home", "identity_pass", "identity_return", "identity_factor_link", "identity_reconcile",
                "portal_publish",
                "portal_passkeys", "portal_panel_second_factor", "set_instance_destination", "set_default_destination",
-               "set_pitr_days", "pitr_enable", "pitr_disable", "profiling_open", "profiling_close"}
+               "set_pitr_days", "pitr_enable", "pitr_disable", "profiling_open", "profiling_close",
+               "keep_link_destinations", "restore_offsite_copy"}
 # the tools of the machine's tokens only: a workspace's token never reaches them
 MACHINE_TOOLS = {"read_server", "add_draft_server", "list_links", "linked_tools", "call_linked",
                  "handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
@@ -704,12 +710,18 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                           lambda: backup_job(inst, ctx, wait_seconds, options))
 
     @server.tool()
-    def list_backups(server_name: str, role: str, ctx: Context, limit: int = 20) -> list[dict]:
+    async def list_backups(server_name: str, role: str, ctx: Context, limit: int = 20) -> list[dict]:
         """An instance's backups, newest first: file, size,
         time (Unix) and the path to download it (HTTP GET to the server's base
-        URL + that path, with the same Authorization: Bearer header)."""
+        URL + that path, with the same Authorization: Bearer header); places, where each one is (this machine, the
+        destinations off site: AD-016), and the backups only off site (here false, no download)."""
         need(ctx, "list_backups")
-        return backups_of(instance(server_name, role, ctx, drafts_too=True), min(max(limit, 1), 200))
+        inst = instance(server_name, role, ctx, drafts_too=True)
+        size = min(max(limit, 1), 200)
+        rows = backups_of(inst, size)
+        if api.get("places") is None:
+            return rows
+        return (await api["places"](None, as_principal(ctx), inst, rows))[:size]
 
     @server.tool()
     def read_server(server_name: str, ctx: Context) -> dict:
@@ -1226,6 +1238,94 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if settings.token_servers(token_of(ctx)):
             raise ToolError("forbidden: this token reaches some servers only, and this is the central panel's")
         code, data = await api["identity"](op, link, as_principal(ctx), source_of(ctx), "", body)
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
+
+    # --- the destinations of a linked machine kept on this central panel (AD-016 §16.4, slice 4): the pages' code
+    # (app.kept_act), the same answers
+
+    async def link_destinations(ctx: Context, op: str, link: str, **body) -> dict:
+        if api.get("offsite_link") is None:
+            raise ToolError("This OmniaCLI keeps no destinations of linked machines through MCP")
+        if token_of(ctx) is None:
+            raise ToolError("forbidden: the destinations of a machine are kept on the central panel, not through a "
+                            "link")
+        if settings.token_servers(token_of(ctx)):
+            raise ToolError("forbidden: this token reaches some servers only, and this is the central panel's")
+        code, data = await api["offsite_link"](op, link, as_principal(ctx), source_of(ctx), "", body)
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
+
+    @server.tool()
+    async def link_destinations_status(link: str, ctx: Context) -> dict:
+        """(admin token of the central panel) Whether this panel keeps the
+        backup destinations of the machine of link (AD-016): on, since when
+        and by whom, when they were read last and why not, the destinations
+        (name, workspace, kind, the fingerprint of the key, first and last
+        seen) and the keys superseded kept (with the oldest copy at their
+        place: why they are kept). Never a setting, a secret or a key."""
+        return await link_destinations(ctx, "status", link)
+
+    @server.tool()
+    async def keep_link_destinations(link: str, confirm: str, on: bool, ctx: Context) -> dict:
+        """(admin token of the central panel, never a CI's) on=true: this
+        panel keeps a copy of the backup destinations of the machine of link,
+        with their passwords and keys (read through the link now, again when
+        they change, at most 10 minutes later), so that a machine stopped can
+        be restored elsewhere from its copies. on=false: the copy here is
+        deleted. confirm = the link's name. Ask the user before: on a
+        customer's machine only after the customer agreed."""
+        return await link_destinations(ctx, "switch", link, confirm=confirm, on=on)
+
+    @server.tool()
+    async def link_offsite_copies(link: str, ctx: Context) -> dict:
+        """(admin token of the central panel) The copies off site of the
+        machine of link when it does not answer (AD-016): this panel lists
+        the destinations it keeps for it (5 s each, nothing kept) and says
+        the backups of its instances found there with their facts (server,
+        role, file, time, kind, size, the destinations holding each, and
+        download: the page's address of the decrypted download). answers:
+        true and no rows when the machine answers. In the access log. Never a
+        setting, a secret, a key or a path."""
+        if api.get("offsite_stopped") is None:
+            raise ToolError("This OmniaCLI reads no copies of linked machines through MCP")
+        if token_of(ctx) is None:
+            raise ToolError("forbidden: the copies of a machine are read on the central panel, not through a link")
+        if settings.token_servers(token_of(ctx)):
+            raise ToolError("forbidden: this token reaches some servers only, and this is the central panel's")
+        code, data = await api["offsite_stopped"](link, as_principal(ctx), "")
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
+
+    @server.tool()
+    async def restore_offsite_copy(link: str, destination: str, server: str, file: str, ctx: Context,
+                                   role: str = "production", target: str = "", workspace: str = "", name: str = "",
+                                   neutralize: bool = True, add_repositories: bool = False,
+                                   allow_missing: bool = False, dry_run: bool = True) -> dict:
+        """(admin token of the central panel) A copy off site of the machine
+        of link (a row of link_offsite_copies) made a new instance on another
+        machine linked here (AD-016): this panel opens the copy's facts with
+        the credentials it keeps and sends them to that machine, which plans
+        from them; created, the machine brings the copy from the destination
+        itself in its job (first step «Bring the backup from <destination>»),
+        decrypts it and checks its SHA-256. dry_run=true (the default): the
+        machines it may go to (targets, each with why not) and the plan of the
+        one chosen (target, or the first that can hold it); nothing started.
+        Ask the user, then dry_run=false with target: the job there (job,
+        url). In the access log. Never a setting, a secret or a key."""
+        if api.get("offsite_restore") is None:
+            raise ToolError("This OmniaCLI restores no copies of linked machines through MCP")
+        if token_of(ctx) is None:
+            raise ToolError("forbidden: a copy of a machine is restored from the central panel, not through a link")
+        if settings.token_servers(token_of(ctx)):
+            raise ToolError("forbidden: this token reaches some servers only, and this is the central panel's")
+        params = {"link": link, "destination": destination, "server": server, "role": role, "file": file,
+                  "target": target, "workspace": workspace, "name": name, "neutralize": neutralize,
+                  "add_repositories": add_repositories, "allow_missing": allow_missing}
+        code, data = await api["offsite_restore"]("plan" if dry_run else "create", as_principal(ctx), "", params)
         if code >= 400:
             raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
         return data

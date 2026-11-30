@@ -157,6 +157,29 @@ def no_root_helper_for_the_space(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def no_rclone_for_the_lists(monkeypatch, request):
+    """The listing of a destination (AD-016 slice 3, read in the background by the lists of the backups) never runs
+    the real rclone in the tests: a test with a destination and no fake rclone (the rclone fixture) would ask its
+    host on the network, and the listing outlive the test."""
+    if "rclone" in request.fixturenames:
+        return
+    from omniacli import offsite
+    from omniacli.jobs import JobFailed
+
+    from omniacli import offsitestopped
+
+    async def no_rclone(dest):
+        raise JobFailed("no rclone in the tests")
+
+    async def no_cat(dest, folder, name):
+        raise JobFailed("no rclone in the tests")
+        yield b""  # noqa: unreachable - an async generator, as offsitestopped.cat
+    monkeypatch.setattr(offsite, "list_all", no_rclone)
+    # a machine stopped (AD-016 slice 5): the central panel's reading of a copy, never the real rclone either
+    monkeypatch.setattr(offsitestopped, "cat", no_cat)
+
+
+@pytest.fixture(autouse=True)
 def login_path_passed(monkeypatch):
     """The instances' nginx pass Log in as's path here (no network in the tests)."""
     from omniacli import loginas

@@ -2417,7 +2417,24 @@ dialog.sd { --dialog-w: 560px; }
     kind: {{ _("Type") | tojson }}, kinds: {scheduled: {{ _("automatic") | tojson }}, "pre-update": {{ _("before an update") | tojson }},
                                           manual: {{ _("by hand") | tojson }}},
     remove: {{ _("Delete…") | tojson }},
-    removeTitle: {{ _("Deletes this backup file from this machine. It cannot be undone. For production an admin is needed.") | tojson }},
+    removeTitle: {{ _("Deletes the file from this machine. The copy off site stays, unless it is ticked in the confirmation. It cannot be undone. For production an admin is needed.") | tojson }},
+    // where a backup is (UX-016 §5, §7): the column Where, the rows only off site with «Bring back here»
+    where: {{ _("Where") | tojson }},
+    onMachine: {{ _("Machine") | tojson }}, onMachineHidden: {{ _("On the machine") | tojson }},
+    offHidden: {{ _("Off site") | tojson }},
+    offTitle: {{ _("{name} · {kind} · copied on {date} · encrypted") | tojson }},
+    offTitleNoDate: {{ _("{name} · {kind} · encrypted") | tojson }},
+    offHiddenTitle: {{ _("Off site, in a destination of the server, encrypted") | tojson }},
+    offCopying: {{ _("{name} …") | tojson }}, offCopyingHidden: {{ _("Off site …") | tojson }},
+    offCopyingTitle: {{ _("Copy in progress: opens its job") | tojson }},
+    offUnknownTitle: {{ _("The destination is being read: the copy was made on {date}") | tojson }},
+    reading: {{ _("…") | tojson }}, readingTitle: {{ _("The destinations are being read") | tojson }},
+    fetchHere: {{ _("Bring back here") | tojson }},
+    fetchHereTitle: {{ _("Brings the copy back among the backups of this machine, decrypted, and checks its SHA-256 against the one written with it: a job. Then it is restored or downloaded from here.") | tojson }},
+    removeAlso: {{ _("also the copy in {names} (it cannot be recovered)") | tojson }},
+    removeAlsoHidden: {{ _("also the copy off site (it cannot be recovered)") | tojson }},
+    removeAlsoTitle: {{ _("Deletes the copy in the destination too, with its facts: only a copy of this machine") | tojson }},
+    removeOffQ: {{ _("Delete the copy off site of {file}? It cannot be undone.") | tojson }},
     downloadTitle: {{ _("Downloads this backup to your computer") | tojson }},
     download: {{ _("Download") | tojson }},
     neverTried: {{ _("Never restored for a try") | tojson }},
@@ -3530,13 +3547,67 @@ dialog.sd { --dialog-w: 560px; }
     more.addEventListener("click", () => { rows.forEach((tr) => { tr.hidden = false; }); more.remove(); });
     holder.append(more);
   }
-  async function loadBackups() {
+  // where a backup is: the machine, the copies off site (present, being made, being read); never a cross
+  function wherePills(f) {
+    const places = f.places, out = [];
+    if (!places) return out;
+    if (places.machine && places.machine.present) {
+      const here = Object.assign(document.createElement("span"), {className: "bk-place here", title: T.onMachineHidden});
+      here.replaceChildren(T.onMachine, omniaIcon("check"));
+      out.push(here);
+    }
+    for (const p of places.offsite || []) {
+      const name = p.destination;
+      const pill = document.createElement(p.state === "copying" ? "a" : "span");
+      if (p.state === "copying") {
+        pill.className = "bk-place wait"; pill.href = `{{ prefix }}/jobs/${encodeURIComponent(p.job || "")}`;
+        pill.textContent = name ? T.offCopying.replace("{name}", name) : T.offCopyingHidden; pill.title = T.offCopyingTitle;
+      } else if (p.state === "unknown") {
+        pill.className = "bk-place wait"; pill.textContent = name ? T.offCopying.replace("{name}", name) : T.offCopyingHidden;
+        pill.title = p.copied ? T.offUnknownTitle.replace("{date}", whenText(p.copied)) : T.readingTitle;
+      } else {
+        pill.className = "bk-place off"; pill.replaceChildren(name || T.offHidden, omniaIcon("check"));
+        pill.title = !name ? T.offHiddenTitle : (p.copied ? T.offTitle.replace("{date}", whenText(p.copied)) : T.offTitleNoDate)
+          .replace("{name}", name).replace("{kind}", p.label);
+      }
+      out.push(pill);
+    }
+    if (places.pending && !(places.offsite || []).length) {
+      out.push(Object.assign(document.createElement("span"), {className: "bk-place wait", textContent: T.reading, title: T.readingTitle}));
+    }
+    return out;
+  }
+  // Delete…: the copy off site only with the box, never ticked by itself, for an admin of the machine (UX-016 §10)
+  async function removeBackup(box, f, button) {
+    const there = ((f.places || {}).offsite || []).filter((p) => p.state === "present");
+    const question = (f.here === false ? T.removeOffQ : T.removeQ).replace("{file}", f.file);
+    let offsite = false;
+    if (f.can_delete_offsite && there.length) {
+      const names = there.map((p) => p.destination).filter(Boolean);
+      const answer = await omniaAskCheck(question, button.textContent,
+        names.length ? T.removeAlso.replace("{names}", names.join(", ")) : T.removeAlsoHidden,
+        {danger: true, boxTitle: T.removeAlsoTitle, goTitle: button.title, required: f.here === false});
+      if (!answer) return;
+      offsite = answer.checked;
+    } else if (!await omniaAsk(question, button, {danger: true})) return;
+    const resp = await fetch(`${box.dataset.api}/backups/delete`, {method: "POST",
+      headers: {"Content-Type": "application/json", Accept: "application/json"},
+      body: JSON.stringify({file: f.file, ...(offsite ? {offsite: true} : {})})});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { omniaSay(data.error || data.detail || T.refused); return; }
+    // with the copy off site: a job (it says what it deleted, and where it stopped)
+    if (data.job) { location.href = `{{ prefix }}/jobs/${data.job}`; return; }
+    loadBackups();
+  }
+  async function loadBackups(wait) {
     const box = document.querySelector('[data-panel="backups"]');
     if (!box) return;
     const list = box.querySelector(".backup-list");
-    loadBackupSchedule(box);
+    if (!wait) loadBackupSchedule(box);
     try {
-      const resp = await fetch(box.dataset.url, {headers: {Accept: "application/json"}});
+      // with where each one is, and the backups only off site (AD-016 slice 3)
+      const url = box.dataset.url + (box.dataset.url.includes("?") ? "&" : "?") + "offsite=1" + (wait ? "&wait=1" : "");
+      const resp = await fetch(url, {headers: {Accept: "application/json"}});
       const files = await resp.json();
       // not read is not empty: said with its reason
       if (!resp.ok || !Array.isArray(files)) { list.className = "backup-list error"; list.textContent = T.listFailed + " " + (files.error || files.detail || ""); return; }
@@ -3544,9 +3615,42 @@ dialog.sd { --dialog-w: 560px; }
       if (!files.length) { list.className = "backup-list muted"; list.textContent = T.emptyList; return; }
       const table = document.createElement("table");
       const head = table.insertRow();
-      for (const text of [T.file, T.kind, T.date, T.size, T.checked, ""]) { const th = document.createElement("th"); th.textContent = text; head.appendChild(th); }
+      for (const text of [T.file, T.kind, T.date, T.size, T.where, T.checked, ""]) { const th = document.createElement("th"); th.textContent = text; head.appendChild(th); }
       for (const f of files) {
         const tr = table.insertRow();
+        tr.dataset.file = f.file;
+        if (f.here === false) {
+          // only off site: «Bring back here» in place of Download (UX-016 §5)
+          tr.dataset.onlyOffSite = "1";
+          tr.insertCell().textContent = f.file;
+          tr.insertCell().textContent = (T.kinds[f.kind] || "") + (f.archive ? " · " + T.archiveKind : "");
+          tr.insertCell().textContent = stamp(f.time * 1000);
+          tr.insertCell().textContent = sizeText(f.size);
+          tr.insertCell().replaceChildren(...wherePills(f));
+          const none = tr.insertCell(); none.className = "muted"; none.textContent = "—";
+          const cell = tr.insertCell();
+          cell.style.textAlign = "right"; cell.style.whiteSpace = "nowrap";
+          if (f.can_fetch) {
+            const b = document.createElement("button");
+            b.type = "button"; b.className = "small"; b.style.marginRight = "6px";
+            b.replaceChildren(omniaIcon("download"), " ", T.fetchHere); b.title = T.fetchHereTitle;
+            b.addEventListener("click", async () => {
+              const r = await fetch(`${box.dataset.api}/remote-backups/fetch`, {method: "POST",
+                headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: f.file})});
+              const d = await r.json().catch(() => ({}));
+              if (!r.ok || !d.job) { omniaSay(d.error || d.detail || T.refused); return; }
+              location.href = `{{ prefix }}/jobs/${d.job}`;
+            });
+            cell.append(b);
+          }
+          if (f.can_delete) {
+            const b = document.createElement("button");
+            b.type = "button"; b.className = "small danger"; b.textContent = T.remove; b.title = T.removeTitle;
+            b.addEventListener("click", () => removeBackup(box, f, b));
+            cell.append(b);
+          }
+          continue;
+        }
         // a custom role without Download backups: the name, and why it is not a link
         const a = document.createElement(f.download ? "a" : "span");
         if (f.download) { a.href = f.download; a.setAttribute("download", f.file); a.title = T.downloadTitle; }
@@ -3556,6 +3660,7 @@ dialog.sd { --dialog-w: 560px; }
         tr.insertCell().textContent = (T.kinds[f.kind] || "") + (f.archive ? " · " + T.archiveKind : "");
         tr.insertCell().textContent = stamp(f.time * 1000);
         tr.insertCell().textContent = sizeText(f.size);
+        tr.insertCell().replaceChildren(...wherePills(f));
         // the last restore tried: when and what it found, or why it failed
         const check = tr.insertCell(), v = f.verified;
         if (v && v.ok) {
@@ -3591,19 +3696,14 @@ dialog.sd { --dialog-w: 560px; }
         if (f.can_delete) {
           const b = document.createElement("button");
           b.type = "button"; b.className = "small danger"; b.textContent = T.remove; b.title = T.removeTitle;
-          b.addEventListener("click", async () => {
-            if (!await omniaAsk(T.removeQ.replace("{file}", f.file), b, {danger: true})) return;
-            const resp = await fetch(`${box.dataset.api}/backups/delete`, {method: "POST",
-              headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: f.file})});
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok) { omniaSay(data.error || data.detail || T.refused); return; }
-            loadBackups();
-          });
+          b.addEventListener("click", () => removeBackup(box, f, b));
           cell.appendChild(b);
         }
       }
       list.className = "backup-list scroll"; list.textContent = ""; list.appendChild(table);
       foldRows(table, list);
+      // the copies off site once the machine has read its destinations (at most 5 s more)
+      if (!wait && files.some((f) => f.places && f.places.pending)) loadBackups(true);
     } catch (e) { list.className = "backup-list error"; list.textContent = T.listFailed; }
   }
 
@@ -3632,7 +3732,8 @@ dialog.sd { --dialog-w: 560px; }
     document.getElementById("ab-archive").checked = !!data.archive;
     for (const input of form.querySelectorAll("input, button, select")) input.disabled = !data.can_edit;
     abCanEdit = data.can_edit; abBefore = abValues(); abChanged();
-    loadRemoteCopies(offLegacy ? data.destination : data.offsite && data.offsite.effective_kind);
+    // «Copies in …» of a machine of the release before only: the list above says where each backup is
+    loadRemoteCopies(offLegacy ? data.destination : "");
     // the line on top: what the automatic backups do, the last one, the last restore tried
     const line = document.getElementById("ab-status"), said = [];
     line.hidden = false;

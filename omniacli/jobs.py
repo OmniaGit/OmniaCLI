@@ -162,9 +162,15 @@ class JobManager:
                 _logger.warning("Skipping unreadable job file %s: %s", path, exc)
                 continue
             if not job.finished_flag:
-                # OmniaCLI stopped while the job was running
-                job.status = INTERRUPTED
+                # OmniaCLI stopped while the job was running; a job that cannot go on after a restart says why it
+                # failed (result["if_interrupted"]: a restore from a copy off site, whose credentials were in memory)
+                said = job.result.pop("if_interrupted", None) if isinstance(job.result, dict) else None
                 job.log("OmniaCLI was stopped before this job finished")
+                if said:
+                    job.status, job.error, job.finished = FAILED, str(said), job.finished or _now()
+                    job.log(f"FAILED: {said}")
+                else:
+                    job.status = INTERRUPTED
                 self._save(job)
             self.jobs[job.id] = job
 
@@ -179,6 +185,10 @@ class JobManager:
         tmp.write_text(json.dumps(data), encoding="utf-8")
         tmp.replace(path)
 
+    def save(self, job: Job) -> None:
+        """job's file written now (what its action put in its result must outlive a restart: if_interrupted)."""
+        self._save(job)
+
     def lock(self, key: str) -> asyncio.Lock:
         return self._locks.setdefault(key, asyncio.Lock())
 
@@ -186,8 +196,10 @@ class JobManager:
         return self.lock(key).locked()
 
     def running_on(self, key: str) -> Job | None:
-        """The job running on the instance key, None when none is."""
-        return next((j for j in reversed(self.jobs.values()) if j.status == RUNNING and key in j.instances), None)
+        """The job running on the instance key, None when none is (a job that does not hold its instances, an off-site
+        copy, is not one: the instance is free for any other)."""
+        return next((j for j in reversed(self.jobs.values())
+                     if j.status == RUNNING and key in j.instances and not j.notes.get("locks")), None)
 
     def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
@@ -203,8 +215,12 @@ class JobManager:
         action: Callable[[Job], Awaitable[None]],
         workspace: str = "",
         frozen_ok: bool = False,
+        locks: list[str] | None = None,
     ) -> Job:
-        """frozen_ok: a job of a move, which acts on an instance frozen for it (frozen)."""
+        """frozen_ok: a job of a move, which acts on an instance frozen for it (frozen). locks: the keys the job holds
+        instead of its instances (offsite.LOCK: an off-site copy reads a backup of the instance and never holds it, so
+        an update runs while it copies, AD-016 constraint 2); such a job is not watched (deploys, the log of the
+        instance): it does not change its instances."""
         job = Job(
             id=datetime.datetime.now().strftime("%Y%m%d-%H%M%S-")
             + uuid.uuid4().hex[:6],
@@ -215,6 +231,8 @@ class JobManager:
         )
         if frozen_ok:
             job.notes["frozen_ok"] = True
+        if locks:
+            job.notes["locks"] = sorted(locks)
         self.jobs[job.id] = job
         while len(self.jobs) > self.keep:
             old_id, _ = self.jobs.popitem(last=False)
@@ -245,6 +263,10 @@ class JobManager:
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(lambda _: self._running.pop(job.id, None))
 
+    def stopping(self, job_id: str) -> str | None:
+        """Who asked to stop the job (stop), None when nobody did: a cancellation without it is OmniaCLI stopping."""
+        return self._stop_by.get(job_id)
+
     def stop(self, job_id: str, by: str) -> bool:
         """Stop a queued or running job: its task is cancelled, which ends the
         program it runs (ops.run: SIGTERM to its process group, SIGKILL after
@@ -260,6 +282,8 @@ class JobManager:
         return True
 
     async def _watch(self, moment: str, job: Job) -> None:
+        if job.notes.get("locks"):
+            return
         for watcher in self.watchers:
             try:
                 await getattr(watcher, moment)(job)
@@ -267,9 +291,10 @@ class JobManager:
                 _logger.exception("job %s: a watcher of its %s failed", job.id, moment)
 
     async def _run(self, job: Job, action: Callable[[Job], Awaitable[None]], resumed: bool = False) -> None:
-        locks = [self.lock(key) for key in job.instances]  # sorted: no deadlock
+        locks = [self.lock(key) for key in job.notes.get("locks") or job.instances]  # sorted: no deadlock
         if any(lock.locked() for lock in locks):
-            job.log("Waiting for another job on the same instance to finish")
+            job.log("Waiting for the off-site copy before it to finish" if job.notes.get("locks")
+                    else "Waiting for another job on the same instance to finish")
         held = []
         final = None
         try:

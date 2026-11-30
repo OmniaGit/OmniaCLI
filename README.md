@@ -1410,7 +1410,8 @@ put it in place), the access log of the backup in `logs/before-restore-<date>/`
 token of the machine, never a CI's nor a workspace's; a save changes only what
 it is given (a time alone leaves the destination and the switch as they are).
 The backup also carries the identities imported from the linked machines
-(`identity-imports/`, the next section).
+(`identity-imports/`, the next section) and the destinations of the linked machines
+kept here (`machine-destinations/`, Backup destinations below).
 
 ### Identities of a linked machine on the central panel
 
@@ -2867,13 +2868,88 @@ same: `GET /api/v1/destinations` and `POST /api/v1/destinations/default`
 tokens, never a CI's; `key_saved: true` when its key was never shown
 here), `GET|POST /api/v1/instances/{server}/{role}/destination`
 (`instance_destination`, `set_instance_destination`, `""` the default).
-Today the copies are those of the automatic backups, made to the
-instance's destination; every other kind of backup follows with the queue
-(AD-016 slice 2). At its first start this release carries each «Copy also
+At its first start this release carries each «Copy also
 to» of the automatic backups into `instances`, once, and from then writes
 the instance's destination back into each backup step of
 `schedules.yaml`: the release before reads only that, so going back to it
 copies where this one does.
+
+**Every backup of a production goes off site** (AD-016 §16.2, slice 2):
+the automatic ones, *Back up now*, the backup before an update, a full
+archive, each one made by this machine (a zip brought from a link is not).
+The copy is a job of its own, *Off-site copy of <file> to <destination>*,
+never a step of the job that made the backup: it holds one lock of the
+machine (one copy at a time: the outgoing line is one) and never the
+instance's, so an update with a backup before starts as soon as the backup
+is here and ends while its copy runs, and the Git pull of a schedule does
+not wait for it. The job that made the backup says *Off-site copy: job
+<id>* in its log. The copies start at the end of every job on a production
+and in a round every 10 minutes (and at the start, which takes a copy lost
+to a stop of OmniaCLI); a backup born before its instance's destination was
+chosen is not copied (from the next backup). Before encrypting, the disk of
+the backups must hold the backup's size and 1 GB more, or the copy does not
+start, with the reason. The receipt of each copy is in the backups'
+`.omniacli-backups.json` beside the SHA-256 (when tried, when copied, the
+error); a copy that failed is tried again by a round after 30 minutes, at
+most 3 times, then the next backup is; a copy stopped by hand is not taken
+again; a backup whose copy was stopped or failed its 3 tries is one thing
+to look at (*N backups are not off site*); a backup deleted here before
+its turn (the rotation) is no failure. The copy runs at the lowest CPU and
+disk priority (`nice -n 19`, `ionice -c3`, the encryption in a thread of
+its own at the same). **The facts of each copy** (AD-016 slice 3) are a file
+beside it, `<copy>.ocpf.facts`, encrypted with the destination's key and
+written after the copy: this machine's id (a random id kept in
+`/var/lib/omniacli/machine-id.json`, removed by the purge), server, role,
+kind, the SHA-256 and what the dump says (Odoo version, database,
+modules). A copy is there only with its facts; one without is an upload
+interrupted, unless it was born before this machine wrote facts (a copy
+of the release before). **The rotation there**, after each copy, by kind:
+the automatic backups by the instance's rotation, the last 3 before an
+update; it runs in the destination of now and in those of before that the
+receipts of the backups still here name. It deletes **only this machine's
+copies** (or those of before the facts): two machines with a server of
+the same name copying to the same folder never delete each other's, and
+the facts are read only of the copies it would delete (and, once, of a
+copy it would keep that its receipts do not say is its own). **Backups by
+hand and archives made by hand are never deleted off site** (the automatic
+archives rotate with the other automatic backups; only a person deletes
+them, with the box below), so their space grows. **Where each backup
+is**: the Backups page and the Backups tab have the column *Where*
+(*Machine ✓*, *<destination> ✓*, *Off site ✓* for a workspace's people,
+*…* while a copy runs or a destination is read); a backup only off site
+is a row with *Bring back here* (its facts read first: a copy of another
+machine is never brought; its SHA-256 checked). The machine lists each
+destination once, the whole of it, keeps the listing 10 minutes in memory
+and reads it again in the background: a list never waits for it more
+than 5 s, and a destination that does not answer is one row (*<name> does
+not answer*). The head of the Backups page has the filter *N productions
+with their last backup only on the machine*. *Delete…* on a backup with a
+copy off site has the box *also the copy in <destination>* (not ticked;
+admins of the machine only): a job that first reads whose every copy is,
+deletes nothing when one is not this machine's, then deletes copy by
+copy, each one in the access log as it goes. Whose each copy is, is read
+once in the background after a listing and kept in
+`/var/lib/omniacli/offsite-owners.json`: a copy of another machine is
+never a row here. **The machine's id is never replaced**: a
+`machine-id.json` that cannot be read stops the copies, the rotation and
+the deletions off site until it is mended. A **cloned machine** (a VM
+image, a disk restored elsewhere) carries the same id: move
+`machine-id.json` away on the clone before its first start, or the two
+rotate each other's copies of a server of the same name. A machine
+installed again (the purge removed its id) takes back the copies of its id
+of before by adding that id, by hand as root, to the list `also` of
+`machine-id.json` and restarting OmniaCLI. `GET /api/v1/instances/{server}/{role}/backups`
+and MCP `list_backups` give the same `places`. **Never
+refused**: a production without a destination makes its backup, the job
+ends *with warnings* (*No off-site copy: …*) and the production is one
+thing to look at in the bell and on the map (*the backups stay on the
+machine only*) until it has one, never an email. A copy that fails is
+one thing to look at too, for as long as the copies fail (one, however
+many nights), the row of the automatic backups takes the worse of the
+backup and its copy (*Off-site copy failed: …*; a copy interrupted by a
+stop of OmniaCLI is no outcome: the row follows the copy made again), and
+*When it fails, tell* is told once a streak, at the first automatic copy
+that fails in it.
 
 **Notifications**: *When it fails, tell* of the automatic backups (the
 schedule's `notify`: emails and `https://` webhook URLs) is told when a run
@@ -2883,6 +2959,101 @@ gets a JSON `{"text": ..., "event": "schedule.failed", ...}`, signed when
 Options › Monitoring gave it a secret (Webhooks, below): Slack's and Teams' incoming webhooks,
 Telegram's `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>`,
 ntfy. Only a webhook's host is ever written in a log.
+
+**The central panel knows the destinations** (AD-016 §16.4), so that a
+machine that stops can be restored elsewhere from its copies off site.
+**Links › Keep its destinations here…** on a link's row (the link's name
+typed; REST `POST /api/v1/links/{name}/destinations` with `confirm` and `on`,
+`GET` for what it keeps; MCP `keep_link_destinations`,
+`link_destinations_status`; an admin of the central panel or an admin token
+of it, never a CI's nor a workspace's) switches it on for that link; it is
+off by default, and on a customer's machine it is switched on only after the
+customer agreed. On, the central panel reads the machine's snapshot through
+its admin link (`GET /api/offsite/v1/snapshot`: the destinations whole, with
+their passwords and keys, the default, the instances' choices and the
+inventory of the instances; the central panel's admin link only, never a
+person, a token or a workspace's scope, refused by the proxy `/links/<m>/`
+with 404, every read in the machine's access log with who asked) into
+`/var/lib/omniacli/machine-destinations/<link>.json` (600, in a 700
+folder): never in a page, an answer or a log, in the central panel's
+encrypted backup (its slot `machine_destinations`) and in the purge. It is
+read again when the machine's `offsite_revision` (said by `/api/info` to an admin
+link: a hash of the default, the choices, the destinations and the
+instances, a secret only through an HMAC keyed by its destination's own key)
+changes, looked at every 10 minutes, and at once after a write of the
+destinations or the choices made through the link (its pages, its REST API,
+`call_linked`). A destination made again with another key keeps the key of
+before beside it (its fingerprint, the last time it was seen), as long as a
+copy at its place may need it: the machine's snapshot says the oldest copy
+of each destination's listing (from the stamps of the names), and a key
+superseded after it is kept; it goes when the place holds no copy born
+before (the backups and the archives made by hand are never deleted off site, so
+no fixed time bounds it), and stays while nobody lists that place (the
+destination deleted on the machine). A destination of a workspace that
+leaves the snapshot (the customer took it away, the workspace was handed
+over) is deleted at once with its keys. **Stop keeping its destinations…**
+deletes the file; deleting the link deletes it too, renaming it moves it
+(never into a name of more than 200 characters), saving it with another
+address or SSH host deletes it (it may be another machine now), and a
+snapshot of another machine's id than the copy's is never taken. A switch
+turned off and a revocation are written in `machine-destinations-off.json`
+beside the folder (in the backup too): a restore of the central panel's
+backup never brings them back.
+
+**A machine that does not answer** (AD-016 §16.5). On the central panel's
+**Backups**, a linked machine whose destinations are kept here and that
+does not answer has the row «*<m>* does not answer (*why*): here are its *N*
+copies off site, read from *destinations*», and its copies are rows of
+their own: «Machine ?», the pill of each destination holding the backup,
+**Download** and no Delete. The central panel lists those destinations
+itself (each once, all together, 5 s each; started beside the machine's list
+once that has not answered within 2 s), at every opening: nothing is kept.
+A copy is a row only with its facts, and only in a folder `<server>/<role>`
+of an instance of that machine. **Download** reads the copy with rclone and
+decrypts it chunk by chunk while it goes to the browser, nothing written on
+the central panel's disk: the facts first (in memory), with the key of now,
+then the superseded keys of the same place; facts of another machine's id
+refuse it. The answer says the facts' size, and the last chunk goes out only
+once the SHA-256 and the size of the whole are the facts': a copy cut short
+or changed ends the connection before its end, a download failed, never a
+whole file. Only the central panel's admins; every listing and download is
+in its access log with `on_behalf`. REST `GET /api/v1/links/{name}/copies`
+and MCP `link_offsite_copies` say the same rows (`answers: true` and no rows
+while the machine answers). Whether the machine answers is its
+`/api/info`, for the list as for the download: a machine whose list fails
+but that answers has no such rows. A token limited to some servers never
+reaches them, nor a machine's destinations kept here.
+
+**Restored on another machine** (AD-016 §16.6). **Restore into a new
+instance…** on such a row (or on a row of a machine that answers, when its
+destinations are kept here and the backup has a copy off site) has a
+**Server** field on the central panel: the backup's machine first (with
+«does not answer» when it does not), then every other linked machine, each
+one asked and disabled with its reason (no template of the backup's Odoo
+version, no workspace that can hold it, an older OmniaCLI, a link without the
+admin role there, «does not answer»). On another machine the backup becomes a
+new instance only (a staging is made beside its production). The central
+panel opens the facts of the copy (a few KB, with the key it keeps) and sends
+them to the machine chosen, inside an internal request for its admin link
+only (`POST /api/offsite/v1/restore`, refused by the proxy with 404): the
+machine makes the plan of today from them (Odoo's version, the modules, the
+room, which counts the encrypted copy too), with nothing in its import area.
+**Create the instance** sends the same request with the destination whole in
+its body: the machine keeps it in the job's memory only (never in its
+`destinations.yaml`, never in a log; rclone gets it in a command's
+environment), and the job's first step, «Bring the backup from
+*destination*», brings the copy into a folder of its own in the workspace's
+import area (`.offsite-<job>`), decrypts it, checks its SHA-256 and size
+against the facts, then makes the instance as today; the folder goes at the
+end, whatever the end. The bytes never pass through the central panel nor
+from the backup's machine. If the machine restarts in the middle, the job
+fails with «OmniaCLI on this machine restarted before the end: … Try again
+from the central panel». A backup only on its machine is not restored
+elsewhere (the option says why). The central panel's access log has who asked,
+the machine of the copy and the one it went to; the machine's has the link,
+`on_behalf`, the destination and the file. REST `POST
+/api/v1/links/{name}/copies/restore` and MCP `restore_offsite_copy`
+(`dry_run` true: the machines and the plan; false with `target`: the job).
 
 ### Instances and Backups of every machine
 

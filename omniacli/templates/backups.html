@@ -21,6 +21,8 @@
 .bk-rows .kind { color: var(--muted); font-size: var(--fs-14); line-height: var(--lh-20);}
 .bk-ok { color: var(--ok); } .bk-bad, .bk-bad a { color: var(--err); }
 .bk-machine td { color: var(--muted); } .bk-machine.down td { color: var(--err); }
+/* where a backup is (UX-016 §7): a word and a sign, never the colour alone */
+.bk-where { white-space: nowrap; } .bk-where .bk-place { margin: 0 4px 2px 0; }
 .bk-pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 12px; }
 .row-menu { position: relative; display: inline-block; }
 .row-menu > summary { list-style: none; cursor: pointer; }
@@ -42,6 +44,7 @@
     background: transparent; border-color: transparent; }
   .row-menu-word { display: none; } .row-menu-dots { display: inline; }
   .bk-rows td:not(:first-child) { font-size: var(--fs-14); line-height: var(--lh-20);}
+  .bk-where { white-space: normal; flex: 1 1 100%; }
   .bk-rows td.num:last-child { position: absolute; top: 8px; right: 4px; }
 }
 #fb-dialog, #up-dialog { --dialog-w: 600px; }
@@ -77,8 +80,8 @@
   <div class="scroll">
   <table class="bk-rows">
     <thead><tr><th scope="col">{{ _("Instance") }}</th>{% if links %}<th scope="col">{{ _("Server") }}</th>{% endif %}<th scope="col">{{ _("Made on") }}</th>
-      <th scope="col" class="num">{{ _("Size") }}</th><th scope="col">{{ _("Outcome") }}</th><th scope="col"></th></tr></thead>
-    <tbody id="bk-rows"><tr aria-hidden="true"><td colspan="6"><span class="skeleton-line w-80"></span><span class="skeleton-line w-60"></span><span class="skeleton-line w-80"></span><span class="skeleton-line w-40"></span></td></tr></tbody>
+      <th scope="col" class="num">{{ _("Size") }}</th><th scope="col" title="{{ _('Where the backup is: on the machine, and in the destinations off site, encrypted') }}">{{ _("Where") }}</th><th scope="col">{{ _("Outcome") }}</th><th scope="col"></th></tr></thead>
+    <tbody id="bk-rows"><tr aria-hidden="true"><td colspan="7"><span class="skeleton-line w-80"></span><span class="skeleton-line w-60"></span><span class="skeleton-line w-80"></span><span class="skeleton-line w-40"></span></td></tr></tbody>
   </table>
   </div>
   <p class="muted" id="bk-empty" hidden>{{ _("No backup on any machine. The automatic backups are switched on in the Backups tab of each instance.") }}</p>
@@ -97,6 +100,12 @@
   <form method="dialog" id="fb-form">
     <h2 id="fb-title">{{ _("Restore into a new instance") }}</h2>
     <p id="fb-what"></p>
+    {# the machine it is made on (UX-016 §8): another one than the backup's reads its copy off site in the job #}
+    <div class="form-grid" id="fb-server-row" hidden>
+      <label for="fb-server">{{ _("Server") }}</label>
+      <div><select id="fb-server" aria-describedby="fb-server-hint"></select>
+        <small class="hint" id="fb-server-hint">{{ _("The machine the new instance is made on: on another one than the backup's, its copy off site is brought from the destination in the job, never through this panel") }}</small></div>
+    </div>
     <div class="fb-ways" role="radiogroup" aria-label="{{ _('What the backup becomes') }}">
       <label class="fb-way" id="fb-way-staging-label"><input type="radio" name="fb-way" value="staging" id="fb-way-staging"> <span id="fb-staging-text"></span></label>
       <p class="banner warn fb-off" id="fb-staging-off" hidden></p>
@@ -166,6 +175,8 @@
   const PAGE = 50, SEARCH_FROM = 8, SERVER_COLUMN = {{ (links | length > 0) | tojson }}, LANG = {{ lang | tojson }};
   const MACHINES = [{name: {{ here_name | tojson }}, link: ""}, ...{{ links | tojson }}.map((name) => ({name, link: name}))];
   const UPLOAD_HERE = {{ upload_here | tojson }}, UPLOAD_LINKS = {{ upload_links | tojson }};
+  // the machines whose destinations are kept here: a copy of theirs is made an instance on another one (AD-016 §16.6)
+  const RESTORE_LINKS = {{ (restore_links or []) | tojson }};
   const NAME = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
   const T = {
     backup: {{ _("{n} backup") | tojson }}, backups: {{ _("{n} backups") | tojson }},
@@ -189,13 +200,57 @@
     withoutFiles: {{ _("without attachments") | tojson }}, factsUnknown: {{ _("not checked yet") | tojson }},
     notDone: {{ _("Did not succeed: {why}") | tojson }}, openJob: {{ _("Opens the job of this automatic backup") | tojson }},
     actions: {{ _("Actions") | tojson }},
+    // where a backup is (UX-016 §7)
+    onMachine: {{ _("Machine") | tojson }}, onMachineTitle: {{ _("On the machine {name}") | tojson }},
+    onMachineHidden: {{ _("On the machine") | tojson }},
+    offHidden: {{ _("Off site") | tojson }},
+    offTitle: {{ _("{name} · {kind} · copied on {date} · encrypted") | tojson }},
+    offTitleNoDate: {{ _("{name} · {kind} · encrypted") | tojson }},
+    offHiddenTitle: {{ _("Off site, in a destination of the server, encrypted") | tojson }},
+    offCopying: {{ _("{name} …") | tojson }}, offCopyingHidden: {{ _("Off site …") | tojson }},
+    offCopyingTitle: {{ _("Copy in progress: opens its job") | tojson }},
+    offUnknownTitle: {{ _("The destination is being read: the copy was made on {date}") | tojson }},
+    reading: {{ _("…") | tojson }}, readingTitle: {{ _("The destinations are being read") | tojson }},
+    onlyHereOne: {{ _("{n} production with its last backup only on the machine") | tojson }},
+    onlyHereMany: {{ _("{n} productions with their last backup only on the machine") | tojson }},
+    onlyHereTitle: {{ _("Shows the last backup of the productions that has no copy off site: no destination, or the copy did not succeed") | tojson }},
+    destDown: {{ _("{name} does not answer ({why}): its copies are not here. The backups on the machines are.") | tojson }},
+    destDownHidden: {{ _("Off site does not answer: its copies are not here. The backups on the machines are.") | tojson }},
+    destSlow: {{ _("still read after 5 seconds") | tojson }},
+    // a machine that does not answer, its copies read here from the destinations kept for it (UX-016 §7, AD-016 §16.5)
+    stoppedDown: {{ _("{name} does not answer ({why}): here are its {n} copies off site, read from {names}.") | tojson }},
+    stoppedNone: {{ _("{name} does not answer ({why}): no copy off site of its instances in {names}.") | tojson }},
+    stoppedTitle: {{ _("Read now from the destinations this panel keeps for {name}, nothing kept here. While it does not answer, nothing rotates its copies.") | tojson }},
+    notKept: {{ _("Its copies are in its destinations: switch on «Keep its destinations here…» on the Links page to see them here when it does not answer.") | tojson }},
+    machineUnknown: {{ _("Machine ?") | tojson }},
+    machineUnknownTitle: {{ _("{name} does not answer: whether the file is still there is not known") | tojson }},
+    stoppedDownloadTitle: {{ _("Downloads the backup to this computer, read from {dest} and decrypted by this panel while it arrives, nothing written on its disk; the download fails if the copy is not whole or not the one its facts say") | tojson }},
+    stoppedRestore: {{ _("No other server linked here can receive it: link one, or bring the machine back") | tojson }},
+    stoppedRestoreTitle: {{ _("Makes a new instance on a server you choose from a copy off site: the file comes from the destination in the job") | tojson }},
+    // the Server field of the dialog (UX-016 §8)
+    serverDown: {{ _("{name} · does not answer") | tojson }},
+    serverDownWhy: {{ _("{name} does not answer") | tojson }},
+    serverAsking: {{ _("{name} · asking…") | tojson }},
+    serverWhy: {{ _("{name} · {why}") | tojson }},
+    serverNotKept: {{ _("The destinations of {name} are not kept on this panel (Links): its copies are not restored elsewhere from here") | tojson }},
+    serverOnlyThere: {{ _("This backup is only on {name}: without a copy off site it is not restored on another server") | tojson }},
+    stagingDown: {{ _("The production is on {name}, which does not answer: make a new instance of it on another server.") | tojson }},
+    stagingElsewhere: {{ _("A staging is made on the server of its production only") | tojson }},
+    chooseServer: {{ _("Choose the server it is made on") | tojson }},
+    planArrives: {{ _("The file comes from {dest} in the job: {size}, brought, decrypted and checked against its SHA-256 on {server}.") | tojson }},
+    fetch: {{ _("Bring back here") | tojson }},
+    fetchTitle: {{ _("Brings the copy back among the backups of this machine, decrypted, and checks its SHA-256 against the one written with it: a job. Then it is restored or downloaded from here.") | tojson }},
+    removeAlso: {{ _("also the copy in {names} (it cannot be recovered)") | tojson }},
+    removeAlsoHidden: {{ _("also the copy off site (it cannot be recovered)") | tojson }},
+    removeAlsoTitle: {{ _("Deletes the copy in the destination too, with its facts: only a copy of this machine") | tojson }},
+    removeOffQ: {{ _("Delete the copy off site of the backup of {name} of {when}? It cannot be undone.") | tojson }},
     actionsTitle: {{ _("Download, restore into a new instance, delete") | tojson }},
     download: {{ _("Download") | tojson }},
     downloadTitle: {{ _("Downloads the zip file of the backup (database and attachments) to this computer. It changes nothing.") | tojson }},
     stage: {{ _("Restore into a new instance…") | tojson }},
     stageTitle: {{ _("Makes a staging of a production or a new instance with the database of this backup (POST …/stagings/from-backup or …/instances/from-backup). The production and the backup do not change. It is a job.") | tojson }},
     remove: {{ _("Delete…") | tojson }},
-    removeTitle: {{ _("Deletes this backup file from this machine. It cannot be undone. For production an admin is needed.") | tojson }},
+    removeTitle: {{ _("Deletes the file from this machine. The copy off site stays, unless it is ticked in the confirmation. It cannot be undone. For production an admin is needed.") | tojson }},
     removeUploadedTitle: {{ _("Deletes the uploaded file from the import area of its workspace (POST …/imports/delete). It cannot be undone.") | tojson }},
     removeQ: {{ _("Delete the backup of {name} of {when}? It cannot be undone.") | tojson }},
     removeUploadedQ: {{ _("Delete the uploaded file {file}? It cannot be undone.") | tojson }},
@@ -261,7 +316,7 @@
   const body = document.getElementById("bk-rows"), counts = document.getElementById("bk-counts");
   const search = document.getElementById("bk-search");
   const found = {};
-  let onlyFailed = location.hash === "#failed", page = 0, chosen = null;
+  let onlyFailed = location.hash === "#failed", onlyHere = location.hash === "#only-here", page = 0, chosen = null;
   const el = (tag, attrs, ...children) => {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v);
@@ -279,7 +334,8 @@
   const dateOnly = (iso) => whenText(iso).slice(0, 10);
 
   function rowsOf(machine, data) {
-    const base = machine.link ? `/links/${encodeURIComponent(machine.link)}` : "";
+    // the rows of a machine that does not answer come from this panel, never through its link
+    const base = machine.link && !data.stopped ? `/links/${encodeURIComponent(machine.link)}` : "";
     // the address without its scheme, as Instances writes it (a site there is https://...)
     return (data.rows || []).map((r) => ({...r, machine, base, label: String(r.label || "").replace(/^[a-z]+:\/\//, "").replace(/\/$/, ""),
       text: [r.label, r.server, r.workspace || "", machine.name, r.file || "", r.version || "", r.database || ""].join(" ").toLowerCase()}));
@@ -299,11 +355,26 @@
   function menu(r) {
     const items = el("div", {class: "row-menu-items"});
     // a custom role without Download backups: the button off, saying why (capabilities.py); an uploaded file is the person's own
-    if (!r.imported) {
+    if (r.here === false && r.can_fetch) {
+      const b = el("button", {type: "button", class: "small", title: T.fetchTitle}, T.fetch);
+      b.addEventListener("click", () => bringBack(r, b));
+      items.append(b);
+    }
+    if (r.stopped) {
+      const dest = ((r.places || {}).offsite || []).map((p) => p.destination).join(", ");
+      items.append(el("a", {class: "button small", href: r.download, download: r.file, title: fill(T.stoppedDownloadTitle, {dest})}, T.download));
+      if (RESTORE_LINKS.includes(r.machine.link)) {
+        const b = el("button", {type: "button", class: "small", title: T.stoppedRestoreTitle}, T.stage);
+        b.addEventListener("click", () => openStaging(r));
+        items.append(b);
+      } else {
+        items.append(el("span", {title: T.stoppedRestore}, el("button", {type: "button", class: "small", disabled: "", title: T.stoppedRestore}, T.stage)));
+      }
+    } else if (!r.imported) {
       items.append(r.download ? el("a", {class: "button small", href: r.base + r.download, download: r.file, title: T.downloadTitle}, T.download)
         : el("span", {title: r.download_refused}, el("button", {type: "button", class: "small", disabled: "", title: r.download_refused}, T.download)));
     }
-    if (r.can_stage || r.can_instance) {
+    if (r.here !== false && (r.can_stage || r.can_instance)) {
       const b = el("button", {type: "button", class: "small", title: T.stageTitle}, T.stage);
       b.addEventListener("click", () => openStaging(r));
       items.append(b);
@@ -328,25 +399,64 @@
       : v ? el("span", {class: "bk-bad", title: v.detail || ""}, omniaIcon("circle-x"), " ", T.triedBad)
       : el("span", {title: T.neverTried}, T.ready);
   }
+  // the copies there are of the row (present), or being made or read; never a cross (UX-016 §7)
+  function offPill(r, p) {
+    const name = p.destination;
+    if (p.state === "copying") {
+      return el("a", {class: "bk-place wait", href: `${r.base}/jobs/${encodeURIComponent(p.job || "")}`, title: T.offCopyingTitle},
+                name ? fill(T.offCopying, {name}) : T.offCopyingHidden);
+    }
+    if (p.state === "unknown") {
+      return el("span", {class: "bk-place wait", title: p.copied ? fill(T.offUnknownTitle, {date: whenText(p.copied)}) : T.readingTitle},
+                name ? fill(T.offCopying, {name}) : T.offCopyingHidden);
+    }
+    const title = !name ? T.offHiddenTitle : p.copied ? fill(T.offTitle, {name, kind: p.label, date: whenText(p.copied)})
+      : fill(T.offTitleNoDate, {name, kind: p.label});
+    return el("span", {class: "bk-place off", title}, name || T.offHidden, omniaIcon("check"));
+  }
+  function whereCell(r) {
+    const places = r.places;
+    if (!places) return el("td", {class: "bk-where"});
+    const pills = [];
+    if (places.machine && places.machine.present === null) {
+      pills.push(el("span", {class: "bk-place wait", title: fill(T.machineUnknownTitle, {name: r.machine.name})}, T.machineUnknown));
+    } else if (places.machine && places.machine.present) {
+      pills.push(el("span", {class: "bk-place here", title: r.machine.name ? fill(T.onMachineTitle, {name: r.machine.name}) : T.onMachineHidden}, T.onMachine, omniaIcon("check")));
+    }
+    for (const p of places.offsite || []) pills.push(offPill(r, p));
+    if (places.pending && !(places.offsite || []).length) pills.push(el("span", {class: "bk-place wait", title: T.readingTitle}, T.reading));
+    return el("td", {class: "bk-where"}, ...pills);
+  }
+  // the last backup of each production of a machine without a copy off site (the filter of the head)
+  function onlyHereRows(all) {
+    const newest = {};
+    for (const r of all) {
+      if (r.failed || r.imported || !r.offsite_expected || !r.places || r.here === false) continue;
+      const key = `${r.machine.name}/${r.server}`;
+      if (!newest[key] || String(r.time) > String(newest[key].time)) newest[key] = r;
+    }
+    return Object.values(newest).filter((r) => !r.places.pending && !(r.places.offsite || []).length);
+  }
   function backupRow(r) {
     const cells = [instanceCell(r)];
     if (SERVER_COLUMN) cells.push(el("td", {}, r.machine.name, r.version ? el("span", {class: "badge"}, r.version) : null));
     if (r.failed) {
       const text = T.notDone.replace("{why}", r.message || r.status);
       cells.push(el("td", {}, whenText(r.time), " ", el("span", {class: "kind"}, "· " + T.kinds.scheduled)),
-                 el("td", {class: "num muted"}, "—"),
+                 el("td", {class: "num muted"}, "—"), el("td", {class: "bk-where"}),
                  el("td", {class: "bk-bad"}, r.job ? el("a", {href: `${r.base}/jobs/${encodeURIComponent(r.job)}`, title: T.openJob}, text) : text),
                  el("td", {}));
       return el("tr", {"data-failed": "1"}, ...cells);
     }
     const kind = (T.kinds[r.kind] || "") + (r.archive ? " · " + T.archive : "");
     cells.push(el("td", {title: r.file}, whenText(r.time), " ", el("span", {class: "kind"}, "· " + kind)),
-               el("td", {class: "num"}, sizeText(r.size)), el("td", {}, outcomeOf(r)), el("td", {class: "num"}, menu(r)));
-    return el("tr", {"data-file": r.file}, ...cells);
+               el("td", {class: "num"}, sizeText(r.size)), whereCell(r), el("td", {}, r.here === false ? el("span", {class: "muted"}, "—") : outcomeOf(r)),
+               el("td", {class: "num"}, menu(r)));
+    return el("tr", {"data-file": r.file, "data-only-off-site": r.here === false ? "1" : null}, ...cells);
   }
   function machineRow(machine, text, down) {
     return el("tr", {class: "bk-machine" + (down ? " down" : ""), "data-machine-row": machine.name || null},
-              el("td", {colspan: SERVER_COLUMN ? 6 : 5}, text));
+              el("td", {colspan: SERVER_COLUMN ? 7 : 6}, text));
   }
 
   function draw() {
@@ -356,9 +466,31 @@
       const data = found[m.name];
       const label = m.name || T.theServer;
       if (!data) { extra.push(machineRow(m, T.waiting.replace("{name}", label))); continue; }
-      if (data.error) { extra.push(machineRow(m, (data.older ? T.older : T.down).replace("{name}", label).replace("{why}", data.error), true)); continue; }
+      if (data.error && data.stopped) {
+        // its copies off site, read here: a row saying so, then its backups among the others (UX-016 §7)
+        const names = (data.destinations || []).map((d) => d.destination).join(", ") || "—";
+        const row = machineRow(m, fill(data.count ? T.stoppedDown : T.stoppedNone, {name: label, why: data.error, n: data.count, names}), true);
+        row.title = fill(T.stoppedTitle, {name: label});
+        row.dataset.stopped = "1";
+        extra.unshift(row);
+        all = all.concat(rowsOf(m, data));
+        for (const d of data.destinations || []) {
+          if (d.state !== "error") continue;
+          extra.push(el("tr", {class: "bk-machine down", "data-destination-row": d.destination},
+            el("td", {colspan: SERVER_COLUMN ? 7 : 6}, fill(T.destDown, {name: d.destination, why: d.error}))));
+        }
+        continue;
+      }
+      if (data.error) { extra.push(machineRow(m, (data.older ? T.older : T.down).replace("{name}", label).replace("{why}", data.error) + (data.not_kept ? " " + T.notKept : ""), true)); continue; }
       all = all.concat(rowsOf(m, data));
       ok += (data.tonight || {}).ok || 0; bad += (data.tonight || {}).failed || 0;
+      // a destination that does not answer: one row, the others are there (UX-016 §10)
+      for (const d of data.destinations || []) {
+        if (d.state !== "error" && d.state !== "slow") continue;
+        const why = d.state === "slow" ? T.destSlow : d.error;
+        extra.push(el("tr", {class: "bk-machine down", "data-destination-row": d.destination || "off-site"},
+          el("td", {colspan: SERVER_COLUMN ? 7 : 6}, d.destination ? fill(T.destDown, {name: d.destination, why}) : T.destDownHidden)));
+      }
     }
     all.sort((a, b) => String(b.time).localeCompare(String(a.time)));
     const files = all.filter((r) => !r.failed), failedTonight = all.filter((r) => r.failed && r.tonight);
@@ -368,7 +500,7 @@
     if (bad) {
       const filter = el("a", {href: "#failed", title: T.failedTitle, "aria-pressed": String(onlyFailed), id: "bk-filter"},
                         (bad === 1 ? T.failedOne : T.failedMany).replace("{n}", bad));
-      filter.addEventListener("click", (event) => { event.preventDefault(); onlyFailed = !onlyFailed; page = 0;
+      filter.addEventListener("click", (event) => { event.preventDefault(); onlyFailed = !onlyFailed; onlyHere = false; page = 0;
         history.replaceState(null, "", onlyFailed ? "#failed" : location.pathname + location.search); draw(); });
       counts.append(filter);
       if (onlyFailed) {
@@ -381,7 +513,22 @@
       onlyFailed = false;
       counts.append(T.failedMany.replace("{n}", 0));
     }
-    let shown = onlyFailed ? failedTonight : all;
+    // «N productions with their last backup only on the machine»: a filter, none with 0 (UX-016 §7)
+    const here = onlyHereRows(all);
+    if (here.length) {
+      const filter = el("a", {href: "#only-here", title: T.onlyHereTitle, "aria-pressed": String(onlyHere), id: "bk-only-here"},
+                        fill(here.length === 1 ? T.onlyHereOne : T.onlyHereMany, {n: here.length}));
+      filter.addEventListener("click", (event) => { event.preventDefault(); onlyHere = !onlyHere; onlyFailed = false; page = 0;
+        history.replaceState(null, "", onlyHere ? "#only-here" : location.pathname + location.search); draw(); });
+      counts.append(" · ", filter);
+      if (onlyHere) {
+        const back = el("a", {href: location.pathname, title: T.showAllTitle}, T.showAll);
+        back.addEventListener("click", (event) => { event.preventDefault(); onlyHere = false; page = 0;
+          history.replaceState(null, "", location.pathname + location.search); draw(); });
+        counts.append(" · ", back);
+      }
+    } else if (Object.keys(found).length === MACHINES.length) onlyHere = false;
+    let shown = onlyHere ? here : onlyFailed ? failedTonight : all;
     if (words.length) shown = shown.filter((r) => words.every((w) => r.text.includes(w)));
     document.getElementById("bk-search-box").hidden = all.length <= SEARCH_FROM;
     const pages = Math.max(1, Math.ceil(shown.length / PAGE));
@@ -395,15 +542,20 @@
     document.getElementById("bk-prev").disabled = page === 0;
     document.getElementById("bk-next").disabled = page >= pages - 1;
   }
-  async function load(machine) {
+  async function load(machine, wait) {
     // under the prefix of the panel that shows this page (a central panel's link): the backups of this machine
-    const url = {{ prefix | tojson }} + "/api/backups" + (machine.link ? `?link=${encodeURIComponent(machine.link)}` : "");
+    const query = new URLSearchParams();
+    if (machine.link) query.set("link", machine.link);
+    if (wait) query.set("wait", "1");
+    const url = {{ prefix | tojson }} + "/api/backups" + (query.toString() ? `?${query}` : "");
     try {
       const resp = await fetch(url, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => ({}));
       found[machine.name] = resp.ok ? data : {error: data.error || data.detail || String(resp.status)};
     } catch (e) { found[machine.name] = {error: String(e && e.message || e)}; }
     draw();
+    // the rows first; the copies off site once the machine has read its destinations (at most 5 s more)
+    if (!wait && found[machine.name] && found[machine.name].places_pending) load(machine, true);
   }
   search.addEventListener("input", () => { page = 0; draw(); });
   document.getElementById("bk-prev").addEventListener("click", () => { page -= 1; draw(); });
@@ -417,15 +569,36 @@
 
   async function removeBackup(r) {
     const question = r.imported ? T.removeUploadedQ.replace("{file}", r.file)
-      : T.removeQ.replace("{name}", r.label).replace("{when}", whenText(r.time));
-    if (!await omniaAsk(question, {{ _("Delete") | tojson }}, {danger: true})) return;
+      : fill(r.here === false ? T.removeOffQ : T.removeQ, {name: r.label, when: whenText(r.time)});
+    // the copy off site only with the box, never ticked by itself, for an admin of the machine (UX-016 §10)
+    const there = ((r.places || {}).offsite || []).filter((p) => p.state === "present");
+    let offsite = false;
+    if (!r.imported && r.can_delete_offsite && there.length) {
+      const names = there.map((p) => p.destination).filter(Boolean);
+      const box = names.length ? fill(T.removeAlso, {names: names.join(", ")}) : T.removeAlsoHidden;
+      const answer = await omniaAskCheck(question, {{ _("Delete") | tojson }}, box,
+        {danger: true, boxTitle: T.removeAlsoTitle, required: r.here === false});
+      if (!answer) return;
+      offsite = answer.checked;
+    } else if (!await omniaAsk(question, {{ _("Delete") | tojson }}, {danger: true})) return;
     const url = r.imported ? `${r.base}/api/workspaces/${encodeURIComponent(r.workspace)}/imports/delete`
       : `${r.base}/api/servers/${encodeURIComponent(r.server)}/${r.role}/backups/delete`;
     const resp = await fetch(url, {method: "POST",
-      headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: r.file})}).catch(() => null);
+      headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: r.file, ...(offsite ? {offsite: true} : {})})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
     if (!resp || !resp.ok) { counts.textContent = data.error || data.detail || T.refused; return; }
+    // with the copy off site: a job (it says what it deleted, and where it stopped)
+    if (data.job) { location.href = `${r.base}/jobs/${encodeURIComponent(data.job)}`; return; }
     load(r.machine);
+  }
+
+  // «Bring back here»: the copy decrypted among the backups of its machine, a job
+  async function bringBack(r, button) {
+    const resp = await fetch(`${r.base}/api/servers/${encodeURIComponent(r.server)}/${r.role}/remote-backups/fetch`, {method: "POST",
+      headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: r.file})}).catch(() => null);
+    const data = resp ? await resp.json().catch(() => ({})) : {};
+    if (!resp || !resp.ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+    location.href = `${r.base}/jobs/${encodeURIComponent(data.job)}`;
   }
 
   // Restore into a new instance (D6): a staging of the production, or a new instance of a workspace
@@ -438,6 +611,47 @@
   let plan = null, asking = 0, nameTimer = 0, addRepos = null, allowMissing = null;
   const $ = (id) => document.getElementById(id);
   const way = () => (wayInstance.checked ? "instance" : "staging");
+  // the Server field: "=" the backup's own machine; another link, its copy off site restored there (AD-016 §16.6)
+  const serverSel = document.getElementById("fb-server"), OWN = "=";
+  let targets = null;
+  const elsewhere = () => !!chosen && !serverSel.closest("[hidden]") && !!serverSel.value && serverSel.value !== OWN;
+  const copyOf = (r) => (((r.places || {}).offsite || [])[0] || {}).destination || "";
+  function serverChoices(r) {
+    if (!RESTORE_LINKS.length || !r.machine.link || r.imported) return [];
+    const others = MACHINES.filter((m) => m.link && m.link !== r.machine.link);
+    if (!others.length) return [];
+    const own = r.stopped ? {value: OWN, label: fill(T.serverDown, {name: r.machine.name}), why: fill(T.serverDownWhy, {name: r.machine.name})}
+      : {value: OWN, label: r.machine.name, why: ""};
+    return [own, ...others.map((m) => {
+      let why = null;
+      if (!RESTORE_LINKS.includes(r.machine.link)) why = fill(T.serverNotKept, {name: r.machine.name});
+      else if (!copyOf(r)) why = fill(T.serverOnlyThere, {name: r.machine.name});
+      else if (targets) { const t = targets.find((x) => x.name === m.link); why = t ? t.why : T.refused; }
+      return {value: m.link, label: why ? fill(T.serverWhy, {name: m.name, why}) : why === null ? fill(T.serverAsking, {name: m.name}) : m.name, why};
+    })];
+  }
+  // what this panel answered of the machines: each one asked keeps its answer, the others what was said before
+  function tookTargets(data) {
+    const r = chosen, said = data.targets || MACHINES.filter((m) => m.link && m.link !== r.machine.link)
+      .map((m) => ({name: m.link, why: data.error || data.detail || T.refused}));
+    targets = [...(targets || []).filter((t) => !said.some((x) => x.name === t.name)), ...said];
+    drawServers(serverSel.value || data.target);
+  }
+  // the other machines asked once the dialog opens on a row whose machine answers (its own stays chosen)
+  async function askTargets() {
+    const r = chosen;
+    const query = new URLSearchParams({link: r.machine.link, destination: copyOf(r), server: r.server, role: r.role || "production", file: r.file});
+    const resp = await fetch(`/api/offsite-restore?${query}`, {headers: {Accept: "application/json"}}).catch(() => null);
+    const data = resp ? await resp.json().catch(() => ({})) : {};
+    if (chosen === r) tookTargets({...data, target: ""});
+  }
+  function drawServers(keep) {
+    const r = chosen, choices = serverChoices(r);
+    $("fb-server-row").hidden = choices.length < 2;
+    serverSel.replaceChildren(...choices.map((c) => el("option", {value: c.value, disabled: c.why !== "" ? "" : null, title: c.why || null}, c.label)));
+    const usable = choices.filter((c) => c.why === "");
+    serverSel.value = keep && usable.some((c) => c.value === keep) ? keep : usable.length ? usable[0].value : "";
+  }
   // the plan is read for a new instance, and for a staging of an uploaded file (its production chosen here)
   const planned = () => way() === "instance" || !!(chosen && chosen.imported);
   function setWay(name, enabled, off) {
@@ -447,8 +661,26 @@
     $(`fb-${name}-off`).hidden = enabled || !off;
     $(`fb-${name}-off`).textContent = off || "";
   }
+  // the ways the backup may become: on another server a new instance only (the staging is its production's)
+  function ways() {
+    const r = chosen;
+    if (r.stopped || elsewhere()) {
+      setWay("staging", false, r.stopped ? fill(T.stagingDown, {name: r.machine.name}) : T.stagingElsewhere);
+      setWay("instance", elsewhere(), elsewhere() ? "" : T.chooseServer);
+      wayStaging.checked = false; wayInstance.checked = true;
+      return;
+    }
+    const bad = r.verified && !r.verified.ok ? T.badBackup.replace("{date}", dateOnly(r.verified.time)) : "";
+    // an OmniaCLI before the page's New instance from a backup says nothing of it in its rows
+    const older = !("can_instance" in r);
+    setWay("staging", !!r.can_stage && !bad, bad || r.stage_refused || T.stagingOff);
+    setWay("instance", !!r.can_instance && !bad,
+      bad || (older ? T.olderInstance.replace("{name}", r.machine.name || T.theServer) : r.instance_refused));
+    (r.can_stage && !bad ? wayStaging : wayInstance).checked = true;
+    if (!r.can_stage && !r.can_instance) wayStaging.checked = wayInstance.checked = false;
+  }
   async function openStaging(r) {
-    chosen = r; plan = null; addRepos = allowMissing = null;
+    chosen = r; plan = null; addRepos = allowMissing = null; targets = null;
     $("fb-what").textContent = r.imported
       ? fill(T.whatUploaded, {file: r.file, name: r.workspace, when: whenText(r.time), size: sizeText(r.size)})
       : fill(T.what, {name: r.label, when: whenText(r.time), size: sizeText(r.size)});
@@ -456,19 +688,14 @@
     $("fb-way-staging-label").title = r.imported ? T.stagingUploadedTitle : T.stagingWayTitle;
     $("fb-way-instance-label").title = T.instanceWayTitle;
     $("fb-says").textContent = r.imported ? "" : T.says.replace("{name}", r.label);
-    const bad = r.verified && !r.verified.ok ? T.badBackup.replace("{date}", dateOnly(r.verified.time)) : "";
-    // an OmniaCLI before the page's New instance from a backup says nothing of it in its rows
-    const older = !("can_instance" in r);
-    setWay("staging", !!r.can_stage && !bad, bad || r.stage_refused || T.stagingOff);
-    setWay("instance", !!r.can_instance && !bad,
-      bad || (older ? T.olderInstance.replace("{name}", r.machine.name || T.theServer) : r.instance_refused));
+    drawServers(OWN);
+    ways();
+    if (!r.stopped && serverChoices(r).some((c) => c.why === null)) askTargets();
     prodSelect.replaceChildren(...(r.productions || []).map((p) => el("option", {value: p.server}, `${p.label} (${p.server})`)));
     $("fb-prod-row").hidden = !r.imported;
     nameField.value = ""; nameField.placeholder = ""; nameHelp.textContent = ""; neutralize.checked = true;
     wsSelect.replaceChildren();
-    if (r.workspace) wsSelect.append(el("option", {value: r.workspace}, r.workspace));
-    (r.can_stage && !bad ? wayStaging : wayInstance).checked = true;
-    if (!r.can_stage && !r.can_instance) wayStaging.checked = wayInstance.checked = false;
+    if (r.workspace && !r.stopped) wsSelect.append(el("option", {value: r.workspace}, r.workspace));
     fbError.textContent = "";
     dialog.showModal();
     if (!r.workspace && r.can_instance) {
@@ -490,6 +717,12 @@
   }
   function planUrl() {
     const r = chosen, ws = way() === "instance" ? wsSelect.value : r.workspace;
+    if (r.stopped || elsewhere()) {
+      // this panel reads the copy's facts and asks the machine chosen (every other one the first time)
+      const query = new URLSearchParams({link: r.machine.link, destination: copyOf(r), server: r.server, role: r.role || "production",
+        file: r.file, target: elsewhere() ? serverSel.value : "", workspace: elsewhere() ? ws || "" : "", name: nameField.value.trim()});
+      return `/api/offsite-restore?${query}`;
+    }
     const query = new URLSearchParams({server: r.server || "", role: r.role || "production", file: r.file});
     if (way() === "instance") query.set("name", nameField.value.trim());
     else query.set("staging_of", prodSelect.value);
@@ -498,7 +731,8 @@
   async function askPlan() {
     const mine = ++asking;
     plan = null; ready();
-    if (way() === "instance" && (wayInstance.disabled || !wsSelect.value)) return;
+    const off = chosen.stopped || elsewhere();
+    if (way() === "instance" && !off && (wayInstance.disabled || !wsSelect.value)) return;
     if (way() === "staging" && (wayStaging.disabled || !prodSelect.value)) return;
     planBox.replaceChildren(el("p", {class: "muted"}, T.reading));
     planBox.hidden = false;
@@ -506,12 +740,21 @@
     const data = resp ? await resp.json().catch(() => ({})) : {};
     if (mine !== asking) return;
     if (!resp || !resp.ok) {
+      if (off) { tookTargets(data); ways(); }
       planBox.hidden = true;
       fbError.textContent = data.error || data.detail || T.refused;
       ready(); return;
     }
     fbError.textContent = "";
-    plan = data;
+    if (off) {
+      // the machines it may go to, each with why not; the plan of the one chosen (the first that can hold it)
+      tookTargets(data);
+      ways();
+      if (!data.plan) { planBox.hidden = true; fbError.textContent = data.error || T.refused; ready(); return; }
+      plan = {...data.plan, arrives: fill(T.planArrives, {dest: copyOf(chosen), size: sizeText(data.size), server: serverSel.value})};
+    } else {
+      plan = data;
+    }
     drawPlan();
   }
   function moduleList(names) {
@@ -524,7 +767,7 @@
       const current = wsSelect.value;
       wsSelect.replaceChildren(...(p.workspaces || []).map((w) =>
         el("option", {value: w.name, title: w.why || null}, w.why ? fill(T.upCannotHold, {name: w.label, why: w.why}) : w.label)));
-      wsSelect.value = current;
+      wsSelect.value = current || ((p.workspaces || []).find((w) => !w.why) || {}).name || "";
       nameField.placeholder = p.instance || "";
       nameHelp.className = "fb-name-help " + (p.name_problem ? "error" : "muted");
       nameHelp.textContent = p.name_problem || fill(T.serverIs, {server: ni.server});
@@ -538,6 +781,8 @@
                                                 : fill(T.planStaging, {server: ni.staging_of, template: ni.template})));
     // its dump makes vector (Odoo Enterprise's ai module): the staging or the instance gets pgvector, or why not
     if (p.pgvector) lines.push(el("p", {class: p.pgvector.problem ? "error" : "bk-ok"}, p.pgvector.text));
+    // a copy off site restored on another server: where the file comes from
+    if (p.arrives) lines.push(el("p", {class: "muted"}, p.arrives));
     // a file made elsewhere: its passwords come with it
     if (p.passwords) lines.push(el("p", {class: "banner warn"}, p.passwords));
     const room = p.room || {};
@@ -578,7 +823,7 @@
     let off = "";
     const instance = way() === "instance";
     if (!wayStaging.checked && !wayInstance.checked) off = T.refused;
-    else if ((instance ? wayInstance : wayStaging).disabled) off = $(`fb-${way()}-off`).textContent;
+    else if ((instance ? wayInstance : wayStaging).disabled) off = $(`fb-${way()}-off`).textContent || T.chooseServer;
     else if (instance && nameField.value.trim() && !NAME.test(nameField.value.trim())) off = fill(T.blockedName, {why: T.badName});
     else if (planned() && !plan) off = T.blockedPlan;
     else if (planned()) {
@@ -600,6 +845,7 @@
   wayStaging.addEventListener("change", shown);
   wayInstance.addEventListener("change", shown);
   wsSelect.addEventListener("change", askPlan);
+  serverSel.addEventListener("change", () => { wsSelect.replaceChildren(); if (!elsewhere() && chosen.workspace && !chosen.stopped) wsSelect.append(el("option", {value: chosen.workspace}, chosen.workspace)); ways(); shown(); });
   prodSelect.addEventListener("change", askPlan);
   // the name: its form at once, whether it is free once the typing stops
   nameField.addEventListener("input", () => {
@@ -616,6 +862,17 @@
     if (!chosen || create.disabled) return;
     create.disabled = true; fbError.textContent = "";
     const r = chosen;
+    if (elsewhere()) {
+      // the job on the machine chosen: it brings the copy from the destination itself
+      const resp = await fetch("/api/offsite-restore", {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
+        body: JSON.stringify({link: r.machine.link, destination: copyOf(r), server: r.server, role: r.role || "production", file: r.file,
+          target: serverSel.value, workspace: wsSelect.value, name: nameField.value.trim(), neutralize: neutralize.checked,
+          add_repositories: !!(addRepos && addRepos.checked), allow_missing: !!(allowMissing && allowMissing.checked)})}).catch(() => null);
+      const data = resp ? await resp.json().catch(() => ({})) : {};
+      if (!resp || !resp.ok || !data.url) { fbError.textContent = data.error || data.detail || T.refused; ready(); return; }
+      location.href = data.url;
+      return;
+    }
     let url, body;
     if (way() === "staging" && !r.imported) {
       url = `${r.base}/api/servers/${encodeURIComponent(r.server)}/stagings/from-backup`;

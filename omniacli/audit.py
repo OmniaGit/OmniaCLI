@@ -64,12 +64,23 @@ SENSITIVE_READS = {
     # a file of an instance's backups (a dump among them) read by another machine through its link, from a byte
     # (AD-010): each range of it is a read
     "/api/treesync/v1/file": "a file of an instance's backups, copied by another machine",
+    # on the central panel, the destinations of a linked machine kept here (AD-016 §16.4): their names, kinds and
+    # the fingerprints of their keys, never a secret
+    "/api/link-destinations/{name}": "the destinations of a linked machine kept here",
+    "/api/v1/links/{name}/destinations": "the destinations of a linked machine kept here",
 }
 
 # reads the route logs itself, with more than a read would say
 AUDITED_BY_ROUTE = frozenset({
     "/backups/{server}/{role}/{name}",  # download, with the file
     "/api/pullers/{name}/files/{file}",  # download, with the file
+    # a machine that does not answer (AD-016 §16.5): every listing of its destinations with the credentials kept here
+    # and every download of a copy (its start, its end whole or not), with on_behalf
+    "/offsite-copies/{link_name}/{destination}/{server}/{role}/{file}",
+    "/api/v1/links/{name}/copies",
+    # a copy of it restored on another machine (AD-016 §16.6): the plan's facts read with the credentials kept here,
+    # sent to the machines, with on_behalf
+    "/api/offsite-restore",
     "/mcp",  # every MCP call, with its method and tool
     "/api/v1/instances/{server}/{role}/backups/{file}",  # download (REST API), with the file
     # a placed instance's page or answer asked of its host (AD-014): logged as the route it asks there would be
@@ -93,6 +104,9 @@ AUDITED_BY_ROUTE = frozenset({
     "/api/v1/links/{name}/identities",
     # the workspaces whose people the central panel serves, read by it through its link (AD-018 slice 2): every read
     "/api/identity/v1/home",
+    # the destinations of the machine with their secrets, read by the central panel through its link (AD-016 §16.4):
+    # every read with who asked through the link (on_behalf)
+    "/api/offsite/v1/snapshot",
     # a request of a person or a token of a workspace the central panel serves for a linked machine (AD-018 slice
     # 2): logged by the route with its workspace, its session or token and the link it was asked of (remote_record)
     "/.remote/{path:path}",

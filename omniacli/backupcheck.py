@@ -53,10 +53,11 @@ def _sha256(path: Path) -> str:
 
 
 async def record(path: Path) -> str:
-    """The backup's SHA-256, written down: the one made now."""
+    """The backup's SHA-256, written down: the one made now, by this machine ("here": the off-site queue copies only
+    such backups, never a zip brought from a link, AD-016 §16.2)."""
     sha = await asyncio.to_thread(_sha256, path)
     data = load(path.parent)
-    data[path.name] = {"sha256": sha}
+    data[path.name] = {"sha256": sha, "here": True}
     save(path.parent, data)
     return sha
 

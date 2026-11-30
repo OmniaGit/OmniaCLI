@@ -22,14 +22,17 @@ keep it somewhere else too. A copy is <path>/<server>/<role>/<backup>.ocpf.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import datetime
 import hashlib
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -130,8 +133,9 @@ class Destination:
     kind: str
     path: str
     workspace: str = ""  # empty: the machine's
-    settings: dict = field(default_factory=dict)
-    key: str = ""  # pullcrypto's text form
+    # never in a repr (a log line, an assertion's message): they hold its passwords, tokens and key
+    settings: dict = field(default_factory=dict, repr=False)
+    key: str = field(default="", repr=False)  # pullcrypto's text form
 
     @property
     def label(self) -> str:
@@ -349,6 +353,9 @@ class Effective:
     destination: Destination | None
     why: str
     chosen: str = ""
+    # when the destination became the instance's (its choice's, or the default's): the backups born before are not
+    # copied there (D2, «from the next backup»); "" for none
+    since: str = ""
 
     @property
     def name(self) -> str:
@@ -389,10 +396,11 @@ def effective(settings, instance, found: dict | None = None, choices: Choices | 
     choices = choices if choices is not None else load_choices(path)
     chosen = choices.choice(instance.key)
     if chosen and usable(found.get(chosen), instance, settings):
-        return Effective(found[chosen], FROM_INSTANCE, chosen)
+        return Effective(found[chosen], FROM_INSTANCE, chosen,
+                         str((choices.instances.get(instance.key) or {}).get("since") or ""))
     default = found.get(choices.default) if choices.default else None
     if default is not None and not default.workspace:
-        return Effective(default, FROM_DEFAULT, chosen)
+        return Effective(default, FROM_DEFAULT, chosen, choices.default_since)
     return Effective(None, FROM_NONE, chosen)
 
 
@@ -436,14 +444,70 @@ def remote(dest: Destination, *parts: str) -> str:
     return f"{REMOTE}:" + "/".join(p.strip("/") for p in (dest.path, *parts) if p.strip("/"))
 
 
-async def rclone(dest: Destination, *args: str, job: Job | None = None, timeout: float = LIST_TIMEOUT) -> str:
+# the syscall ioprio_set of each architecture, and the idle class (an I/O only when the disk has nothing else to do)
+IOPRIO_SET = {"x86_64": 251, "aarch64": 30, "armv7l": 314, "armv6l": 314, "i686": 289, "ppc64le": 273, "s390x": 282}
+IOPRIO_IDLE = 3 << 13
+IOPRIO_WHO_PROCESS = 1
+
+
+def low_priority() -> list[str]:
+    """What runs a command at the lowest CPU and disk priority (nice 19, ionice idle), where the tools are: an update
+    that makes its backup while a copy of another one runs is not slowed by it (the lab, 30/11/2026: 14 s -> 49 s)."""
+    found = []
+    if shutil.which("nice"):
+        found += ["nice", "-n", "19"]
+    if shutil.which("ionice"):
+        found += ["ionice", "-c3"]
+    return found
+
+
+def _lowest_here() -> None:
+    """This thread at the lowest CPU priority, and its disk in the idle class (Linux: per thread)."""
+    tid = threading.get_native_id()
+    try:
+        os.setpriority(os.PRIO_PROCESS, tid, 19)
+    except OSError:
+        pass
+    number = IOPRIO_SET.get(platform.machine())
+    if number is not None:
+        try:
+            ctypes.CDLL(None, use_errno=True).syscall(number, IOPRIO_WHO_PROCESS, tid, IOPRIO_IDLE)
+        except (OSError, AttributeError):
+            pass
+
+
+async def at_lowest(fn, *args):
+    """fn(*args) in a thread of its own at the lowest priority (_lowest_here), never one of the pool: the pool's
+    threads serve every other request and must not keep it."""
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def settle(method, value):
+        if not done.done():
+            method(value)
+
+    def work():
+        try:
+            _lowest_here()
+            result = fn(*args)
+        except BaseException as exc:  # noqa: BLE001 - handed to the waiting task
+            loop.call_soon_threadsafe(settle, done.set_exception, exc)
+        else:
+            loop.call_soon_threadsafe(settle, done.set_result, result)
+    threading.Thread(target=work, name="omniacli-offsite-encrypt", daemon=True).start()
+    return await done
+
+
+async def rclone(dest: Destination, *args: str, job: Job | None = None, timeout: float = LIST_TIMEOUT,
+                 low: bool = False) -> str:
     """An rclone command on the destination: its output; JobFailed with
-    rclone's last lines when it fails. With a job, the output in its log."""
+    rclone's last lines when it fails. With a job, the output in its log.
+    low: at the lowest CPU and disk priority (an off-site copy)."""
     if rclone_path() is None:
         raise JobFailed("rclone is not installed on this machine (apt install rclone)")
     with tempfile.TemporaryDirectory(prefix="omniacli-rclone-") as tmp:
         env = await environment(dest, Path(tmp))
-        cmd = [RCLONE, *args]
+        cmd = [*(low_priority() if low else []), RCLONE, *args]
         if job is not None:
             before = len(job.lines)
             code = await ops.run(job, cmd, env=env, timeout=timeout, check=False)
@@ -551,7 +615,8 @@ async def upload(job: Job, dest: Destination, backup: Path, folder: str, said: s
     sealed = backup.with_name(f".{backup.name}{SUFFIX}")
     job.log(f"--- encrypt {backup.name} for {said or dest.name} (AES-256-GCM)")
     try:
-        await asyncio.to_thread(pullcrypto.encrypt_file, key, CONTEXT, backup, sealed)
+        # at the lowest priority, as rclone after it: the instance's next update does not wait for the disk
+        await at_lowest(pullcrypto.encrypt_file, key, CONTEXT, backup, sealed)
         os.chmod(sealed, 0o600)
         name = backup.name + SUFFIX
         job.log(f"--- copy to {said}: {folder}/{name}" if said else
@@ -559,7 +624,7 @@ async def upload(job: Job, dest: Destination, backup: Path, folder: str, said: s
         try:
             await rclone(dest, "copyto", "--retries", "3", "--low-level-retries", "10", "--stats", "60s",
                          "--stats-one-line", "-v", str(sealed), remote(dest, folder, name), job=job,
-                         timeout=COPY_TIMEOUT)
+                         timeout=COPY_TIMEOUT, low=True)
         except JobFailed as exc:
             if not said:
                 raise

@@ -43,10 +43,13 @@ async def test_a_workspaces_people_never_read_the_machines_destination(workspace
                              json={"enabled": True, "time": "02:30", "daily": 7, "weekly": 4, "monthly": 12})
     assert resp.status_code == 200, resp.text
     resp = await client.post("/api/schedules/backup.srv.production/run", headers=POST)
-    job = await wait_job(client, resp.json()["job"])
+    made_by = await wait_job(client, resp.json()["job"])
+    assert made_by["status"] == "success", made_by["lines"]
+    # the copy, a job of its own (AD-016 §16.2)
+    job = await wait_job(client, made_by["result"]["offsite_jobs"][0])
     assert job["status"] == "success", job["lines"]
     there = rclone["root"] / "vault-of-the-provider" / "odoo" / "srv" / "production"
-    [copy] = list(there.iterdir())
+    [copy] = list(there.glob("*.ocpf"))
     # the lines OmniaCLI writes name it so; the job's title and error (copied into the workspace's access log) too
     lines = "\n".join(job["lines"])
     assert "--- copy to a destination of the server: srv/production/" in lines and f"for {MACHINE}" not in lines
@@ -59,7 +62,7 @@ async def test_a_workspaces_people_never_read_the_machines_destination(workspace
     back = await wait_job(client, resp.json()["job"])
     assert back["status"] == "success" and MACHINE not in back["title"], back["title"]
     # what mario reads: the jobs, and his workspace's access log (the jobs' titles are copied there)
-    for job_id in (job["id"], back["id"]):
+    for job_id in (made_by["id"], job["id"], back["id"]):
         raw = (await client.get(f"/api/jobs/{job_id}", headers=basic("mario"))).text
         assert MACHINE not in raw and "vault-of-the-provider" not in raw, raw[:400]
     entries = [e for e in client.app.state.access_log.recent() if e.get("workspace") == "acme"]
@@ -167,7 +170,8 @@ def test_the_backups_tab_draws_an_older_machines_copy_also_to():
     page = (TEMPLATES / "server.html").read_text(encoding="utf-8")
     assert 'offLegacy = !("offsite" in data);' in page
     assert "if (offLegacy) drawLegacyOffsite(data); else drawOffsite(data.offsite);" in page
-    assert "loadRemoteCopies(offLegacy ? data.destination : data.offsite && data.offsite.effective_kind);" in page
+    # (slice 3) «Copies in …» for that release only: the list of this one says where each backup is
+    assert 'loadRemoteCopies(offLegacy ? data.destination : "");' in page
     assert "if (offLegacy) body.destination = offLegacyValue;" in page
     assert "said.push(data.destination ? T.abCopy" in page
     assert "if (offLegacy) { await abSave({destination: event.target.value});" in page
