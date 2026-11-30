@@ -31,7 +31,10 @@ slice 2: until then their tiles are None with the reason, never 0.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import configparser
+import gzip
 import json
 import logging
 import os
@@ -39,6 +42,7 @@ import re
 import shutil
 import threading
 import time
+import zlib
 from pathlib import Path
 
 from . import instancemail, instancespace, odoolog
@@ -303,6 +307,202 @@ class InstanceHistory:
                 shutil.rmtree(self.root / old, ignore_errors=True)
             for key in [k for k in self._last if k.partition("/")[0] in (old, new)]:
                 self._last.pop(key, None)
+
+    # --- the history that follows its instance to another machine (AD-019 slice 5) -----------------------------------
+
+    def pack(self, key: str, now: float | None = None) -> dict | None:
+        """The history of key as it travels (travelling()), within CAP_BYTES; None when there is none."""
+        with _WRITING:
+            self.prune(key, now)
+            try:
+                paths = sorted(p for p in self.folder(key).iterdir() if p.is_file())
+            except OSError:
+                return None
+            files = {}
+            for path in paths:
+                if not travels(path.name):
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                files[path.name] = travelling(path.name, text)
+        return packed(files) if files else None
+
+    def arrive(self, key: str, data, now: float | None = None) -> dict:
+        """The history of key that came from the machine it ran on, merged with what this machine has of the same
+        key (arrived()); what came: {files, days, bytes}."""
+        files = unpacked(data)
+        folder = self.folder(key)
+        with _WRITING:
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            for parent in (folder, folder.parent, self.root):
+                try:
+                    os.chmod(parent, 0o700)
+                except OSError:
+                    pass
+            for name, text in files.items():
+                path = folder / name
+                try:
+                    mine = path.read_text(encoding="utf-8")
+                except OSError:
+                    mine = None
+                _write_whole(path, arrived(name, mine, text))
+            self._last.pop(key, None)
+            self.prune(key, now)
+        return {"files": len(files), "days": sum(1 for n in files if DAY_FILE.fullmatch(n)),
+                "bytes": sum(len(t.encode()) for t in files.values())}
+
+    def drop(self, key: str) -> None:
+        """The history of key gone from this machine (it went with its instance to another)."""
+        folder = self.folder(key)
+        with _WRITING:
+            shutil.rmtree(folder, ignore_errors=True)
+            try:
+                folder.parent.rmdir()  # its server's folder, when no other role of it is measured
+            except OSError:
+                pass
+            self._last.pop(key, None)
+
+
+# --- what travels, and how it arrives (AD-019 slice 5, §19.7 question 3: «la storia segue l'istanza») ------------------
+#
+# The days (points, log, mail, pages, gaps), the space's 400 days, the mail's reading (the ids of the database, which
+# travels with the instance) and the log's cursor travel; the profiler's window (instanceprofile, this machine's own
+# writing into Odoo, and never a copy of a profile) and the space's last reading (when it is to be read again here)
+# do not. The log's cursor says where in a container or a file of the machine left the reading was: meaningless on
+# the other, it goes, and the log there is read from its start (ARRIVED); its spans and hours not finished yet stay,
+# so the hour of the move is counted whole. The machine's PostgreSQL (MACHINE_FIELDS: the cluster shared by every
+# database) is the machine's left: its series starts again on the other.
+
+TRAVEL_FORMAT = 1
+DAY_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
+CURSOR_FILE = "cursor.json"  # instancelog.CURSOR
+TRAVELLING = (instancespace.FILE, instancemail.FILE, CURSOR_FILE)
+MACHINE_FIELDS = ("pc", "pcx", "pm", "pmx")
+# the log's cursor of a history that arrived: the log of the instance here read from its start, once
+ARRIVED = "arrived"
+# what arrives at most, unpacked: a history within CAP_BYTES, its JSON written larger
+ARRIVE_MOST = 2 * CAP_BYTES
+
+
+def travels(name: str) -> bool:
+    return bool(DAY_FILE.fullmatch(name)) or name in TRAVELLING
+
+
+def _lines(text: str | None):
+    for line in (text or "").splitlines():
+        try:
+            found = json.loads(line)
+        except ValueError:
+            continue  # a line cut by a stop
+        if isinstance(found, dict):
+            yield found
+
+
+def _dumps(found) -> str:
+    return json.dumps(found, separators=(",", ":"))
+
+
+def travelling(name: str, text: str) -> str:
+    """A file of the history as it leaves this machine."""
+    if DAY_FILE.fullmatch(name):
+        out = []
+        for point in _lines(text):
+            if point.get("y") is None:
+                point = {k: v for k, v in point.items() if k not in MACHINE_FIELDS}
+            out.append(_dumps(point) + "\n")
+        return "".join(out)
+    if name == CURSOR_FILE:
+        try:
+            cursor = json.loads(text)
+        except ValueError:
+            cursor = {}
+        cursor = cursor if isinstance(cursor, dict) else {}
+        return _dumps({"spans": cursor.get("spans") or {}, "hours": cursor.get("hours") or {},
+                       "reached": cursor.get("reached") or 0})
+    return text
+
+
+def packed(files: dict) -> dict:
+    raw = json.dumps(files, separators=(",", ":")).encode()
+    return {"format": TRAVEL_FORMAT, "files": len(files), "bytes": len(raw),
+            "gz": base64.b64encode(gzip.compress(raw, 6)).decode()}
+
+
+def unpacked(data) -> dict[str, str]:
+    """The files of a history that arrived, only those that travel; ValueError when it is not one."""
+    if not isinstance(data, dict) or data.get("format") != TRAVEL_FORMAT or not isinstance(data.get("gz"), str):
+        raise ValueError("not a monitor's history")
+    if len(data["gz"]) > ARRIVE_MOST:
+        raise ValueError("a monitor's history larger than it can be")
+    try:
+        unzip = zlib.decompressobj(wbits=31)
+        raw = unzip.decompress(base64.b64decode(data["gz"], validate=True), ARRIVE_MOST)
+        if unzip.unconsumed_tail:
+            raise ValueError("a monitor's history larger than it can be")
+        files = json.loads(raw)
+    except (binascii.Error, zlib.error, UnicodeDecodeError) as exc:
+        raise ValueError(f"not a monitor's history: {exc}") from None
+    if not isinstance(files, dict):
+        raise ValueError("not a monitor's history")
+    return {name: text for name, text in files.items() if isinstance(name, str) and travels(name)
+            and isinstance(text, str)}
+
+
+def arrived(name: str, mine: str | None, theirs: str) -> str:
+    """A file of the history that arrived, merged with this machine's of the same key (mine, None: none). The
+    machine it came from is where the instance ran until it left: for the same record (kind and time) its line wins;
+    what this machine measured of it after its arrival is kept beside."""
+    if DAY_FILE.fullmatch(name):
+        found: dict = {}
+        for point in (*_lines(mine), *_lines(theirs)):
+            if isinstance(point.get("t"), int):
+                found[(point.get("y") or "", point["t"])] = point
+        return "".join(_dumps(found[k]) + "\n" for k in sorted(found, key=lambda k: (k[1], k[0])))
+    if name == instancespace.FILE:
+        days: dict = {}
+        for point in (*_lines(mine), *_lines(theirs)):
+            if isinstance(point.get("t"), int) and isinstance(point.get("d"), str):
+                if point["d"] not in days or point["t"] >= days[point["d"]]["t"]:
+                    days[point["d"]] = point  # a day read on both: its later reading
+        return "".join(_dumps(p) + "\n" for p in sorted(days.values(), key=lambda p: p["t"]))
+    if name == CURSOR_FILE:
+        return _dumps(arrived_cursor(_object(mine), _object(theirs)))
+    return theirs  # the mail's reading: of the database that travelled with the instance
+
+
+def _object(text: str | None) -> dict:
+    try:
+        found = json.loads(text or "")
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def arrived_cursor(mine: dict, theirs: dict) -> dict:
+    """The log's cursor once a history arrived: where this machine reads, if it read the log of the instance here
+    already, else from its start (ARRIVED); the spans and the hours not finished yet of both, summed (they counted
+    different lines: the log there, and the log here)."""
+    spans = {str(t): v for t, v in (mine.get("spans") or {}).items()}
+    for t, tally in (theirs.get("spans") or {}).items():
+        spans[str(t)] = odoolog.merge(spans.get(str(t)) or {}, tally if isinstance(tally, dict) else {})
+    hours = {str(h): v for h, v in (mine.get("hours") or {}).items()}
+    for h, pages in (theirs.get("hours") or {}).items():
+        hours[str(h)] = {p: odoolog.compact(v) for p, v in odoolog.worst(
+            odoolog.merge_pages(hours.get(str(h)) or {}, pages if isinstance(pages, dict) else {})).items()}
+    reached = max(int(mine.get("reached") or 0), int(theirs.get("reached") or 0))
+    if any(mine.get(k) for k in ("container", "inode")):
+        return {**mine, "spans": spans, "hours": hours, "reached": reached}
+    return {"spans": spans, "hours": hours, "reached": reached, ARRIVED: 1}
+
+
+def _write_whole(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(text)
+    os.replace(tmp, path)
 
 
 class InstanceRecorder:

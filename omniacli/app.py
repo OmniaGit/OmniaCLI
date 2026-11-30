@@ -770,13 +770,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # each instance's load, a point every 5 minutes for 14 days (AD-019 slice 1): the productions and the stagings
     # (the productions of their own servers), their checks from the monitor, defined further down
     instance_history = instancemonitor.InstanceHistory(settings.jobs_dir.parent / instancemonitor.FOLDER)
+
+    def monitored(key: str) -> bool:
+        """Whether the monitor measures key: a production, but not the stopped copy of one that went to another
+        machine (a move, its return, a handover: jobs.frozen), whose history went with it (AD-019 slice 5)."""
+        return key.endswith("/production") and not jobs.frozen(key)
+
     instance_recorder = instancemonitor.InstanceRecorder(
         sampler, instance_history, checks=lambda key: (monitor.instances.get(key) or {}).get("checks") or [],
-        measured=lambda key: key.endswith("/production"))
+        measured=monitored)
     # their Odoo's log read in its tail every 5 minutes (AD-019 slice 2), one after the other; before a job on a
     # compose instance its log is read (a container made again starts a new one); the causes it finds (slow,
     # errors, workers stopped for memory) told by the monitor, grouped by cause (defined further down)
-    instance_log = instancelog.InstanceLog(settings, instance_history, measured=lambda key: key.endswith("/production"),
+    instance_log = instancelog.InstanceLog(settings, instance_history, measured=monitored,
                                            role_state=workspacehelper.role_state,
                                            told=lambda found, measured: monitor.instance_causes(found, measured))
     # their mail (AD-019 slice 3): received and not sent from their database, in the same queue right after the
@@ -5560,6 +5566,39 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if old is not None and new is not None and key.partition("/")[0] == old:
                 moved[f"{new}/{key.partition('/')[2]}"] = entry
         monitor.instances.update(moved)
+
+    async def monitor_leaving(job, inst: Instance) -> dict | None:
+        """The monitor's history of inst as it goes to another machine (AD-019 slice 5): its log read one last time
+        (it stopped: what it wrote stopping is in), then packed within the cap; None when it has none."""
+        try:
+            await asyncio.wait_for(instance_log.read(inst), instancelog.BEGIN_READ)
+        except Exception:  # noqa: BLE001 - a last read that fails leaves the history as it was read last
+            job.log("Its log was not read once more before it left: its history goes as it was read last")
+        try:
+            return await asyncio.to_thread(instance_history.pack, inst.key)
+        except (OSError, ValueError) as exc:
+            job.warn(f"The monitor's history of {inst.server} does not go with it ({exc}): it starts again there")
+            return None
+
+    async def monitor_arriving(job, key: str, data) -> bool:
+        """The monitor's history of key that came with it from another machine, merged with this one's (AD-019
+        slice 5: for the same record the machine it ran on wins); whether it arrived."""
+        if not isinstance(data, dict):
+            return False
+        try:
+            async with instance_log.lock(key):
+                came = await asyncio.to_thread(instance_history.arrive, key, data)
+        except (OSError, ValueError) as exc:
+            job.warn(f"The monitor's history of {key.partition('/')[0]} did not arrive ({exc}): it starts here")
+            return False
+        job.log(f"Its monitor's history came with it: {came['days']} days ({came['bytes'] >> 10} KB)")
+        return True
+
+    async def monitor_left(job, key: str) -> None:
+        """The monitor's history of key gone from here: it went with its instance (AD-019 slice 5)."""
+        async with instance_log.lock(key):
+            await asyncio.to_thread(instance_history.drop, key)
+        job.log("Its monitor's history went with it: none is kept here")
 
     async def offsite_renamed(old: str | None, new: str | None) -> None:
         """Where the backups of a server go follows its name (AD-016 §16.1): renamed, its choices are the new name's;
@@ -27303,9 +27342,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                      "moved": {"from": here_name(), "to": link.name}}
             await asyncio.to_thread(deploys.record, deploys_folder, inst.key, entry)
             given = move_schedules(ws, server)
+            history = await monitor_leaving(job, inst)
             try:
-                await link_post(job, link, headers, f"{base}/sync", {"deploy": entry, **given},
-                                "the line of its deploys, its schedules and their destinations there")
+                synced = await link_post(job, link, headers, f"{base}/sync",
+                                         {"deploy": entry, **given, **({"monitor": history} if history else {})},
+                                         "the line of its deploys, its schedules and their destinations there")
+                if history and synced.get("monitor"):
+                    await monitor_left(job, inst.key)
+                elif history:
+                    job.warn(f"Its monitor's history did not arrive on {link.name}: it stays here, and goes with it "
+                             "when it comes back")
                 if given["schedules"]:
                     job.log(f"Its schedules run there now: {', '.join(sorted(given['schedules']))}"
                             + (f" (to {', '.join(sorted(given['destinations']))})" if given["destinations"] else ""))
@@ -27901,10 +27947,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     await publish_names(job, current, {k: v for k, v in held.items() if k != instance})
             if site is not None:
                 await zerodowntime.maintenance(job, site, False)
+            taken = await back_monitor(job, link, headers, base, inst)
             try:
                 await link_post(job, link, headers, f"{base}/back/leave",
                                 {"to": str(state.get("home_address") or ""), "names": move_names(ws, instance),
-                                 "file": (dumped or {}).get("file") or ""}, "its names passed here from there")
+                                 "file": (dumped or {}).get("file") or "", "monitor": taken},
+                                "its names passed here from there")
             except JobFailed as exc:
                 job.warn(f"{link.name} did not pass the names of {server} here ({exc}): who has the old DNS reaches its "
                          f"stopped copy there until the DNS leads here")
@@ -27951,6 +27999,23 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job = jobs.submit(f"Bring {server} back from {link.name}: complete", [inst.key], acting_source(me), action,
                           workspace=ws.name, frozen_ok=True)
         return {"job": job.id}
+
+    async def back_monitor(job, link: LinkTarget, headers: dict, base: str, inst: Instance) -> bool:
+        """The monitor's history of inst taken from the machine it comes back from and merged here (AD-019 slice
+        5); whether it arrived (only then the other machine lets its own go)."""
+        try:
+            resp = await link_clients.client(link).get(f"{base}/monitor", headers=headers, timeout=LIST_TIMEOUT * 6)
+        except httpx.HTTPError as exc:
+            job.warn(f"Its monitor's history was not taken from {link.name} ({describe_error(exc)}): it stays there")
+            return False
+        if resp.status_code != 200:
+            job.warn(f"Its monitor's history was not taken from {link.name} ({replica_refusal(link, resp)}): it "
+                     "stays there")
+            return False
+        found = (resp.json() or {}).get("monitor")
+        if not found:
+            return True  # none there: nothing to keep there either
+        return await monitor_arriving(job, inst.key, found)
 
     async def back_restore(job, ws: Workspace, instance: str, inst: Instance, dumped: dict) -> None:
         """The dump of the database there, brought by the last round of the backups, restored here."""
@@ -28407,6 +28472,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await asyncio.to_thread(deploys.record, deploys_folder, f"{name}/production", payload["deploy"])
                 job.log("The line of the move in its deploys")
             await placement_schedules(job, workspace, name, payload)
+            if "monitor" in payload:
+                job.result = {**job.result, "monitor": await monitor_arriving(job, f"{name}/production",
+                                                                              payload["monitor"])}
         job = jobs.submit(f"{name}: what its home gives it", [f"{name}/production"], f"manual: {me}", action,
                           workspace=workspace)
         job.result["customer"] = {"hidden": True}  # the provider's own: not in its customer's lists
@@ -28683,6 +28751,24 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     BACK_OPS = ("allow", "stop", "resume", "drop", "leave", "delete")
 
+    @app.get("/api/placements/{workspace}/{instance}/monitor")
+    async def placement_monitor(workspace: str, instance: str, me: Principal = Depends(current_user)):
+        """The monitor's history of an instance placed here, packed (instancemonitor.pack), for its home at the end
+        of its return (AD-019 slice 5); its log read once more first. {monitor: null} when it has none."""
+        found = placed_here(workspace, instance, me)
+        if not isinstance(found, tuple):
+            return found
+        _w, _entry, name = found
+        srv = settings.servers.get(name)
+        if srv is None or srv.production is None:
+            return refuse(f"No {name} here", status.HTTP_404_NOT_FOUND)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(instance_log.read(srv.production), instancelog.BEGIN_READ)
+        try:
+            return {"monitor": await asyncio.to_thread(instance_history.pack, srv.production.key)}
+        except (OSError, ValueError) as exc:
+            return refuse(f"The monitor's history of {name} is not read: {exc}")
+
     async def hosted_forward(job, workspace: str) -> None:
         """The names of the workspace's instances that went back to their home, passed there from here (forward
         full to the home), or none (off): the copies here are stopped, the DNS may still lead here."""
@@ -28840,6 +28926,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if dumped:
                 with contextlib.suppress(treesync.TreeError, OSError):
                     (backup_folder(inst) / treesync.safe_rel(dumped)).unlink(missing_ok=True)
+            if payload.get("monitor"):
+                await monitor_left(job, inst.key)
 
         async def delete(job):
             job.log(f"--- the stopped copy of {name} taken away here: it serves on {me.name}")
@@ -31432,7 +31520,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         extract = await asyncio.to_thread(handover.log_extract, access_files(access_log.path), ws.name, view,
                                           verified)
         offset = datetime.datetime.now().astimezone().utcoffset()
+        # the monitor's history of each instance goes with it (AD-019 slice 5), as read before its stop
+        histories = {}
+        for server in servers:
+            with contextlib.suppress(OSError, ValueError):
+                found = await asyncio.to_thread(instance_history.pack, f"{server}/production")
+                if found:
+                    histories[server] = found
         return {"format": 1, "workspace": workspace, "users": users, "shared": sorted(shared & set(users)),
+                "monitor": histories,
                 "own_certificate": own, "schedules": sched,
                 "destinations": dests, "credentials": given, "deploys": found_deploys, "access_log": extract,
                 "offset_s": int(offset.total_seconds()) if offset else 0}
@@ -31934,6 +32030,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                           f"stay stopped, its copy is deleted on {handover.moment(delete_after)}", workspace=workspace)
         job = handover_committed_job(ws, f"handover: {ip}")
         await handover_wait(job, MACHINE_TIMEOUT)
+        # the monitor's history of its instances went with the sealed secrets (AD-019 slice 5): none stays here
+        for server in state.get("instances") or []:
+            with contextlib.suppress(OSError, ValueError):
+                async with instance_log.lock(f"{server}/production"):
+                    await asyncio.to_thread(instance_history.drop, f"{server}/production")
         return answer(handovers_out.state(workspace))
 
     @handover_public_route("POST", HANDOVER_API + "/{handover_id}/switch/abort")
@@ -32631,6 +32732,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if isinstance(data, dict) and here is not None and here in settings.servers:
                 await asyncio.to_thread(deploys.save, deploys_folder, f"{here}/production",
                                         handover_deploys_renamed(data, mapping))
+        # the monitor's history of its instances (AD-019 slice 5), under their names here
+        for server, data in (blob.get("monitor") or {}).items():
+            here = rename(server)
+            if here is not None and here in settings.servers:
+                await monitor_arriving(job, f"{here}/production", data)
         if left_out:
             job.warn(f"Left out, not of the instances of {ws.name}: {', '.join(sorted(set(left_out))[:10])}")
         for name in sorted(set(blob.get("shared") or []) & set(mapping)):
