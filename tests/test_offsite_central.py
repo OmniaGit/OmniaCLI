@@ -138,7 +138,9 @@ async def test_the_revision_in_info_moves_and_says_no_secret(pair):
         return resp.json()["offsite_revision"]
     first = await revision()
     assert len(first) == 32 and first == await revision()
-    # never to a person or a token
+    # never to a link with less than admin, a person or a token
+    assert "offsite_revision" not in (await machine_get(pair, "/api/info", link_headers(DEV_LINK_TOKEN,
+                                                                                         role="developer"))).json()
     assert "offsite_revision" not in (await machine_get(pair, "/api/info", {"Authorization": f"Bearer {TOKEN}"})).json()
     path = pair.m.destinations_file
     found = destinations.load_destinations(path)

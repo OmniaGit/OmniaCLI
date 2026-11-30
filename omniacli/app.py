@@ -3807,8 +3807,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 # a central keeps agent once said (centralpages.PANELS_FILE)
                 "panel": settings.panel,
                 # the revision of its destinations (AD-016 §16.4 point 3, an addition within agent_api 4): a hash
-                # without a secret, said to a link only (the central reads the snapshot again when it changes)
-                **({"offsite_revision": await asyncio.to_thread(offsite_revision)} if user.kind == "link" else {})}
+                # without a secret, said to an admin link only (the central reads the snapshot again when it changes)
+                **({"offsite_revision": await asyncio.to_thread(offsite_revision)}
+                   if user.kind == "link" and user.role == "admin" else {})}
 
     @app.get("/api/servers")
     async def server_list(request: Request):

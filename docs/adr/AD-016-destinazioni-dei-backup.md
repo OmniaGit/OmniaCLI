@@ -531,7 +531,7 @@ Fetta 4, «Il centrale conosce le destinazioni», sul ramo `ad016-s4-central` da
   `X-OmniaCLI-Role-Cap` (`offsite_link_only`), `Cache-Control: no-store`, ogni lettura nel registro con `on_behalf`
   (`identity_read`, ora con il suo `check`). Il proxy `/links/<m>/` rifiuta `api/offsite` con 404 come `api/identity` e
   `api/pages` (anche `..` e `%6F`). Nessun gemello REST/MCP.
-- **`offsite_revision`** in `/api/info`, detto solo a un collegamento: SHA-256 di predefinita, scelte, destinazioni e
+- **`offsite_revision`** in `/api/info`, detto solo a un collegamento con ruolo admin: SHA-256 di predefinita, scelte, destinazioni e
   istanze (senza la versione di Odoo). Un segreto ci entra solo come HMAC con chiave la chiave stessa della
   destinazione (256 bit casuali), la chiave solo con la sua impronta: cambia con una password o una chiave cambiata e
   non dice nessuna delle due. Ricalcolato quando cambia il file o l'elenco delle istanze. **Scelta mia**: le istanze

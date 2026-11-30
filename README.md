@@ -2976,7 +2976,7 @@ with 404, every read in the machine's access log with who asked) into
 `/var/lib/omniacli/machine-destinations/<link>.json` (600, in a 700
 folder): never in a page, an answer or a log, in the central panel's
 encrypted backup (its slot `machine_destinations`) and in the purge. It is
-read again when the machine's `offsite_revision` (said by `/api/info` to a
+read again when the machine's `offsite_revision` (said by `/api/info` to an admin
 link: a hash of the default, the choices, the destinations and the
 instances, a secret only through an HMAC keyed by its destination's own key)
 changes, looked at every 10 minutes, and at once after a write of the
