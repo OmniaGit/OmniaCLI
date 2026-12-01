@@ -6477,7 +6477,12 @@ neutralized copies** (the same dialog, `neutralized_only`) never makes nor
 loads an instance from a backup or a link's copy not neutralized:
 `restore_new_instance`, `restore_offsite_copy` and
 `POST /api/v1/links/{name}/copies/restore` with `neutralize=false` answer
-`403 neutralized_only`, written in the access log. A token may be limited to
+`403 neutralized_only`, written in the access log; through `call_linked` only an
+absent or `true` `neutralize` passes, no `call_linked` inside it, and the link
+sends `x-omniacli-neutralized-only: 1` so the machine there refuses too. Such
+a token neither receives a workspace (`receive_workspace`,
+`POST /api/v1/handovers/receive`, its switch) nor brings a moved instance back
+(`move_back`, `/api/v1/moves/{server}/back[/complete]`). A token may be limited to
 some **servers** (the same dialog), and a workspace's token reaches its
 workspace only; a token limited to some servers reaches only `/api/v1`, `/mcp`
 and the downloads of its servers' backups. A token is made on those pages,

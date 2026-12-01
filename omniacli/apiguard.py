@@ -109,6 +109,10 @@ def machine_refusal(scoped: bool, role: str, ci: bool, action: str, confirm: str
     return None
 
 
+# the header a link sends for a token of neutralized copies only (UX-019): the machine there holds it to them too
+NEUTRAL_HEADER = "x-omniacli-neutralized-only"
+
+
 def neutralize_required(settings, principal) -> bool:
     """Whether everything principal makes or loads from a backup or a link's copy must be neutralized (UX-019):
     a token marked «only neutralized copies» (Settings › Users › API and AI assistants), of this machine or carried

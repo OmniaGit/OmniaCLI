@@ -7,8 +7,11 @@ in its instance.json and survives a restart and a restore asked not
 neutralized. A token marked «only neutralized copies» is refused, 403 and in
 the access log, every neutralize=false; with neutralize=true it goes on."""
 
+import asyncio
+import dataclasses
 import json
 import re
+import time
 
 import pytest
 
@@ -22,6 +25,7 @@ from omniacli.workspacehelper import INSTANCE_FILE  # noqa: E402
 from .conftest import LINK_TOKEN, BasicAsSession  # noqa: E402
 from .test_app import AUTH, HOST, POST, client, wait_job  # noqa: E402,F401
 from .test_docker import _zip, helper, job  # noqa: E402,F401 - the helper fixture
+from .test_identity_import import ADMIN, pair  # noqa: E402,F401 - the pair fixture
 from .test_from_link import running  # noqa: E402
 from .test_mcp import HEADERS, call  # noqa: E402
 from .test_mcp_restore import backup_zip, restoring, through  # noqa: E402,F401 - the restoring fixture
@@ -250,3 +254,185 @@ def test_the_helper_other_tools_call():
     assert (refused.status, refused.code) == (403, "neutralized_only") and "neutralize=true" in refused.message
     assert apiguard.neutralize_refusal(Settings(), charles, True, "x") is None
     assert apiguard.neutralize_refusal(Settings(), boss, False, "x") is None
+
+
+# --- the review of 1510ec0..6cdf343 ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("value", ["false", 0, "no", "off", None])
+async def test_call_linked_takes_neutralize_true_or_nothing(copying, client, env, value):
+    """What the far side's MCP would read as false is refused here: only an absent neutralize or true passes."""
+    charles = await admin_token(client, "charles", neutralized_only=True)
+    linked = await through(client, charles, "omnia", "restore_new_instance",
+                           {"file": "acme.zip", "workspace": "acme", "neutralize": value})
+    assert "neutralized_only: The token charles" in linked["error"], linked
+    # a call_linked inside a call_linked: refused whatever it carries
+    nested = await through(client, charles, "omnia", "call_linked",
+                           {"link": "omnia", "tool": "list_servers", "arguments": {}})
+    assert "neutralized_only: The token charles" in nested["error"] and "call_linked" in nested["error"], nested
+    entries = [e for e in client.app.state.access_log.recent() if "neutralized copies only" in e.get("detail", "")]
+    assert len(entries) >= 2 and all(e.get("status") == 403 for e in entries)
+
+
+async def test_the_far_side_refuses_a_link_that_carries_the_mark(copying, client, env):
+    """A link sends x-omniacli-neutralized-only for a token of neutralized copies only: the machine there refuses
+    neutralize=false itself, whatever path the near side missed; without the header the same call goes on."""
+    settings = env["settings"]
+    settings.links["omnia"] = dataclasses.replace(settings.links["omnia"], role="admin")
+    link = {**HEADERS, "Authorization": f"Bearer {LINK_TOKEN}", "X-OmniaCLI-User": "mcp-charles"}
+    refused = await call(client, "restore_new_instance", headers={**link, apiguard.NEUTRAL_HEADER: "1"},
+                         file="acme.zip", workspace="acme", neutralize="false", dry_run=True)
+    assert "neutralized_only:" in refused["error"], refused
+    plan = await call(client, "restore_new_instance", headers=link, file="acme.zip", workspace="acme",
+                      neutralize=False, dry_run=True)
+    assert plan.get("dry_run") is True, plan
+    assert any("neutralized copies only" in e.get("detail", "") and e["name"].startswith("link omnia")
+               for e in client.app.state.access_log.recent())
+
+
+class Heard:
+    """An ASGI app that keeps the headers of each request, then passes it on."""
+
+    def __init__(self, app):
+        self.app, self.heard = app, []
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            self.heard.append({k.decode(): v.decode() for k, v in scope.get("headers") or []})
+        await self.app(scope, receive, send)
+
+
+async def test_the_link_carries_the_mark_of_such_a_token_only(env, tmp_path):
+    """call_linked of a token of neutralized copies only sends the header; any other token's does not."""
+    from omniacli.config import parse_settings
+    from .conftest import USER_HASH
+    env["settings"].links["omnia"] = dataclasses.replace(env["settings"].links["omnia"], role="admin")
+    conf = tmp_path / "here"
+    conf.mkdir()
+    (conf / "servers.yaml").write_text("servers: {}\n")
+    (conf / "links.yaml").write_text(json.dumps({"links": {"cliente": {"url": "http://customer.test",
+                                                                       "token": LINK_TOKEN}}}))
+    settings = parse_settings({"auth": {"users": {"admin": USER_HASH}}, "backup_dir": str(tmp_path / "hb"),
+                               "jobs_dir": str(conf / "jobs"), "servers_file": "servers.yaml"}, base_dir=conf)
+    customer = create_app(env["settings"])
+    heard = Heard(customer)
+    app = create_app(settings, link_transport=httpx.ASGITransport(app=heard))
+    async with running(app), running(customer):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(app)),
+                                     base_url=f"http://{HOST}") as here:
+            charles = await admin_token(here, "charles", neutralized_only=True)
+            boss = await admin_token(here, "boss")
+            for headers in (charles, boss):
+                heard.heard.clear()
+                answer = await through(here, headers, "cliente", "list_servers", {})
+                assert "error" not in answer if isinstance(answer, dict) else True, answer
+                marks = [h.get(apiguard.NEUTRAL_HEADER) for h in heard.heard if h.get("authorization")]
+                assert marks and set(marks) == ({"1"} if headers is charles else {None}), marks
+
+
+async def test_a_token_of_copies_only_receives_nothing_and_brings_nothing_back(client, env):
+    charles = await admin_token(client, "charles", neutralized_only=True)
+    bearer = {"Authorization": charles["Authorization"]}
+    refused = await call(client, "receive_workspace", headers=charles, code="omniacli-consegna-1.x", dry_run=False)
+    assert "neutralized_only:" in refused["error"], refused
+    resp = await client.post("/api/v1/handovers/receive", headers=bearer,
+                             json={"code": "omniacli-consegna-1.x", "dry_run": False})
+    assert resp.status_code == 403 and resp.json()["error"]["code"] == "neutralized_only", resp.text
+    for step in ("prepare", "complete"):
+        refused = await call(client, "move_back", headers=charles, server_name="srv", step=step, confirm="srv")
+        assert "neutralized_only:" in refused["error"], refused
+    for tail in ("/back", "/back/complete"):
+        resp = await client.post(f"/api/v1/moves/srv{tail}", headers=bearer, json={"confirm": "srv"})
+        assert resp.status_code == 403 and resp.json()["error"]["code"] == "neutralized_only", (tail, resp.text)
+    entries = [e for e in client.app.state.access_log.recent() if "neutralized copies only" in e.get("detail", "")]
+    assert len(entries) >= 6 and {e["name"] for e in entries} == {"charles"}
+    # a read stays: the dry run of a code receives nothing
+    read = await call(client, "receive_workspace", headers=charles, code="omniacli-consegna-1.x")
+    assert "neutralized_only" not in json.dumps(read)
+
+
+async def test_no_staging_of_a_copy(copying, client, env):
+    boss = await admin_token(client)
+    await made(client, boss)
+    refused = await call(client, "create_staging", headers=boss, server_name=COPY)
+    assert "neutralized copy" in refused["error"], refused
+    resp = await client.post(f"/api/v1/instances/{COPY}/stagings", headers={"Authorization": boss["Authorization"]})
+    assert resp.status_code == 409 and "neutralized copy" in resp.json()["error"]["message"], resp.text
+
+
+async def test_the_records_of_jobs_ending_together_are_all_kept(client, env, monkeypatch):
+    """stagings.json changed by many at once (a staging made, a copy recorded, a server removed): under one lock,
+    no row is lost, also when the file is slow to write."""
+    real_save = stagings.save
+
+    def slow_save(path, data):
+        time.sleep(0.02)
+        real_save(path, data)
+    monkeypatch.setattr(stagings, "save", slow_save)
+    change = client.app.state.stagings_change
+    await asyncio.gather(*(change(lambda data, n=n: data.update({f"srv-{n}": {"parent": "srv"}})) for n in range(8)))
+    assert {f"srv-{n}" for n in range(8)} <= set(stagings.load(stagings_file(env)))
+
+
+async def test_an_instance_from_an_archive_neutralized_is_a_copy(env, client, monkeypatch, tmp_path):
+    from omniacli import ops, stacktemplates
+    from omniacli.config import Workspace
+    from omniacli.docker import DockerPlugin
+    from omniacli.jobs import JobFailed
+    from .test_archive_import import TEMPLATE, make_archive
+    settings = env["settings"]
+    template = stacktemplates.load_template(TEMPLATE)
+    monkeypatch.setattr(workspaceops, "templates", lambda: {template.name: template})
+    storage = tmp_path / "storage"
+    settings.storage_roots = {"main": str(storage)}
+    settings.workspaces = {"acme": Workspace("acme", "ACME", servers=[], storage="main",
+                                             limits={"disk_gb": 10, "instances": 5})}
+    given = {}
+
+    async def create_instance(job, ws, instance, tpl, values, setup=None):
+        folder = storage / ws.name / instance
+        (folder / "production" / "addons").mkdir(parents=True)
+        given[instance] = dict(values)
+        (folder / INSTANCE_FILE).write_text(json.dumps(
+            {"template": tpl.name, **({"neutralized_copy": True} if values.get(workspacehelper.COPY_KEY) else {})}))
+        return {"type": "docker", "production": {"database": instance, "http_port": 20000, "repositories": [],
+                                                 "restart": {"type": "compose", "service": str(folder / "production"),
+                                                             "sudo": True}}}
+
+    async def nothing(*args, **kwargs):
+        return {}
+
+    async def clone(job, ws, instance, role, name, url, branch, git_options=()):
+        raise JobFailed("unreachable")
+    monkeypatch.setattr(workspaceops, "create_instance", create_instance)
+    monkeypatch.setattr(workspaceops, "storage_path", lambda ws: storage)
+    for name in ("publish", "_helper", "write_conf"):
+        monkeypatch.setattr(workspaceops, name, nothing)
+    monkeypatch.setattr(workspaceops, "clone", clone)
+    monkeypatch.setattr(DockerPlugin, "restore", nothing)
+    monkeypatch.setattr(DockerPlugin, "backup_problem", lambda self, p: None)
+    monkeypatch.setattr(DockerPlugin, "pip_requirements", nothing)
+    monkeypatch.setattr(ops, "restart", nothing)
+    archive = tmp_path / "good.zip"
+    make_archive(archive, "c" * 40)
+    resp = await client.post("/api/workspaces/acme/archives/upload?name=good.zip",
+                             headers={**POST, "Content-Type": "application/zip"}, content=archive.read_bytes())
+    assert resp.status_code == 200, resp.text
+    resp = await client.post("/api/workspaces/acme/instances/from-archive", headers=POST,
+                             json={"instance": "cp", "archive": "upload/archive_good.zip"})
+    assert resp.status_code == 200, resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success", job.get("lines")
+    assert given["cp"].get(workspacehelper.COPY_KEY) is True
+    assert stagings.load(stagings_file(env))["acme-cp"]["kind"] == stagings.NEUTRALIZED_COPY
+
+
+async def test_the_identity_import_preview_says_the_mark(pair):
+    m = pair.m
+    m.web.token_neutralized_only["t-dario"] = True
+    m.set_web_access(m.web)
+    resp = await pair.get("/api/identities/lab4", headers=ADMIN)
+    assert resp.status_code == 200, resp.text
+    beta = next(w for w in resp.json()["plan"]["workspaces"] if w["name"] == "beta")
+    assert next(r for r in beta["items"] if r["item"] == "tokens")["neutralized"] == ["t-dario"]
+    page = (await pair.get("/identities/lab4", headers={"Authorization": ADMIN["Authorization"]})).text
+    assert "data-neutralized-only" in page and "t-dario" in page

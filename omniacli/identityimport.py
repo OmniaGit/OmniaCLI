@@ -104,7 +104,7 @@ def inventory(src: dict) -> dict:
                          "other_workspaces": sorted(w for w, o in src["workspaces"].items()
                                                     if w != name and person in o.members)})
         tokens = [{"name": t, "role": d["role"], "ci": bool(d["ci"]), "person": d.get("person") or "",
-                   "servers": len(d.get("servers") or ())}
+                   "servers": len(d.get("servers") or ()), "neutralized_only": bool(d.get("neutralized_only"))}
                   for t, d in sorted(src["tokens"].items()) if d.get("workspace") == name]
         grants = [{"client": str(g.get("client_name") or ""), "person": str(g.get("user") or ""),
                    "resource": str(g.get("resource") or ""), "level": str(g.get("level") or "")}
@@ -234,7 +234,9 @@ def plan(dry: dict, taken, central_portal: str, workspaces_here=(), taken_tokens
             item(rows, "sso", 1, SAME if same_name else REDO, "" if same_name else BY_PROVIDER,
                  uri=f"{central_portal}/sso/{name}/callback" if central_portal else "")
             item(rows, "sso_identities", int(sso.get("identities") or 0), SAME)
-        item(rows, "tokens", len(data.get("tokens") or []), SAME)
+        # the tokens of neutralized copies only (UX-019) named: they keep the mark here
+        item(rows, "tokens", len(data.get("tokens") or []), SAME,
+             neutralized=sorted(str(t.get("name") or "") for t in data.get("tokens") or [] if t.get("neutralized_only")))
         moved = {t["name"]: token_names[t["name"]] for t in data.get("tokens") or []
                  if token_names.get(t["name"], t["name"]) != t["name"]}
         if moved:

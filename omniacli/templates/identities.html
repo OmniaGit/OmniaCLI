@@ -147,7 +147,7 @@
       <td class="idn-count">{{ row.count }}</td>
       <td class="idn-verdict {{ row.verdict }}">
         {% if row.item == "renamed_tokens" %}{{ _("The same tokens, under a new name:") }} {% for old, new in row.names.items() %}<span class="mono">{{ old }}</span> → <span class="mono">{{ new }}</span>{{ ", " if not loop.last }}{% endfor %}
-        {% elif row.verdict == "same" %}{{ _("Passes the same") }}
+        {% elif row.verdict == "same" %}{{ _("Passes the same") }}{% if row.neutralized %} · <span data-neutralized-only>{{ _("only neutralized copies: {names}", names=row.neutralized | join(", ")) }}</span>{% endif %}
         {% elif row.verdict == "stays" %}{{ _("Stays on the machine") }}
         {% elif row.item == "renamed" %}{{ _("Each logs in with the new name below, the same password") }}
         {% elif row.who == "provider_admin" %}{% if row.uri %}{{ _("The admin of the customer's provider adds the return address {uri}", uri=row.uri) }}{% else %}{{ _("The admin of the customer's provider adds the return address of the portal, once this panel has one") }}{% endif %}

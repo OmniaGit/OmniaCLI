@@ -1222,7 +1222,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 # a person or a token of a workspace hosted here, through its home (AD-014 §3)
                 return delegated(request, name, role, scope_value, method)
             return Principal(name, role, "link", on_behalf if _ON_BEHALF.fullmatch(on_behalf) else "",
-                             person=menu is not None and bool(request.state.prefix))
+                             person=menu is not None and bool(request.state.prefix),
+                             neutralized_only=request.headers.get(apiguard.NEUTRAL_HEADER) == "1")
         # a browser: the session of the login form
         name = sessions.user(request.cookies.get(COOKIE), settings.users)
         if name is not None and passed_away(name):
@@ -1754,15 +1755,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         from .mcp_server import create_mcp
 
         # add_draft_server is defined further down, with the configuration's lock
-        async def mcp_link_call(name: str, user: str, role: str, payload: dict) -> dict:
-            """An MCP call to a linked OmniaCLI, through its link."""
+        async def mcp_link_call(name: str, user: str, role: str, payload: dict, neutral: bool = False) -> dict:
+            """An MCP call to a linked OmniaCLI, through its link; neutral: for a token of neutralized copies only
+            (UX-019), which the far side holds to them too (NEUTRAL_HEADER)."""
             link = settings.link_targets.get(name)
             if link is None:
                 raise LookupError(f"No link {name}: see list_links")
             try:
                 resp = await link_clients.client(link).post(
                     "/mcp", json=payload, timeout=LINK_MCP_TIMEOUT,
-                    headers={**link_headers(link, user, role), "Accept": "application/json, text/event-stream"})
+                    headers={**link_headers(link, user, role), "Accept": "application/json, text/event-stream",
+                             **({apiguard.NEUTRAL_HEADER: "1"} if neutral else {})})
             except httpx.HTTPError as exc:
                 raise LookupError(f"{name}: {describe_error(exc)}") from exc
             if resp.status_code != 200:
@@ -1847,7 +1850,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         monitor.start()
         await asyncio.to_thread(save_login_hosts)
         # the neutralized copies whose record was lost (UX-019): theirs again from their instance.json
-        await asyncio.to_thread(copy_marks_sync)
+        await copy_marks_sync()
         pitr_tasks.append(asyncio.get_running_loop().create_task(pitr_loop()))
         pitr_tasks.append(asyncio.get_running_loop().create_task(cluster_sweep()))
         pitr_tasks.append(asyncio.get_running_loop().create_task(names_that_open()))
@@ -5426,7 +5429,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         apply_sites(settings.servers, settings.workspaces, sites_known())
         save_login_hosts()
         # a neutralized copy that came by a move or a handover: its record from its instance.json (UX-019)
-        copy_marks_sync()
+        await copy_marks_sync()
         gitcredentials.bind(settings)
         await updater.reload()
 
@@ -7320,7 +7323,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # the name kept for it is free again
             await rename_in_workspaces(name, None)
             raise JobFailed(f"{archive.name}: {', '.join(bad)} not as its manifest says: nothing made")
-        values = template.values({})
+        # neutralized: a neutralized copy, as restore_new_instance makes one (UX-019)
+        values = {**template.values({}), **(COPY_VALUES if neutralize else {})}
         await make_instance(job, ws, instance, template, values, None)
         server = settings.servers[name]
         roles = [role for role in ROLES if getattr(server, role) is not None]
@@ -7360,6 +7364,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         with instancearchive.backup_of(archive) as inner:
             await vector_for_restore(job, production, inner)
             await restore_fetched(job, production, inner, {"neutralize": neutralize})
+        if neutralize:
+            await record_copy(name, archive.name)
         for role in roles:
             if role != "production":
                 await ops.restart(job, getattr(done, role))
@@ -7631,15 +7637,37 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return "test"
         return stagings.kind_of(stagings.load(stagings_file).get(inst.server))
 
-    def copy_marks_sync() -> None:
-        """The neutralized copies of this machine recorded (UX-019 D1): one whose instance.json says it and that
-        stagings.json does not know (its record lost, or it came here by a move or a handover, which carry its
-        folder and not that file) gets its record again, so every rule of a copy is its own at once."""
-        known = stagings.load(stagings_file)
+    # stagings.json is read, changed and written by one at a time (a staging made or refreshed, a copy recorded, a
+    # server removed): two jobs ending together would each write the file without the other's row
+    stagings_lock = asyncio.Lock()
+
+    async def stagings_change(change) -> None:
+        """stagings.json read, changed in place by change(data), written: under stagings_lock."""
+        async with stagings_lock:
+            data = await asyncio.to_thread(stagings.load, stagings_file)
+            if change(data) is not False:
+                await asyncio.to_thread(stagings.save, stagings_file, data)
+
+    app.state.stagings_change = stagings_change
+
+    # what the helper is given to make a neutralized copy (UX-019 D1, D4): marked in its instance.json, its mail
+    # caught as a staging's
+    COPY_VALUES = {workspacehelper.MAIL_KEY: True, workspacehelper.COPY_KEY: True}
+
+    async def record_copy(server: str, backup: str) -> None:
+        """server recorded a neutralized copy of backup, made now."""
+        def change(data):
+            data[server] = {"kind": stagings.NEUTRALIZED_COPY, "backup": backup,
+                            "created": datetime.datetime.now().isoformat(timespec="seconds")}
+        await stagings_change(change)
+
+    def unrecorded_copies(known: dict) -> dict:
+        """{server: its record} of the neutralized copies whose instance.json says it and that stagings.json
+        (known) does not know; read off the event loop (instance.json of each compose production not in known)."""
         found = {}
-        for srv in settings.servers.values():
+        for srv in list(settings.servers.values()):
             inst = srv.production
-            if inst is None or srv.name in known or not neutralized_copy(inst):
+            if inst is None or srv.name in known or inst.restart.type != "compose" or not neutralized_copy(inst):
                 continue
             try:
                 when = datetime.datetime.fromtimestamp(
@@ -7648,8 +7676,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 when = datetime.datetime.now()
             found[srv.name] = {"kind": stagings.NEUTRALIZED_COPY, "created": when.isoformat(timespec="seconds"),
                                "backup": ""}
-        if found:
-            stagings.save(stagings_file, {**known, **found})
+        return found
+
+    async def copy_marks_sync() -> None:
+        """The neutralized copies of this machine recorded (UX-019 D1): one whose instance.json says it and that
+        stagings.json does not know (its record lost, or it came here by a move or a handover, which carry its
+        folder and not that file) gets its record again, so every rule of a copy is its own at once."""
+        async with stagings_lock:
+            known = await asyncio.to_thread(stagings.load, stagings_file)
+            found = await asyncio.to_thread(unrecorded_copies, known)
+            if found:
+                await asyncio.to_thread(stagings.save, stagings_file, {**known, **found})
 
     async def staging_states(rows: list[dict]) -> list[dict]:
         """rows of staging_rows with the run state of each one's production."""
@@ -7684,6 +7721,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         srv = settings.servers.get(server)
         if srv is None or srv.production is None:
             return refuse(f"No server {server} with a production", status.HTTP_404_NOT_FOUND)
+        if stagings.is_copy(stagings.load(stagings_file).get(server)):
+            # UX-019 §3: the button is not shown; the rule holds for MCP and the REST API too
+            return refuse(f"{server} is a neutralized copy: a staging is made of a production, not of a copy",
+                          status.HTTP_409_CONFLICT)
         found = workspace_of(server)
         if found is None:
             return refuse(f"{server} was not made in a workspace: a staging is made beside an instance of a workspace")
@@ -7774,9 +7815,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if settings.servers[name].test is not None:
                 job.log(f"--- {name}: its test stopped, a staging needs its production only")
                 await ops.stop(job, settings.servers[name].test)
-            data = stagings.load(stagings_file)
-            data[name] = {**record, "created": now.isoformat(timespec="seconds"), **filled}
-            await asyncio.to_thread(stagings.save, stagings_file, data)
+            await stagings_change(lambda data: data.update(
+                {name: {**record, "created": now.isoformat(timespec="seconds"), **filled}}))
             job.result = {**job.result, "server": name, "port": made.production.options.http_port}
 
         return jobs.submit(title, [*keys, f"{name}/production", f"{name}/test"], source or f"manual: {me}", action,
@@ -8201,10 +8241,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             backup_zip = await ops.backup_into(job, prod, backup_folder(prod), {"no_filestore": False})
             await vector_for_restore(job, target, backup_zip)
             await target.plugin.restore(job, target, backup_zip, {"neutralize": True})
-            data = stagings.load(stagings_file)
-            data[server] = {**data.get(server, {}), "parent": parent, "backup": backup_zip.name,
-                            "refreshed": datetime.datetime.now().isoformat(timespec="seconds")}
-            await asyncio.to_thread(stagings.save, stagings_file, data)
+            await stagings_change(lambda data: data.update({server: {
+                **data.get(server, {}), "parent": parent, "backup": backup_zip.name,
+                "refreshed": datetime.datetime.now().isoformat(timespec="seconds")}}))
             job.log(f"{server} has the data and the code of {prod.key} of now, neutralized" if code else
                     f"{server} has the data of {prod.key} of now, neutralized; its code is as it was")
 
@@ -8246,10 +8285,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                                      LinkSource(link.name, parent, "production"), "", backup_folder(target))
             await vector_for_restore(job, target, backup_zip)
             await target.plugin.restore(job, target, backup_zip, {"neutralize": True})
-            data = stagings.load(stagings_file)
-            data[server] = {**data.get(server, {}), "parent": parent, "backup": backup_zip.name,
-                            "refreshed": datetime.datetime.now().isoformat(timespec="seconds")}
-            await asyncio.to_thread(stagings.save, stagings_file, data)
+            await stagings_change(lambda data: data.update({server: {
+                **data.get(server, {}), "parent": parent, "backup": backup_zip.name,
+                "refreshed": datetime.datetime.now().isoformat(timespec="seconds")}}))
             job.log(f"{server} has the data of {parent} of now, from {link.name}, neutralized; its code is as it was")
         job = jobs.submit(f"Refresh the staging {server} from {parent} on {link.name}", [f"{server}/production"],
                           f"manual: {me}", action, workspace=ws[0].name if ws else "")
@@ -8901,9 +8939,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse("name and parent: two servers of this OmniaCLI")
         if created and not re.fullmatch(r"\d{4}-\d{2}-\d{2}(T[\d:]{5,8})?", created):
             return refuse(f"{created!r} is not a date, as 2026-11-19")
-        data = stagings.load(stagings_file)
-        data[name] = {**data.get(name, {}), "parent": parent, "created": created}
-        await asyncio.to_thread(stagings.save, stagings_file, data)
+        await stagings_change(lambda data: data.update({name: {**data.get(name, {}), "parent": parent,
+                                                               "created": created}}))
         return {"ok": True}
 
     async def instance_removed(job, ws: Workspace, name: str, who: str, role: str) -> None:
@@ -8941,9 +8978,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # CI on (23/11/2026: a deleted staging's stayed on GitHub, and in github-hooks.json)
         await github_after_removal(job, [name], gh_urls, gh_scopes)
         # a staging is no longer one; the stagings of a removed parent stay, saying whose copy they were
-        known = stagings.load(stagings_file)
-        if known.pop(name, None) is not None:
-            await asyncio.to_thread(stagings.save, stagings_file, known)
+        await stagings_change(lambda data: data.pop(name, None) is not None)
         current = settings.workspaces.get(ws.name)
         if current is not None:
             try:
@@ -21878,15 +21913,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     raise
             try:
                 # neutralized: marked a copy in its instance.json and its mail caught (UX-019 D1, D4)
-                marks = {workspacehelper.MAIL_KEY: True, workspacehelper.COPY_KEY: True} if neutralize else {}
                 made = await make_instance(job, settings.workspaces[ws.name], instance, template,
-                                           {**template.values({}), **marks})
+                                           {**template.values({}), **(COPY_VALUES if neutralize else {})})
                 await load(job, settings.servers[server].production)
                 if neutralize:
-                    data = stagings.load(stagings_file)
-                    data[server] = {"kind": stagings.NEUTRALIZED_COPY, "backup": file,
-                                    "created": datetime.datetime.now().isoformat(timespec="seconds")}
-                    await asyncio.to_thread(stagings.save, stagings_file, data)
+                    await record_copy(server, file)
             finally:
                 if offsite is not None:
                     offsite["done"](job)
@@ -34788,6 +34819,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             ("prepare", "Preparing a return"), ("complete", "Completing a return"),
             ("cancel", "Cancelling a return"), ("delete_copy", "Deleting the copy a return left"))},
     }
+    # the steps that bring productions to this machine, not neutralized: refused to a token of neutralized copies
+    # only (UX-019), as restore_new_instance with neutralize=false
+    BRINGS_PRODUCTIONS = frozenset({"receive", "switch_workspace", "back:prepare", "back:complete"})
 
     def api_request(ip: str) -> Request:
         """The request the pages' code reads (the caller's address for the access log; English, as the API's
@@ -34815,6 +34849,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         refused = apiguard.machine_refusal(me.scoped, me.role, ci, what)
         if refused is not None:
             return refused.status, {"error": refused.message, "code": refused.code}
+        if op in BRINGS_PRODUCTIONS:
+            # a reception or a return brings productions here as they are, never neutralized (UX-019)
+            refused = neutralize_refused(me, False, what, ip)
+            if refused is not None:
+                return refused.status, {"error": refused.message, "code": refused.code}
         # a token limited to some servers (Settings › Users › API and AI assistants › Servers): the move of one of
         # them only, answered as the rest of /api/v1 answers an instance it does not reach (api_instance); a
         # handover, a reception or a switch acts on a whole workspace or on the machine, never for it (as

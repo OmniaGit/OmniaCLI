@@ -275,6 +275,7 @@ async def test_a_staging_of_a_production(restoring, client, env):
     folder.mkdir(parents=True)
     backup_zip(folder / "acme.zip", {"base": "installed"})
     made = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme", name="main",
+                      neutralize=False,
                       dry_run=False, allow_missing=True, wait_seconds=30)
     assert made["job"]["status"] == "success", made
     answer = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme",
@@ -294,6 +295,7 @@ async def test_a_staging_has_the_modules_of_its_production(restoring, client, en
     folder.mkdir(parents=True)
     backup_zip(folder / "acme.zip", {"base": "installed", "web": "installed", "web_responsive": "installed"})
     made = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme", name="main",
+                      neutralize=False,
                       dry_run=False, add_repositories=True, allow_missing=True, wait_seconds=30)
     assert made["job"]["status"] == "success", made
     # the production's clone of web, a git repository with its remote

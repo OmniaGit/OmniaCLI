@@ -36,7 +36,7 @@ La copia non ha genitore: niente «↳», niente «Staging di …», niente «Ri
 
 ## 3. Cosa non si mostra (HIDE)
 
-- «Nuovo staging» sulla pagina di una copia (si fa uno staging di una produzione, non di una copia).
+- «Nuovo staging» sulla pagina di una copia (si fa uno staging di una produzione, non di una copia): anche `create_staging` (MCP) e `POST /api/v1/instances/{server}/stagings` lo rifiutano, 409.
 - «Ricostruisci…» (non ha una produzione da cui ripartire).
 - L'avviso «non fa backup da sé» sulla pagina Istanze (una copia, come uno staging, non lo chiede).
 - Nessuna azione «Fai diventare produzione» (decisione D2, §6).
@@ -68,7 +68,7 @@ Campo JSON e YAML: `neutralized_only`. Il rifiuto: HTTP 403, codice `neutralized
 
 - **D1** Una copia è registrata in `stagings.json` con `kind: neutralized_copy` e senza `parent`, e segnata in `instance.json` (`neutralized_copy: true`). Il primo dà tutte le regole di uno staging senza riscriverle; il secondo viaggia con la cartella (spostamento, consegna) e ricrea il primo all'avvio e a ogni scrittura dei server.
 - **D2** (raccomandata) Una copia **non** si trasforma in produzione: chi vuole una produzione da quel backup la crea con `neutralize=false`, con un token o una persona senza «Solo copie neutralizzate». Alternativa: un'azione admin «Fai diventare produzione…», con conferma del nome e registro; rimandata.
-- **D3** Il token «Solo copie neutralizzate» è per token. Per macchina: non ora (bloccherebbe anche il ripristino d'emergenza di una produzione vera su quella macchina).
+- **D3** Il token «Solo copie neutralizzate» è per token. Per macchina: non ora (bloccherebbe anche il ripristino d'emergenza di una produzione vera su quella macchina). Il segno di un token di un workspace lo toglie anche l'admin di quel workspace, dalla pagina del workspace: è il suo token, e resta così (voluto). Il segno viaggia con il token: nello scope della casa (header `x-omniacli-scope`), nei token serviti dal pannello centrale, nell'import e nel passaggio delle identità (l'anteprima dell'import lo dice), e in ogni chiamata di un collegamento (header `x-omniacli-neutralized-only`: la macchina di là rifiuta anche lei). Lo stesso token non riceve un workspace (`receive_workspace`, il suo passaggio) e non riporta indietro un'istanza spostata (`move_back` prepare e complete): portano qui produzioni non neutralizzate.
 - **D4** `restore_new_instance` con `neutralize=true` dà la cattura della posta come uno staging (UX-008 §5.3) e la scheda Posta.
 
 ## 7. Criteri di accettazione

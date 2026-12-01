@@ -2030,6 +2030,7 @@
  "{server} has no stopped copy on another machine after a return": "{server} non ha una copia ferma su un'altra macchina dopo un ritorno",
  "{server} has the data and the code of {key} of now, neutralized": "{server} ha i dati e il codice di {key} di adesso, neutralizzati",
  "{server} has the data of {parent} of now, from {machine}, neutralized; its code is as it was": "{server} ha i dati di {parent} di adesso, da {machine}, neutralizzati; il suo codice è com'era",
+ "{server} is a neutralized copy: a staging is made of a production, not of a copy": "{server} è una copia neutralizzata: una staging si fa da una produzione, non da una copia",
  "{server} is a neutralized copy: it has no recovery at a minute; it is made again from a backup": "{server} è una copia neutralizzata: non ha il ripristino a un minuto; si rifà da un backup",
  "{server} is a staging: a staging is made again from its production on the other machine": "{server} è una staging: una staging si rifà dalla sua produzione sull'altra macchina",
  "{server} is a staging: only a production has a replica of its own": "{server} è una staging: solo una produzione ha una replica sua",

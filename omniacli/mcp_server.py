@@ -219,6 +219,8 @@ _DELEGATED = contextvars.ContextVar("omniacli_mcp_delegated", default=False)
 _CI = contextvars.ContextVar("omniacli_mcp_ci", default=False)
 # such a token marked «only neutralized copies» by its home (UX-019): apiguard.neutralize_refusal
 _NEUTRAL = contextvars.ContextVar("omniacli_mcp_neutral", default=False)
+# the header a link sends for a token of neutralized copies only: the far side holds it to neutralized copies too
+NEUTRAL_HEADER = apiguard.NEUTRAL_HEADER
 # a token of this machine limited to some servers (Settings › Users › API and AI assistants › Servers): the tools of
 # a whole workspace or of the machine (NOT_FOR_LIMITED) are not in its list
 _LIMITED = contextvars.ContextVar("omniacli_mcp_limited", default=False)
@@ -809,8 +811,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             raise ToolError("This OmniaCLI reaches no linked one")
         user = re.sub(r"[^A-Za-z0-9._@-]", "-", f"mcp-{caller(ctx)}")[:64]
         try:
+            # the far side refuses too (NEUTRAL_HEADER): whatever path is missed here
             return await link_call(link, user, role_of(ctx), {"jsonrpc": "2.0", "id": 1, "method": method,
-                                                              "params": params})
+                                                              "params": params},
+                                   **({"neutral": True} if restricted(ctx) else {}))
         except LookupError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -842,7 +846,12 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         with the same rules (a production asks confirm=<server name>)."""
         # the machine there sees the link, not this token: a token of neutralized copies only (UX-019) is held here
         # to it, whatever tool takes neutralize (restore_new_instance and any restore into an instance)
-        need_neutralized(ctx, (arguments or {}).get("neutralize", True) is not False, tool)
+        if restricted(ctx):
+            if tool == "call_linked":
+                refuse_neutral(ctx, "call_linked", "of another call_linked")
+            # what the far side would read as false ("false", 0, "no", "off"): only absent or true passes
+            if (arguments or {}).get("neutralize", True) is not True:
+                refuse_neutral(ctx, tool, "with neutralize not true")
         answer = await linked(ctx, link, "tools/call", {"name": tool, "arguments": arguments or {}})
         if "error" in answer:
             raise ToolError(f"{link}: {answer['error'].get('message', answer['error'])}")
@@ -994,7 +1003,22 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         """The token as the pages' code takes who acts."""
         scope = scope_of(ctx)
         return Principal(caller(ctx), role_of(ctx), "token", workspaces=((scope, role_of(ctx)),) if scope else (),
-                         scoped=bool(scope), neutralized_only=_DELEGATED.get() and _NEUTRAL.get())
+                         scoped=bool(scope), neutralized_only=_NEUTRAL.get())
+
+    def restricted(ctx: Context) -> bool:
+        """A caller of neutralized copies only (UX-019): a token of this machine marked so, or one carried so by its
+        home's scope or by the header of a link (NEUTRAL_HEADER)."""
+        return apiguard.neutralize_required(settings, as_principal(ctx))
+
+    def refuse_neutral(ctx: Context, action: str, why: str) -> None:
+        """The refusal of a caller of neutralized copies only: 403 neutralized_only in the error, in the access log."""
+        who = as_principal(ctx)
+        request = getattr(ctx.request_context, "request", None)
+        ip = (getattr(getattr(request, "client", None), "host", "") or "") if request is not None else ""
+        access_log.record("action", "token", who.name, ip, f"refused, neutralized copies only: {action} {why}"[:300],
+                          status=403)
+        raise ToolError(f"neutralized_only: The token {who.name} makes neutralized copies only: {action} {why} is "
+                        "refused")
 
     def need_neutralized(ctx: Context, neutralize: bool, action: str) -> None:
         """A token of neutralized copies only (UX-019) that asked action with neutralize=false: refused (403,
@@ -2055,7 +2079,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             # this machine's tokens' mark itself)
             _CI.set(bool(delegated.get("ci")) if delegated is not None
                     else bool(kind == "mcp" and settings.token_ci(name)))
-            _NEUTRAL.set(bool(delegated.get("neutralized_only")) if delegated is not None else False)
+            # the mark of neutralized copies only: by the home's scope, or by a link for its token (NEUTRAL_HEADER)
+            _NEUTRAL.set(bool(delegated.get("neutralized_only")) if delegated is not None
+                         else kind == "link" and headers.get(NEUTRAL_HEADER.encode()) == b"1")
             _LIMITED.set(bool(kind == "mcp" and settings.token_servers(name)))
             _FOUND.set(delegated)
             _GRANT.set(settings.token_grant(name) if kind == "mcp" else _delegated_grant(delegated, role))
