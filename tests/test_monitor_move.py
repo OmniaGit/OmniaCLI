@@ -210,7 +210,9 @@ async def test_the_host_merges_what_its_home_gives_and_gives_it_back_to_its_home
         assert len(far.points(KEY, time.time() - 14 * DAY)) == len(home.points(KEY, time.time() - 14 * DAY))
         # at the end of its return the home takes it from here; nobody else does
         given = (await c.get("/api/placements/acme/odoo/monitor", headers=FAR)).json()["monitor"]
-        assert sum(1 for n in instancemonitor.unpacked(given) if instancemonitor.DAY_FILE.fullmatch(n)) == 14
+        # as many days as the home gave (14, or 13 in the first minutes after midnight UTC: no point yet today)
+        days = sum(1 for n in instancemonitor.unpacked(home.pack(KEY)) if instancemonitor.DAY_FILE.fullmatch(n))
+        assert days >= 13 and sum(1 for n in instancemonitor.unpacked(given) if instancemonitor.DAY_FILE.fullmatch(n)) == days
         assert (await c.get("/api/placements/acme/odoo/monitor", headers={"Authorization": AUTH})).status_code in (401, 403)
         assert (await c.get("/api/placements/beta/odoo/monitor", headers=FAR)).status_code == 404
         # a history that is not one is said in the job, and the rest of the sync goes on

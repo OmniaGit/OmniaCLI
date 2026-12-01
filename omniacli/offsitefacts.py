@@ -136,7 +136,7 @@ async def put(job: Job, dest: destinations.Destination, folder: str, copy: str, 
             await destinations.rclone(dest, "copyto", "--retries", "3", str(sealed),
                                       destinations.remote(dest, folder, facts_name(copy)))
         except JobFailed as exc:
-            raise JobFailed(destinations._hidden(str(exc), dest, said) if said else str(exc)) from None
+            raise JobFailed(destinations.hidden(str(exc), dest, said) if said else str(exc)) from None
 
 
 async def read(dest: destinations.Destination, folder: str, copy: str) -> dict | None:

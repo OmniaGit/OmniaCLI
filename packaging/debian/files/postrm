@@ -139,7 +139,8 @@ case "$1" in
         # this machine's id in the facts of its off-site copies (offsitefacts.py, AD-016 slice 3): a machine
         # installed again is another machine for the rotation of the copies it finds there
         rm -f /var/lib/omniacli/machine-id.json /var/lib/omniacli/machine-id.json.*.tmp \
-            /var/lib/omniacli/offsite-owners.json /var/lib/omniacli/offsite-owners.json.tmp
+            /var/lib/omniacli/offsite-owners.json /var/lib/omniacli/offsite-owners.json.tmp \
+            /var/lib/omniacli/offsite-uploads.json /var/lib/omniacli/offsite-uploads.json.tmp
         # the moves of instances to other machines (placement.py, AD-015): their states, the instances placed
         # elsewhere, the workspaces hosted here for their home
         rm -rf /var/lib/omniacli/move

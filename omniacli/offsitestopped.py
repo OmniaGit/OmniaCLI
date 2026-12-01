@@ -23,7 +23,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,26 +83,30 @@ def said_rows(record: dict, listings: dict[str, Listing], link: str) -> dict:
     instance, file, time, kind, size and the destinations holding it (name, kind); per destination read whether it
     answered. Never a setting, a secret, a key or a path."""
     kept = record.get("destinations") or {}
-    inventory = {f"{r['server']}/{r['role']}": r for r in record.get("inventory") or []
-                 if isinstance(r, dict) and r.get("server") and r.get("role")}
+    inventory = known_folders(record)
     rows: dict[tuple, dict] = {}
     for name, listed in sorted(listings.items()):
         if listed.error:
             continue
         label = destinations.KINDS.get(kept.get(name, {}).get("kind"), ("",))[0]
         for folder, inst in inventory.items():
+            # the uploads only in the machine's destinations (never a workspace's: AD-016 §16.8)
+            if inst.get("uploaded") and kept.get(name, {}).get("workspace"):
+                continue
             for file, copy in offsite.copies_in(listed.files.get(folder) or {}, "").items():
                 key = (inst["server"], inst["role"], file)
                 row = rows.get(key)
                 if row is None:
                     row = rows[key] = {
-                        "server": inst["server"], "role": inst["role"], "label": inst["server"],
+                        "server": inst["server"], "role": inst["role"], "label": inst.get("label") or inst["server"],
                         "workspace": inst.get("workspace") or "", "version": inst.get("version") or "",
                         "staging": bool(inst.get("staging")), "file": file, "time": copy["time"],
-                        "size": copy["size"], "kind": _kind(file), "here": False, "stopped": True,
+                        "size": copy["size"], "kind": "uploaded" if inst.get("uploaded") else _kind(file),
+                        "here": False, "stopped": True,
                         "download": download_path(link, name, inst["server"], inst["role"], file),
                         "can_delete": False, "can_stage": False, "can_instance": False,
-                        "places": {"machine": {"present": None}, "offsite": [], "pending": False}}
+                        "places": {"machine": {"present": None}, "offsite": [], "pending": False},
+                        **({"uploaded": True} if inst.get("uploaded") else {})}
                 row["places"]["offsite"].append({"destination": name, "label": label,
                                                  "workspace": kept.get(name, {}).get("workspace") or "",
                                                  "state": "present", "copied": ""})
@@ -111,6 +114,20 @@ def said_rows(record: dict, listings: dict[str, Listing], link: str) -> dict:
     return {"rows": found, "count": len(found),
             "destinations": [{"destination": n, "state": "error" if listings[n].error else "ready",
                               "error": listings[n].error} for n in sorted(listings)]}
+
+
+def known_folders(record: dict) -> dict[str, dict]:
+    """The folders of a machine's copies the central panel reads: <server>/<role> of each instance of its inventory,
+    and <its uploads folder>/<workspace> of each workspace of it (its uploaded databases, AD-016 §16.8, slice 7: the
+    folder is a tag of the machine's id, offsite.uploads_server). A folder of anything else is no copy of that
+    machine's."""
+    rows = [r for r in record.get("inventory") or [] if isinstance(r, dict) and r.get("server") and r.get("role")]
+    found = {f"{r['server']}/{r['role']}": r for r in rows}
+    if record.get("machine"):
+        server = offsite.uploads_server(str(record["machine"]))
+        for ws in sorted({str(r.get("workspace") or "") for r in rows} - {""}):
+            found[f"{server}/{ws}"] = {"server": server, "role": ws, "workspace": ws, "label": ws, "uploaded": True}
+    return found
 
 
 def _kind(file: str) -> str:
@@ -159,14 +176,7 @@ async def cat(dest: destinations.Destination, folder: str, name: str) -> AsyncIt
 def hidden(text: str, dest: destinations.Destination) -> str:
     """What rclone said with the destination's name in place of where it is: its host, bucket, folder and every
     setting's value (an S3 access key's id among them), never said in an answer or a log (the review of b0922e3)."""
-    # its folder too when it has no «/» (places leaves a one-word folder out; here it names where the copies are)
-    words = destinations.places(dest) | {str(v) for v in dest.settings.values() if len(str(v)) >= 3} | \
-        ({dest.path} if len(dest.path) >= 3 else set())
-    # one pass, the longest first and the name among them: a setting inside the name («vault» of «s8-vault») leaves
-    # the name whole (lab4, slice 8: one replace after the other said «s8-s8-vault»)
-    words.add(dest.name)
-    found = re.compile("|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)))
-    return found.sub(dest.name, text)
+    return destinations.hidden(text, dest)
 
 
 async def _read_small(dest: destinations.Destination, folder: str, name: str, most: int) -> bytes | None:
@@ -201,7 +211,8 @@ async def facts_of(record: dict, name: str, server: str, role: str, file: str) -
     if dest is None:
         raise Refused(f"No destination {name} is kept for this machine")
     folder, copy = f"{server}/{role}", file + destinations.SUFFIX
-    if not any(f"{r.get('server')}/{r.get('role')}" == folder for r in record.get("inventory") or []):
+    found = known_folders(record).get(folder)
+    if found is None or (found.get("uploaded") and dest.workspace):
         raise Refused(f"{folder} is not an instance of this machine")
     if not sqldump.RESTORE_NAME.fullmatch(file):
         raise Refused(f"{file[:80]} is not a backup")

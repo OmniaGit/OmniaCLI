@@ -5,7 +5,7 @@ database uploaded from the person's computer (README, Instances and
 Backups of every machine): the plan is restore_new_instance's dry run
 (GET /api/workspaces/<ws>/instances/from-backup), the job its job (POST);
 the upload goes in parts that resume into the workspace's import area,
-checked, and its file is a row of the list for 7 days."""
+checked, and its file is a row of the list for 30 days (AD-016 slice 7)."""
 
 import json
 import os
@@ -62,7 +62,7 @@ async def upload(client, ws, name, body: bytes, parts=3, headers=POST, base=""):
 async def test_an_upload_in_parts_then_a_new_instance(people, client, env, restoring, tmp_path):
     settings = env["settings"]
     places = (await client.get("/api/imports/places", headers=ADMIN)).json()
-    assert [w["name"] for w in places["workspaces"]] == ["acme", "beta"] and places["keep_days"] == 7
+    assert [w["name"] for w in places["workspaces"]] == ["acme", "beta"] and places["keep_days"] == 30
     assert places["part"] == 16 << 20 and places["max_size"] == 50 << 30
     body = backup_zip(tmp_path / "acme.zip").read_bytes()
     url = UPLOAD.format(ws="acme") + f"?name=acme.zip&size={len(body)}"
@@ -78,7 +78,7 @@ async def test_an_upload_in_parts_then_a_new_instance(people, client, env, resto
     assert done.status_code == 200, done.text
     facts = done.json()
     assert facts["file"] == "acme.zip" and facts["odoo"] == "20.0" and facts["database"] == "Acme_Prod"
-    assert facts["filestore"] is True and facts["modules"] == 4 and facts["keep_days"] == 7
+    assert facts["filestore"] is True and facts["modules"] == 4 and facts["keep_days"] == 30
     kept = settings.backup_dir / ".imports" / "acme" / "acme.zip"
     assert kept.read_bytes() == body and oct(kept.stat().st_mode & 0o777) == "0o600"
     # nothing else left beside it but what its check found
@@ -161,8 +161,9 @@ async def test_a_wrong_file_is_refused_with_its_reason(people, client, env, tmp_
     assert (await upload(client, "nope", "a.zip", b"PK\x03\x04")).status_code == 404
 
 
-async def test_kept_seven_days(people, client, env, tmp_path):
-    """An uploaded file is deleted after 7 days, an upload not finished after 2, each in the access log."""
+async def test_kept_thirty_days(people, client, env, tmp_path):
+    """An uploaded file is deleted after 30 days (AD-016 slice 7; 7 before), an upload not finished after 2, each
+    in the access log."""
     folder = env["settings"].backup_dir / ".imports" / "acme"
     assert (await upload(client, "acme", "a.zip", backup_zip(tmp_path / "a.zip").read_bytes())).status_code == 200
     assert (await upload(client, "acme", "b.zip", backup_zip(tmp_path / "b.zip").read_bytes())).status_code == 200
@@ -170,15 +171,15 @@ async def test_kept_seven_days(people, client, env, tmp_path):
                               content=b"PK\x03\x04" * 10, headers=POST)
     assert first.json() == {"received": 40}
     part = next(p for p in folder.iterdir() if p.name.endswith(".part"))
-    week, days = time.time() - 8 * 86400, time.time() - 3 * 86400
-    os.utime(folder / "a.zip", (week, week))
+    month, days = time.time() - 31 * 86400, time.time() - 3 * 86400
+    os.utime(folder / "a.zip", (month, month))
     os.utime(part, (days, days))
     assert sorted(client.app.state.imports_swept()) == sorted(["acme/a.zip", f"acme/{part.name}"])
     assert sorted(p.name for p in folder.iterdir()) == [".b.zip.facts", "b.zip"]
     rows = [r["file"] for r in (await client.get("/api/backups", headers=ADMIN)).json()["rows"] if r.get("imported")]
     assert rows == ["b.zip"]
     details = [e["detail"] for e in client.app.state.access_log.recent()]
-    assert any("a.zip of workspace acme: deleted after 7 days" in d for d in details)
+    assert any("a.zip of workspace acme: deleted after 30 days" in d for d in details)
 
 
 async def test_a_backup_of_an_instance_and_a_workspace_users_limits(people, client, env, restoring, tmp_path):

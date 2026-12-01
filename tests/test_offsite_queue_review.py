@@ -244,6 +244,10 @@ async def test_the_copy_runs_at_the_lowest_priority(env, monkeypatch, tmp_path):
         return 0
     monkeypatch.setattr(ops, "run", run)
     monkeypatch.setattr(destinations, "rclone_path", lambda: "/usr/bin/rclone")
+
+    async def obscured(text):  # no rclone on the CI's runner
+        return "obscured"
+    monkeypatch.setattr(destinations, "_obscured", obscured)
     path = _made(settings, "DB_production_20261130_100000.zip")
     dest = _dest(tmp_path)
     job = _job()

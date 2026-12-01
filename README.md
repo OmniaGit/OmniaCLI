@@ -3123,9 +3123,52 @@ it on that machine, its database, its attachments): a file refused is not
 kept, and the reason says why. The file is then a row of the list,
 *uploaded*, with its Odoo version and database, and the same **Restore into
 a new instance…**: a new instance, or a staging of one of the workspace's
-productions (`staging_of`). Uploaded files are kept **7 days**, then deleted
+productions (`staging_of`). Uploaded files are kept **30 days**, then deleted
 by themselves (each hour, in the access log; an upload not finished, after 2
 days); **Delete…** removes one before (`POST …/imports/delete`).
+
+**Off site too** (AD-016 §16.8, slice 7): an uploaded file goes, by the
+off-site queue as every backup of a production, to the machine's **default
+destination** (never a workspace's), encrypted, with its facts, in
+`<path>/_uploads-<tag>/<workspace>/<file>.ocpf` (`<tag>`: 16 hex digits of a
+SHA-256 of the machine's id, never the id nor the name: two machines with a
+workspace of the same name sharing a destination never touch each other's
+uploads); the copy is a job of the
+workspace (*Off-site copy of <file> to a destination of the server*:
+whoever reads it never reads where the destination is, and rclone runs
+without the job's log). The dialog says it before the file is chosen
+(*It stays 30 days on this server and an encrypted copy goes to wasabi, its
+default destination*; a workspace's admins read *off site*), and at the
+end *It stays until <date>; the copy in wasabi is under way* with its job;
+`GET /api/imports/places` says `offsite` (`{destination, hidden}`, `null`
+without a default), the upload's answer `expires` and `offsite`
+(`{destination, hidden, job}`), MCP's PUT of `upload_backup` `offsite`
+too. A machine without a default keeps the file here only (*No default
+destination on lab1: the file stays here only, 30 days*, in the warning's
+colour): the upload is never refused for it, and it is no thing to look
+at (it is not a backup of a production). Off site an upload **expires 30
+days after it was copied there** (the time the destination's listing
+says, never a date in the file's name: a backup of 2025 uploaded today is
+today's), after each copy of an upload (its workspace's only) and each hour (not
+while a copy or a Delete holds the copies' lock; each copy read again just
+before), in the destinations this machine copied an upload to
+(`/var/lib/omniacli/offsite-uploads.json`, in the purge), listing only its
+uploads folder; each deletion in the access log with its workspace; only
+this machine's copies (their facts), and a copy without facts in its folder
+(an upload interrupted) after the same 30 days. The row says where it is
+(*Machine ✓ · wasabi ✓*); **Delete…** asks *Delete the uploaded file … and
+its copy off site?* (no box: an upload is the file of who uploaded it,
+UX-016 §9.5) and is then a job under the lock of the copies (a copy under
+way ends first) that deletes the copy (none of another machine: then
+nothing, and the file here stays) and the file, each in the access log;
+when the destination does not answer, the file here goes all the same and
+the job warns that the copy there expires by itself.
+On the central panel, a machine that does not answer has its uploads among
+its rows (*Uploaded*, from `_uploads-<tag>/<workspace>` of the workspaces of its
+inventory), with **Download** and **Restore into a new instance…** on
+another machine as its other copies. Going back to the release before:
+it keeps the uploads here 7 days again (those older go at its first sweep),
+and leaves their copies off site where they are.
 
 ### Dates and times
 
