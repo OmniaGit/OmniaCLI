@@ -282,11 +282,11 @@ def test_the_script_makes_the_session_on_either_http_of_odoo(monkeypatch, capsys
     assert answer["home"] == ("/odoo" if "Odoo 20" in shape else "/web")
     session = store.saved[-1]
     assert (session.db, session.uid, session.session_token) == ("erp", 7, "token-of-new-sid")
-    # nothing of before 16: refused, said
+    # no session store Odoo 12 and later have: refused, said
     monkeypatch.setitem(sys.modules, "odoo.http", types.ModuleType("odoo.http"))
     odoo.http = sys.modules["odoo.http"]
     exec(composehelper.LOGIN_SCRIPT.read_text(), {"env": _Env({"res.users": _Users()}), "__name__": "__main__"})
-    assert "Odoo 16 or later" in login_answer(0, capsys.readouterr().out)["error"]
+    assert "Odoo 12 or later" in login_answer(0, capsys.readouterr().out)["error"]
 
 
 async def test_the_native_odoo_runs_the_script_with_click_odoo(env):
