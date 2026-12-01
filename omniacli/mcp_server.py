@@ -68,7 +68,8 @@ a URL to PUT the file to (with link=<machine> it is sent on there), then
 restore_new_instance, first with dry_run=true: it tells the modules without
 code, which you report to the user before restoring with dry_run=false.
 To load it again into an instance that exists: restore_into_production
-(admin token, confirm=<server name>, neutralized). Then, with a developer
+(admin token, confirm=<server name>, neutralize said: true makes a
+production a neutralized copy). Then, with a developer
 token, copy_production_to_test makes test from it, and switch_test_branch
 puts a repository of test on another branch before update_test.
 With an admin token of the machine (never a CI's, never a workspace's): hand a
@@ -1978,7 +1979,8 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             answer = await restores["restore"](caller(ctx), role_of(ctx), scope_of(ctx), workspace=workspace,
                                                file=file, backup_of=backup_of, name=name, neutralize=neutralize,
                                                staging_of=staging_of, dry_run=dry_run,
-                                               add_repositories_=add_repositories, allow_missing=allow_missing)
+                                               add_repositories_=add_repositories, allow_missing=allow_missing,
+                                               reaches=lambda s: sees(ctx, s))
         except ActionRefused as exc:
             raise ToolError(str(exc)) from exc
         job = jobs.get(answer.get("job") or "") if not dry_run else None
@@ -2003,29 +2005,46 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
 
     @server.tool()
     async def restore_into_production(server_name: str, file: str, ctx: Context, backup_of: str = "",
-                                      confirm: str = "", neutralize: bool = True, wait_seconds: int = 0,
+                                      confirm: str = "", neutralize: bool | None = None, wait_seconds: int = 0,
                                       idempotency_key: str = "") -> dict:
         """(admin token) Restore a database into the production of an existing
         instance of a workspace, as «Restore a backup» of its Backups tab does,
-        neutralized (no scheduled actions, no outgoing mail) unless
-        neutralize=false, refused to a token of neutralized copies only: the
-        database it had is dropped. file: the name upload_backup answered (the
-        workspace's import area), or with backup_of=<server> (or
-        <server>/test) a backup of a server of the same workspace
-        (list_backups). confirm=<server name>; never a CI token. A workspace's
-        token gets a backup of the production first. The answer is a job
-        (get_job). Example: upload_backup(name="acme.zip", size=...,
-        workspace="acme"), PUT it, then restore_into_production(
-        server_name="acme-prod", file="acme.zip", confirm="acme-prod")."""
+        after a backup of what it replaces: its database is dropped. file: the
+        name upload_backup answered (the workspace's import area; a backup zip,
+        never a SQL dump), or with backup_of=<server> (or <server>/test) a
+        backup of a server of the same workspace (list_backups).
+        confirm=<server name>; never a CI token. neutralize (no scheduled
+        actions, no outgoing mail): required on a production, and true makes
+        it a neutralized copy; true by default on a staging or a copy. A token
+        of neutralized copies only restores into a staging or a copy, never a
+        production, and always neutralized. The answer is a job (get_job).
+        Example: upload_backup(name="acme.zip", size=..., workspace="acme"),
+        PUT it, then restore_into_production(server_name="acme-prod",
+        file="acme.zip", confirm="acme-prod", neutralize=true)."""
         inst = acting(ctx, "restore_into_production", server_name, "production", confirm)
+        if ci_of(ctx):
+            raise ToolError(f"production_by_hand: A CI token never restores a database: {server_name}'s production, "
+                            "a staging's included")
         if restores is None or "into" not in restores:
             raise ToolError("This OmniaCLI restores no database through MCP")
+        who = as_principal(ctx)
+        only = apiguard.neutralize_required(settings, who)
+        if only and by_hand(inst):
+            access_log.record("action", "token", who.name, "", "refused, neutralized copies only: "
+                              f"restore_into_production into the production {server_name}", status=403)
+            raise ToolError(f"neutralized_only: The token {who.name} makes neutralized copies only: {server_name} is "
+                            "a production, never its own; a staging or a neutralized copy is")
+        if neutralize is None:
+            if by_hand(inst):
+                raise ToolError(f"neutralize: say true or false: the database of the production {server_name} is "
+                                "replaced, and neutralized it becomes a neutralized copy")
+            neutralize = True
         need_neutralized(ctx, neutralize, "restore_into_production")
         return await started_job(ctx, "restore_into_production", idempotency_key,
                                  {"server_name": server_name, "file": file, "backup_of": backup_of,
                                   "neutralize": neutralize},
-                                 lambda: restores["into"](inst, file, backup_of, bool(scope_of(ctx)), source_of(ctx),
-                                                          neutralize), wait_seconds)
+                                 lambda: restores["into"](inst, file, backup_of, source_of(ctx), neutralize, only,
+                                                          lambda s: sees(ctx, s)), wait_seconds)
 
     @server.tool()
     async def copy_production_to_test(server_name: str, ctx: Context, filestore: str = "share",
@@ -2039,20 +2058,25 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         is a job (get_job)."""
         need(ctx, "copy_production_to_test")
         instance(server_name, "test", ctx)
+        if ci_of(ctx):
+            raise ToolError("A CI token never copies production to test: it replaces test's database with "
+                            "production's data")
         if api.get("copy_to_test") is None:
             raise ToolError("This OmniaCLI copies no production through MCP")
         srv = settings.servers[server_name]
         return await started_job(ctx, "copy_production_to_test", idempotency_key,
                                  {"server_name": server_name, "filestore": filestore},
-                                 lambda: api["copy_to_test"](srv, filestore, source_of(ctx)), wait_seconds)
+                                 lambda: api["copy_to_test"](srv, filestore, source_of(ctx), role_of(ctx)),
+                                 wait_seconds)
 
     @server.tool()
     async def switch_test_branch(server_name: str, repository: str, branch: str, ctx: Context,
                                  wait_seconds: int = 0, idempotency_key: str = "") -> dict:
         """(developer token) Put a repository of the test of an instance of a
         workspace on another branch (the branch for test of «Add a
-        repository»): fetched and checked out, kept for test only; then
-        update_test updates the changed modules and restarts test.
+        repository»): fetched and checked out, kept for test only, as the
+        Update dialog does it (test stopped or restarted around it, what its
+        type does after a pull); update_test after it when more is needed.
         Production's branch never changes. repository: its name, as
         server_status lists it. The answer is a job (get_job); its result
         says what to call next."""

@@ -311,8 +311,10 @@ class RestoreIntoBody(_Model):
                                            "server of the same workspace, as its list of backups names it")
     confirm: Optional[str] = Field(None, description="The server's name, given once the token's owner agreed to "
                                                      "replace its production's database")
-    neutralize: bool = Field(True, description="No scheduled actions, no outgoing mail (the default); false is "
-                                               "refused to a token of neutralized copies only (neutralized_only)")
+    neutralize: Optional[bool] = Field(None, description="No scheduled actions, no outgoing mail. Required on a "
+                                                         "production (true makes it a neutralized copy); on a staging "
+                                                         "or a copy true by default. False is refused to a token of "
+                                                         "neutralized copies only (neutralized_only)")
 
 
 class CopyToTestBody(_Model):
