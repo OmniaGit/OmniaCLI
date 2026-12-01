@@ -607,10 +607,27 @@ def _hidden(text: str, dest: Destination, said: str) -> str:
     return text
 
 
-async def upload(job: Job, dest: Destination, backup: Path, folder: str, said: str = "") -> str:
+def hidden(text: str, dest: Destination, said: str = "") -> str:
+    """What rclone said with the destination named in place of where it is: its host, bucket, folder and every
+    setting's value (an S3 access key's id among them) become said, or the destination's name when said is "" (the
+    review of b0922e3, offsitestopped.hidden)."""
+    # its folder too when it has no «/» (places leaves a one-word folder out; here it names where the copies are)
+    words = places(dest) | {str(v) for v in dest.settings.values() if len(str(v)) >= 3} | \
+        ({dest.path} if len(dest.path) >= 3 else set())
+    if not said:
+        words.discard(dest.name)
+    for word in sorted(words, key=len, reverse=True):
+        text = text.replace(word, said or dest.name)
+    return text
+
+
+async def upload(job: Job, dest: Destination, backup: Path, folder: str, said: str = "", quiet: bool = False) -> str:
     """The backup encrypted with the destination's key next to it, copied
     there, the encrypted file deleted here: the name it has there. said: how the
-    job names the destination ("" its name, with its folder)."""
+    job names the destination ("" its name, with its folder). quiet: rclone runs
+    without the job (its command line names the folder, its output the host and the
+    user), and its error says the destination as said (hidden): an uploaded database's
+    copy, whose job a workspace's people read (AD-016 slice 7)."""
     key = pullcrypto.parse_key(dest.key)
     sealed = backup.with_name(f".{backup.name}{SUFFIX}")
     job.log(f"--- encrypt {backup.name} for {said or dest.name} (AES-256-GCM)")
@@ -621,11 +638,17 @@ async def upload(job: Job, dest: Destination, backup: Path, folder: str, said: s
         name = backup.name + SUFFIX
         job.log(f"--- copy to {said}: {folder}/{name}" if said else
                 f"--- copy to {dest.name} ({dest.label}): {dest.path}/{folder}/{name}")
+        target = remote(dest, folder, name)
         try:
-            await rclone(dest, "copyto", "--retries", "3", "--low-level-retries", "10", "--stats", "60s",
-                         "--stats-one-line", "-v", str(sealed), remote(dest, folder, name), job=job,
-                         timeout=COPY_TIMEOUT, low=True)
+            if quiet:
+                await rclone(dest, "copyto", "--retries", "3", "--low-level-retries", "10", str(sealed), target,
+                             timeout=COPY_TIMEOUT, low=True)
+            else:
+                await rclone(dest, "copyto", "--retries", "3", "--low-level-retries", "10", "--stats", "60s",
+                             "--stats-one-line", "-v", str(sealed), target, job=job, timeout=COPY_TIMEOUT, low=True)
         except JobFailed as exc:
+            if quiet:
+                raise JobFailed(hidden(str(exc).replace(target, f"{folder}/{name}"), dest, said)) from None
             if not said:
                 raise
             raise JobFailed(_hidden(str(exc), dest, said)) from None

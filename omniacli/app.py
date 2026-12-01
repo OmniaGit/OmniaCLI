@@ -20216,7 +20216,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         rows.append({**common, "failed": True, "time": run.get("time"), "status": done,
                                      "tonight": str(run.get("time") or "") >= since,
                                      "job": run.get("job"), "message": i18n.tr(lang, run.get("message") or "")})
-        rows.extend(import_rows(request, me))
+        rows.extend(import_rows(request, me, listed))
         rows.sort(key=lambda r: str(r.get("time") or ""), reverse=True)
         return {"rows": rows, "tonight": tonight}
 
@@ -21273,7 +21273,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def imports_folder(ws_name: str) -> Path:
         """Where the databases sent to a workspace wait (700, 600 each)."""
-        return settings.backup_dir / ".imports" / ws_name
+        return offsite.imports_folder(settings, ws_name)
 
     def outgoing_folder() -> Path:
         """Where a database put here for a linked machine waits to be sent on."""
@@ -21417,7 +21417,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refused
         answer = {"file": dest.name, "size": dest.stat().st_size, "sha256": digest, "workspace": found.workspace}
         if not found.link:
-            return answer
+            # kept here: its copy to the machine's default (AD-016 §16.8)
+            return {**answer, "offsite": upload_copied(settings.workspaces[found.workspace], dest, me, digest)}
         link, workspace = settings.link_targets.get(found.link), found.workspace
         if link is None:
             dest.unlink(missing_ok=True)
@@ -21458,6 +21459,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         dest, refused, digest = await receive_file(request, imports_folder(ws.name), file)
         if refused is not None:
             return refused
+        # kept here: its copy to this machine's default (AD-016 §16.8); the link's answer names no destination
+        upload_copied(ws, dest, None, digest)
         return {"file": dest.name, "size": dest.stat().st_size, "sha256": digest, "workspace": ws.name}
 
     async def core_modules(template) -> tuple[set[str] | None, list[str]]:
@@ -21970,10 +21973,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return workspaceops.docker_missing()
         return next((w["why"] for w in offered_workspaces(me) if w["name"] == ws.name and w["why"]), "")
 
-    # the databases uploaded from the page: kept this long, then deleted (imports_sweep); the file is sent in
+    # the databases uploaded from the page: kept this long, then deleted (imports_sweep), here and off site (D4,
+    # AD-016 §16.8: 30 days, it was 7); the file is sent in
     # parts of at most IMPORT_PART, each one a POST of its own, so a link's page (which passes a body on whole)
     # and a proxy in front hold one part at a time, and an upload that stops resumes where it stopped
-    IMPORT_KEEP_DAYS = 7
+    IMPORT_KEEP_DAYS = offsite.UPLOAD_KEEP_DAYS
     IMPORT_PART = 16 << 20
     IMPORT_PART_KEEP = 2 * 86400  # seconds an upload not finished waits to be resumed
     IMPORT_FACTS = ".facts"  # what the check of an uploaded file found, beside it (.<file>.facts)
@@ -22000,12 +22004,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except (OSError, ValueError):
             return {}
 
-    def import_rows(request: Request, me: Principal) -> list[dict]:
-        """The files of the import areas me may use, as rows of the Backups page."""
+    def import_rows(request: Request, me: Principal, listed: tuple | None = None) -> list[dict]:
+        """The files of the import areas me may use, as rows of the Backups page; listed (offsite_listed): where each
+        one is, here and in the machine's default (AD-016 §16.8)."""
         lang, rows = request_language(request), []
         for ws in import_workspaces(me):
             made = imported_refused(me, ws)
             productions = stageable(me, ws)
+            view, pending = {}, False
+            if listed is not None:
+                view, _, pending = offsite_places(me, offsite.UploadArea(ws.name, imports_folder(ws.name)), *listed)
             for path in imported_files(ws):
                 stat = path.stat()
                 facts = import_facts(path)
@@ -22020,7 +22028,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     "staging": False, "can_delete": True, "can_stage": bool(productions), "productions": productions,
                     **({} if productions else {"stage_refused": i18n.tr(
                         lang, f"Workspace {ws.name} has no production a staging may be made of")}),
-                    "can_instance": not made, **({"instance_refused": i18n.tr(lang, made)} if made else {})})
+                    "can_instance": not made, **({"instance_refused": i18n.tr(lang, made)} if made else {}),
+                    **({"places": {"machine": {"present": True}, "offsite": view.get(path.name, []),
+                                   "pending": pending}} if listed is not None else {})})
         return rows
 
     def imports_swept() -> list[str]:
@@ -22097,7 +22107,24 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await asyncio.to_thread(imports_swept)
             except OSError as exc:
                 _logger.warning("the uploaded databases could not be swept: %s", exc)
+            try:
+                await uploads_expired()
+            except Exception:  # noqa: BLE001 - the sweep goes on next hour
+                _logger.exception("the uploads off site not expired")
             await asyncio.sleep(3600)
+
+    async def uploads_expired() -> list[tuple[str, str, str]]:
+        """The uploads off site older than their 30 days deleted (offsite.OffsiteQueue.expire_uploads), each in the
+        access log: off site they expire too when nothing is uploaded any more (AD-016 §16.8)."""
+        gone = await offsite_queue.expire_uploads()
+        for dest, folder, copy in gone:
+            ws = folder.split("/", 1)[1]
+            access_log.record("action", "system", "", "",
+                              f"uploaded database {copy[:-len(destinations.SUFFIX)]} of workspace {ws}: its copy in "
+                              f"{dest} deleted after {IMPORT_KEEP_DAYS} days", context=False)
+        return gone
+
+    app.state.uploads_expired = uploads_expired
 
     @app.get("/api/imports/places")
     async def import_places(request: Request, me: Principal = Depends(current_user)):
@@ -22115,7 +22142,20 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"workspaces": [{"name": ws.name, "label": ws.label or ws.name,
                                 "why": i18n.tr(lang, offered.get(ws.name, ""))} for ws in places],
                 "max_size": uploads_mod.MAX_SIZE, "part": IMPORT_PART, "keep_days": IMPORT_KEEP_DAYS,
-                "free": None if free is None else max(0, free - puller.MIN_FREE)}
+                "free": None if free is None else max(0, free - puller.MIN_FREE),
+                "offsite": upload_offsite(me), "server": "" if hides_machine_destinations(me) else here_name()}
+
+    def upload_offsite(me: Principal) -> dict | None:
+        """Where an upload goes off site, as me reads it: {destination, hidden} (the machine's default; its name
+        hidden from a workspace's people), None when the machine has no default (it stays here only)."""
+        try:
+            eff = offsite.upload_effective(settings)
+        except OSError:
+            return None
+        if eff.destination is None:
+            return None
+        hidden = hides_machine_destinations(me)
+        return {"destination": "" if hidden else eff.name, "hidden": hidden}
 
     def import_part(ws: Workspace, name: str, size: int, me: Principal) -> Path:
         """The .part file an upload of name (size bytes) by me grows in: the same one when it resumes."""
@@ -22204,7 +22244,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(why)
         if received < size:
             return {"received": received}
-        return await import_finished(ws, kept, part, name)
+        return await import_finished(ws, kept, part, name, me)
 
     def import_head_problem(part: Path, kept: str, given: str) -> str | None:
         """Why the first part of an upload is not of a database to restore."""
@@ -22213,7 +22253,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return None if head.read(4) == b"PK\x03\x04" else f"{given} is not a zip file"
         return sqldump.problem(part, given)
 
-    async def import_finished(ws: Workspace, kept: str, part: Path, given: str):
+    async def import_finished(ws: Workspace, kept: str, part: Path, given: str, me: Principal):
         """The whole file checked and kept, or deleted with why."""
         problem = await asyncio.to_thread(database_problem, part, kept)
         info = None
@@ -22239,12 +22279,35 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         facts_file = dest.parent / f".{dest.name}{IMPORT_FACTS}"
         facts_file.write_text(json.dumps(facts), encoding="utf-8")
         os.chmod(facts_file, 0o600)
+        expires = datetime.datetime.fromtimestamp(dest.stat().st_mtime + IMPORT_KEEP_DAYS * 86400)
         return {"file": dest.name, "workspace": ws.name, "size": dest.stat().st_size, **facts,
-                "keep_days": IMPORT_KEEP_DAYS}
+                "keep_days": IMPORT_KEEP_DAYS, "expires": expires.isoformat(timespec="seconds"),
+                "offsite": upload_copied(ws, dest, me)}
+
+    def upload_copied(ws: Workspace, dest: Path, me: Principal | None = None, sha256: str = "") -> dict | None:
+        """A database just kept in ws's import area: its copy to the machine's default started (AD-016 §16.8, never
+        refused for it: constraint 7). {destination (hidden from a workspace's people), job}, None without a default.
+        sha256: the one read while it was received (else the copy computes it)."""
+        # its SHA-256 written only when it goes off site (the copy's facts carry it)
+        offsite.upload_kept(dest.parent, dest.name, sha256 if offsite.upload_effective(settings).destination else "")
+        try:
+            started = offsite_queue.scan([offsite.UploadArea(ws.name, imports_folder(ws.name))])
+        except Exception:  # noqa: BLE001 - the upload is kept whatever its copy does; the round takes it again
+            _logger.exception("the copy off site of %s not started", dest.name)
+            return None
+        said = upload_offsite(me) if me is not None else None
+        job = next((j for j in started if j.result.get("offsite_copy") == dest.name), None)
+        if said is None or job is None:
+            return None
+        return {**said, "job": job.id}
 
     @app.post("/api/workspaces/{workspace}/imports/delete", dependencies=[Depends(admin)])
-    async def import_delete(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
-        """A database uploaded to workspace deleted (with what its check found)."""
+    async def import_delete(request: Request, workspace: str, payload: dict = Body(...),
+                            me: Principal = Depends(current_user)):
+        """A database uploaded to workspace deleted (with what its check found). With a copy off site (its receipt
+        says it was copied, or its copy is under way): a job that deletes the copy (only this machine's: its facts)
+        and then the file here, each in the access log (AD-016 §16.8, UX-016 §9.5: an upload is the file of who
+        uploaded it, Delete takes the two, no box)."""
         if me.kind == "token":
             raise HTTPException(status.HTTP_403_FORBIDDEN, "A token may only read")
         ws = a_workspace(workspace)
@@ -22254,6 +22317,30 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         path = imports_folder(ws.name) / file
         if not uploads_mod.NAME.fullmatch(file) or not path.is_file():
             return refuse("No such backup", status.HTTP_404_NOT_FOUND)
+        area = offsite.UploadArea(ws.name, imports_folder(ws.name))
+        marks = (backupcheck.load(area.path).get(file) or {}).get("offsite") or {}
+        named = {d for d, m in marks.items() if isinstance(m, dict) and (m.get("copied") or m.get("job"))}
+        ip = request.client.host if request.client else ""
+        if named:
+            found = load_destinations()
+            dests = {n: found[n] for n in sorted(named) if n in found and not found[n].workspace}
+
+            async def action(job: Job) -> None:
+                gone = await offsite_queue.delete_copies(job, area, file, dests, lambda dest: access_log.record(
+                    "delete off-site copy", me.kind, me.name, ip,
+                    f"uploaded {ws.name}/{file} in {offsite_queue.said(area, dests[dest]) or dest}",
+                    workspace=ws.name))
+                job.result["offsite"] = len(gone)
+                if path.is_file():
+                    path.unlink()
+                    (path.parent / f".{file}{IMPORT_FACTS}").unlink(missing_ok=True)
+                    access_log.record("delete backup", me.kind, me.name, ip, f"uploaded {ws.name}/{file}",
+                                      workspace=ws.name)
+                    job.log(f"{file} deleted from the import area of workspace {ws.name}")
+            # under the lock of the copies: a copy of it under way ends first, and its copy is deleted after it
+            job = jobs.submit(f"Delete {file} uploaded to workspace {ws.name} and its copy off site", [],
+                              f"manual: {me}", action, workspace=ws.name, locks=[offsite.LOCK])
+            return {"job": job.id}
         path.unlink()
         (path.parent / f".{file}{IMPORT_FACTS}").unlink(missing_ok=True)
         return {"deleted": file}
@@ -22321,8 +22408,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise
         try:
             facts = offsiterestore.checked_facts(payload.get("facts"), file)
+            # an instance's copy (<server>/<role>), or an uploaded database's (_uploads/<workspace>, slice 7)
+            folder_ok = role in ROLES if server != offsite.UPLOADS else bool(WORKSPACE_NAME.fullmatch(role))
             if not destinations.NAME.fullmatch(where) or f"{facts.get('server')}/{facts.get('role')}" != \
-                    f"{server}/{role}" or role not in ROLES:
+                    f"{server}/{role}" or not folder_ok:
                 raise offsiterestore.FactsError("origin: the destination, the server and the role of the copy")
         except offsiterestore.FactsError as exc:
             logged(400, f"{said}: refused, {exc}")

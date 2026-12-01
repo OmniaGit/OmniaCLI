@@ -7,7 +7,8 @@
    each link's, asked all at once (GET /api/backups, ?link=<name>), the newest
    first, 50 a page. An automatic run that did not succeed is a row of its own
    with its job. The databases uploaded to a workspace (Upload a backup…, or
-   MCP's upload_backup) are rows too, «uploaded», kept 7 days. The page only
+   MCP's upload_backup) are rows too, «uploaded», kept 30 days, with an encrypted
+   copy in their server's default destination (AD-016 §16.8). The page only
    reads: no primary; Upload a backup… is secondary; each row's menu
    downloads, makes a staging of the production or a new instance from the
    file (its dialog, whose button is the primary), deletes. #}
@@ -70,7 +71,7 @@
   <div><h1>{{ _("Backups") }}</h1>
     <p class="bk-counts" id="bk-counts" role="status">{{ _("Loading…") }}</p></div>
   {% if upload_here or upload_links %}
-  <div><button type="button" id="bk-upload" title="{{ _('Sends an Odoo backup or a plain SQL dump from this computer to the import area of a workspace (POST …/imports/upload, in parts that resume). It shows in this list as uploaded for 7 days: from its row you make a staging or a new instance.') }}">{{ _("Upload a backup…") }}</button></div>
+  <div><button type="button" id="bk-upload" title="{{ _('Sends an Odoo backup or a plain SQL dump from this computer to a server (POST …/imports/upload, in parts that resume): it stays there 30 days, with an encrypted copy in its default destination. From its row you make a staging or an instance.') }}">{{ _("Upload a backup…") }}</button></div>
   {% endif %}
 </div>
 <section class="panel">
@@ -149,6 +150,7 @@
   <form method="dialog" id="up-form">
     <h2 id="up-title">{{ _("Upload a backup") }}</h2>
     <p class="muted" id="up-says"></p>
+    <p id="up-offsite"></p>
     <p class="muted" id="up-older" hidden></p>
     <div class="form-grid">
       <label for="up-machine" id="up-machine-label">{{ _("Server") }}</label>
@@ -191,6 +193,7 @@
     tab: {{ _("Opens the Backups tab of the instance") | tojson }}, test: {{ _("Test") | tojson }},
     stagingWord: {{ _("Staging") | tojson }}, uploadedWord: {{ _("Uploaded") | tojson }},
     uploadedTitle: {{ _("Uploaded to the workspace {ws}: deleted by itself on {date}") | tojson }},
+    uploadedStopped: {{ _("Uploaded to the workspace {ws}: its copy off site, 30 days from the upload") | tojson }},
     kinds: {scheduled: {{ _("automatic") | tojson }}, "pre-update": {{ _("before an update") | tojson }}, manual: {{ _("by hand") | tojson }},
             uploaded: {{ _("uploaded") | tojson }}},
     archive: {{ _("full archive") | tojson }},
@@ -251,9 +254,10 @@
     stageTitle: {{ _("Makes a staging of a production or a new instance with the database of this backup (POST …/stagings/from-backup or …/instances/from-backup). The production and the backup do not change. It is a job.") | tojson }},
     remove: {{ _("Delete…") | tojson }},
     removeTitle: {{ _("Deletes the file from this machine. The copy off site stays, unless it is ticked in the confirmation. It cannot be undone. For production an admin is needed.") | tojson }},
-    removeUploadedTitle: {{ _("Deletes the uploaded file from the import area of its workspace (POST …/imports/delete). It cannot be undone.") | tojson }},
+    removeUploadedTitle: {{ _("Deletes the uploaded file from the import area of its workspace, and its copy off site (POST …/imports/delete). It cannot be undone.") | tojson }},
     removeQ: {{ _("Delete the backup of {name} of {when}? It cannot be undone.") | tojson }},
     removeUploadedQ: {{ _("Delete the uploaded file {file}? It cannot be undone.") | tojson }},
+    removeUploadedBothQ: {{ _("Delete the uploaded file {file} and its copy off site? It cannot be undone.") | tojson }},
     what: {{ _("Backup of {name} of {when} · {size}") | tojson }},
     whatUploaded: {{ _("{file}, uploaded to {name} on {when} · {size}") | tojson }},
     stagingOf: {{ _("A staging of {name}") | tojson }}, stagingOfOne: {{ _("A staging of a production of {name}") | tojson }},
@@ -297,7 +301,13 @@
     badName: {{ _("1-32 lower case letters, digits and -, not at the ends") | tojson }},
     serverIs: {{ _("the server: {server}") | tojson }}, nameDefault: {{ _("empty: {name}") | tojson }},
     // the upload
-    upSays: {{ _("An Odoo backup .zip (as Odoo's database manager makes it: dump.sql, filestore, manifest.json) or a plain SQL dump of pg_dump (.sql), up to {max} GB. It is kept {days} days in the workspace, then deleted by itself: from its row you make a staging or a new instance. A pg_dump of the custom format (.dump) is not taken: make a plain one.") | tojson }},
+    upSays: {{ _("An Odoo backup .zip (as Odoo's database manager makes it: dump.sql, filestore, manifest.json) or a plain SQL dump of pg_dump (.sql), up to {max} GB. From its row you make a staging or a new instance. A pg_dump of the custom format (.dump) is not taken: make a plain one.") | tojson }},
+    // where it goes off site (AD-016 §16.8): the server's default destination, or nowhere (it is never refused for it)
+    upOffsite: {{ _("It stays {days} days on this server and an encrypted copy goes to {dest}, its default destination; then both are deleted by themselves.") | tojson }},
+    upOffsiteHidden: {{ _("It stays {days} days on this server and an encrypted copy goes off site; then both are deleted by themselves.") | tojson }},
+    upNoDefault: {{ _("No default destination on {server}: the file stays here only, {days} days.") | tojson }},
+    upNoDefaultHidden: {{ _("No copy off site: the file stays here only, {days} days.") | tojson }},
+    upNoDefaultTitle: {{ _("An admin of the server chooses its default destination (Settings › Backup destinations): the uploads go there from then on") | tojson }},
     upHere: {{ _("This machine") | tojson }}, upAsking: {{ _("asking…") | tojson }},
     upOlder: {{ _("an older OmniaCLI: update it to upload there from here") | tojson }},
     upUpdate: {{ _("Update OmniaCLI on {name}…") | tojson }},
@@ -309,7 +319,10 @@
     upResumed: {{ _("Resumed from {sent}") | tojson }},
     upTooBig: {{ _("The file is {size}: at most {max} GB") | tojson }},
     upNoRoom: {{ _("The file is {size}, {free} free there") | tojson }},
-    upDone: {{ _("Uploaded: {file} · Odoo {odoo} · database {database} · {files} · {size}. Kept {days} days.") | tojson }},
+    upDone: {{ _("Uploaded: {file} · Odoo {odoo} · database {database} · {files} · {size}. It stays until {date}, here only.") | tojson }},
+    upDoneCopy: {{ _("Uploaded: {file} · Odoo {odoo} · database {database} · {files} · {size}. It stays until {date}; the copy in {dest} is under way.") | tojson }},
+    upDoneCopyHidden: {{ _("Uploaded: {file} · Odoo {odoo} · database {database} · {files} · {size}. It stays until {date}; the copy off site is under way.") | tojson }},
+    upCopyJob: {{ _("Opens the job of the copy off site") | tojson }}, upCopyJobWord: {{ _("its job") | tojson }},
     upStopped: {{ _("Stopped: choose the same file again to go on from where it stopped.") | tojson }},
     upFailed: {{ _("The upload stopped: {why}. Choose the same file again to go on from where it stopped.") | tojson }},
   };
@@ -345,6 +358,11 @@
       return el("td", {}, el("strong", {title: fill(T.uploadedTitle, {ws: r.workspace, date: dateOnly(r.expires)})}, r.label),
         el("span", {class: "badge info"}, T.uploadedWord),
         !SERVER_COLUMN && r.version ? el("span", {class: "badge"}, r.version) : null);
+    }
+    // a database uploaded to a workspace of a machine that does not answer: its copy off site (AD-016 §16.8)
+    if (r.uploaded) {
+      return el("td", {}, el("strong", {title: fill(T.uploadedStopped, {ws: r.workspace})}, r.label),
+        el("span", {class: "badge info"}, T.uploadedWord));
     }
     const tab = `${r.base}/servers/${encodeURIComponent(r.server)}${r.role === "test" ? "?view=test" : ""}#backups`;
     return el("td", {}, el("a", {href: tab, title: T.tab}, el("strong", {}, r.label)),
@@ -568,7 +586,9 @@
   });
 
   async function removeBackup(r) {
-    const question = r.imported ? T.removeUploadedQ.replace("{file}", r.file)
+    const copied = ((r.places || {}).offsite || []).some((p) => p.state !== "unknown");
+    // an uploaded file: Delete takes its copy off site too, no box (UX-016 §9.5: it is the file of who uploaded it)
+    const question = r.imported ? (copied ? T.removeUploadedBothQ : T.removeUploadedQ).replace("{file}", r.file)
       : fill(r.here === false ? T.removeOffQ : T.removeQ, {name: r.label, when: whenText(r.time)});
     // the copy off site only with the box, never ticked by itself, for an admin of the machine (UX-016 §10)
     const there = ((r.places || {}).offsite || []).filter((p) => p.state === "present");
@@ -911,7 +931,15 @@
     const t = upTarget(), places = (t && t.places) || {};
     upWs.replaceChildren(...(places.workspaces || []).map((w) =>
       el("option", {value: w.name, title: w.why || null}, w.why ? fill(T.upCannotHold, {name: w.label, why: w.why}) : w.label)));
-    $("up-says").textContent = fill(T.upSays, {max: Math.round((places.max_size || 0) / 2 ** 30) || 50, days: places.keep_days || 7});
+    $("up-says").textContent = fill(T.upSays, {max: Math.round((places.max_size || 0) / 2 ** 30) || 50});
+    // where it goes off site: the default of that server (its name hidden from a workspace's people), or here only
+    // (an OmniaCLI older than AD-016 slice 7 says nothing of it: no line)
+    const off = places.offsite, days = places.keep_days || 30, says = $("up-offsite");
+    says.hidden = !t || !t.places || !("offsite" in places);
+    says.className = off ? "muted" : "warn-line";
+    says.title = off ? "" : T.upNoDefaultTitle;
+    says.textContent = off ? (off.hidden ? fill(T.upOffsiteHidden, {days}) : fill(T.upOffsite, {days, dest: off.destination}))
+      : places.server ? fill(T.upNoDefault, {days, server: places.server}) : fill(T.upNoDefaultHidden, {days});
     upReady();
   }
   function upReady() {
@@ -998,8 +1026,14 @@
     upMachine.disabled = upWs.disabled = upFile.disabled = true;
     try {
       upResult = {...await sendFile(t, ws, file, upAbort.signal), target: t};
-      upDone.textContent = fill(T.upDone, {file: upResult.file, odoo: upResult.odoo, database: upResult.database || "?",
-        files: upResult.filestore ? T.withFiles : T.withoutFiles, size: sizeText(upResult.size), days: upResult.keep_days});
+      const copy = upResult.offsite;
+      const said = {file: upResult.file, odoo: upResult.odoo, database: upResult.database || "?",
+        files: upResult.filestore ? T.withFiles : T.withoutFiles, size: sizeText(upResult.size),
+        date: upResult.expires ? dateOnly(upResult.expires) : "", dest: copy ? copy.destination : ""};
+      upDone.replaceChildren(fill(!copy ? T.upDone : copy.hidden || !copy.destination ? T.upDoneCopyHidden : T.upDoneCopy, said));
+      if (copy && copy.job) {
+        upDone.append(" ", el("a", {href: `${t.base}/jobs/${encodeURIComponent(copy.job)}`, title: T.upCopyJob}, T.upCopyJobWord));
+      }
       upDone.hidden = false; upNext.hidden = false;
       progress(file.size, file.size);
       load(MACHINES.find((m) => m.link === t.link));
