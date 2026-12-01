@@ -186,11 +186,12 @@ async def test_the_checks_accept_odoo_12(helper, monkeypatch, tmp_path):  # noqa
 
 def test_odoo_12_does_not_update_the_changed_modules_by_itself():
     """click-odoo-update needs Python 3.7, odoo:12.0 has 3.5: the update says it in the job and ends well, the pull
-    or the restore goes on (the modules are updated by name); after a pull and a zero-downtime update alike."""
-    for name in ("update", "next-update"):
+    or the restore goes on (the modules are updated by name); a zero-downtime update ends with its own code (the
+    review of 01/12/2026: it may not switch to a second Odoo on modules not updated)."""
+    for name, code in (("update", 0), ("next-update", composehelper.OLD_PYTHON_EXIT)):
         script = composehelper.SCRIPTS[name]
         guard = "python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' || "
-        assert guard + '{ echo "' + composehelper.OLD_PYTHON + '" >&2; exit 0; }' in script
+        assert guard + '{ echo "' + composehelper.OLD_PYTHON + f'" >&2; exit {code}; }}' in script
         assert script.index(guard) < script.index("click-odoo-update -d")
     assert "(Odoo 12)" in composehelper.OLD_PYTHON and "update them by name" in composehelper.OLD_PYTHON
 

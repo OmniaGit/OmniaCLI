@@ -1657,6 +1657,10 @@ def remote_spec(value) -> dict:
     password = str(value.get("password") or "")
     if not REMOTE_PASSWORD.fullmatch(password):
         raise HelperError("the password of the role: 8 to 128 of letters, digits and _.~!@#%^&*+=:,/- (no blank, quote or $)")
+    if password.startswith("-"):
+        # the official images' entrypoint gives it to wait-for-psql.py as --db_password <password> (lab5, 01/12/2026)
+        raise HelperError("the password of the role may not start with -: the images of Odoo give it to their "
+                          "entrypoint as an argument, which would read it as an option")
     ca = str(value.get("ca") or "").strip()
     lines = ca.splitlines()
     if (len(ca) > REMOTE_CA_MAX or not lines or lines[0] != "-----BEGIN CERTIFICATE-----"

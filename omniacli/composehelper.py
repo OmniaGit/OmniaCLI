@@ -592,7 +592,10 @@ TOOLS_PATH = (f'p={TOOLS_MOUNT}; '
               f"the Python of this image is older than 3.8 and OmniaCLI's tools have no "
               f'{TOOLS_PY37}/ for it: install the package again" >&2; }}; '
               "python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' || "
-              f'{{ echo "{OLD_PYTHON}" >&2; exit 0; }}; export PYTHONPATH="$p"; ')
+              f'{{ echo "{OLD_PYTHON}" >&2; exit {{old_exit}}; }}; export PYTHONPATH="$p"; ')
+# the update without stopping (next-update) on such a Python ends with its own code: the second Odoo would serve
+# the new code on modules not updated, so zerodowntime.py switches nothing and says to update them by name
+OLD_PYTHON_EXIT = 3
 # an Odoo before 16 has no odoo db nor odoo neutralize in its command line: odoo/legacy_db.py does what they
 # do, with the image's python3, its text in OMNIACLI_LEGACY (an Odoo before 12 is refused)
 ODOO_DB_FROM = 16
@@ -647,7 +650,8 @@ SCRIPTS = {
                       'cat > "$f"; odoo db load --force "$1" "$f"',
     "load-neutralize": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                                  'cat > "$f"; odoo db load --force --neutralize "$1" "$f"',
-    "update": ODOO_DB + CRONS_BEFORE + TOOLS_PATH + f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1"; '
+    "update": ODOO_DB + CRONS_BEFORE + TOOLS_PATH.replace("{old_exit}", "0")
+              + f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1"; '
               + CRONS_AFTER,
     # no outgoing mail, no scheduled actions (Odoo 16 and later)
     "neutralize": ODOO_DB + 'exec odoo neutralize -d "$1"',
@@ -734,7 +738,7 @@ SCRIPTS = {
     "mail-inbox": ODOO_DB + 'exec odoo shell -d "$1" --no-http --log-level=critical',
     # an update without stopping: the changed modules of the new code (its addons path, $2), in a container of
     # its own, while the instance's Odoo keeps serving
-    "next-update": ODOO_DB + CRONS_BEFORE + TOOLS_PATH
+    "next-update": ODOO_DB + CRONS_BEFORE + TOOLS_PATH.replace("{old_exit}", str(OLD_PYTHON_EXIT))
                    + f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1" --addons-path "$2"; ' + CRONS_AFTER,
     "pip-requirements": 'f="/mnt/customer-addons/$1/requirements.txt"; if [ -f "$f" ]; then '
                         'exec python3 -m pip install --user --break-system-packages --disable-pip-version-check '
