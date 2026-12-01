@@ -377,3 +377,15 @@ async def test_the_copy_job_never_names_where_the_machines_destination_is(worksp
     raw = (await client.get(f"/api/jobs/{copy['id']}", headers=basic("mario"))).text
     for word in (NAME, "copies/odoo", user, str(rclone["root"]), SECRET):
         assert word not in raw, (word, raw[:600])
+
+
+def test_a_setting_inside_a_host_leaves_no_part_of_it():
+    """The review of 06f5dc1: one regex alternation matched the user «abc» at the start of «abcd.example.com» and left
+    «d.example.com»; every word becomes a sentinel the longest first, then the sentinel the name."""
+    dest = destinations.parse_destination("vault", {
+        "kind": "sftp", "path": "copies", "settings": {"host": "bcd.example.com", "user": "abc", "pass": SECRET},
+        "key": pullcrypto.new_key()})
+    said = destinations.hidden("sftp://abc@abcd.example.com/copies", dest, destinations.OF_THE_SERVER)
+    for word in ("abc", "bcd", "example", "copies", "vault"):
+        assert word not in said, said
+    assert destinations.hidden("on vault", dest) == "on vault"
