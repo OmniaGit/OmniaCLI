@@ -19,6 +19,8 @@ ARG OPENERP_SHA256=d7ca0b701f50827a260c2156f25d029b319c3392f35a578e07573941a8f3d
 # the newest client of stretch's archive: 14.5 (15 only as a beta), and its libpq (stretch's own 9.6
 # cannot authenticate with SCRAM, the default of PostgreSQL 14 and later)
 ARG PG_MAJOR=14
+# the fingerprint of the PostgreSQL Debian Repository's key (www.postgresql.org/download/linux/debian)
+ARG PGDG_FINGERPRINT=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 ARG PG_CLIENT=14.5-1.pgdg90+1
 
 RUN set -eux; \
@@ -27,7 +29,16 @@ RUN set -eux; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends apt-transport-https ca-certificates curl gnupg; \
     echo "deb https://apt-archive.postgresql.org/pub/repos/apt stretch-pgdg-archive main" \
         > /etc/apt/sources.list.d/pgdg.list; \
-    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor > /etc/apt/trusted.gpg.d/pgdg.gpg; \
+    curl -fsSL -o /tmp/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc; \
+    # the key of PostgreSQL's archive taken by its fingerprint only, read in a keyring of its own (stretch's gpg
+    # 2.1 has neither --show-keys nor --import-options show-only)
+    export GNUPGHOME="$(mktemp -d)"; \
+    gpg --batch --quiet --import /tmp/pgdg.asc; \
+    found="$(gpg --batch --with-colons --fingerprint | awk -F: '$1 == "fpr" {print $10; exit}')"; \
+    test "$found" = "$PGDG_FINGERPRINT"; \
+    rm -rf "$GNUPGHOME"; unset GNUPGHOME; \
+    gpg --dearmor < /tmp/pgdg.asc > /etc/apt/trusted.gpg.d/pgdg.gpg; \
+    rm -f /tmp/pgdg.asc; \
     apt-get -o Acquire::Check-Valid-Until=false update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         "libpq5=$PG_CLIENT" "postgresql-client-$PG_MAJOR=$PG_CLIENT" \

@@ -279,7 +279,7 @@ async def test_the_zero_downtime_update_of_odoo_12_says_to_update_by_name(zd):  
 def test_the_key_of_postgresql_s_archive_is_pinned():
     docker = (STAGED / "Dockerfile").read_text()
     assert "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8" in docker
-    assert "--with-colons --show-keys" in docker and 'test "$found" = "$PGDG_FINGERPRINT"' in docker
+    assert "--with-colons --fingerprint" in docker and 'test "$found" = "$PGDG_FINGERPRINT"' in docker
 
 
 def test_a_remote_password_that_starts_with_a_dash_is_refused():
