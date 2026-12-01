@@ -204,8 +204,10 @@ async def test_dry_run_then_restore(restoring, client, env, tmp_path):
     # no instance of the template yet: Odoo's own modules are not known
     plan = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme")
     assert plan["dry_run"] and plan["odoo"] == "20.0" and plan["installed_modules"] == 4
+    # neutralized and no staging: a neutralized copy, its mail caught as a staging's (UX-019)
     assert plan["new_instance"] == {"workspace": "acme", "server": "acme-acme-prod", "template": "odooplm-20",
-                                    "neutralize": True, "staging_of": None, "mail_caught": False}
+                                    "neutralize": True, "staging_of": None, "mail_caught": True,
+                                    "kind": "neutralized_copy"}
     missing = plan["missing_modules"]
     assert missing["in_oca"] == [{"repository": "web", "url": "https://github.com/OCA/web.git", "branch": "20.0",
                                   "modules": ["web_responsive"]}]
@@ -273,6 +275,7 @@ async def test_a_staging_of_a_production(restoring, client, env):
     folder.mkdir(parents=True)
     backup_zip(folder / "acme.zip", {"base": "installed"})
     made = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme", name="main",
+                      neutralize=False,
                       dry_run=False, allow_missing=True, wait_seconds=30)
     assert made["job"]["status"] == "success", made
     answer = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme",
@@ -292,6 +295,7 @@ async def test_a_staging_has_the_modules_of_its_production(restoring, client, en
     folder.mkdir(parents=True)
     backup_zip(folder / "acme.zip", {"base": "installed", "web": "installed", "web_responsive": "installed"})
     made = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme", name="main",
+                      neutralize=False,
                       dry_run=False, add_repositories=True, allow_missing=True, wait_seconds=30)
     assert made["job"]["status"] == "success", made
     # the production's clone of web, a git repository with its remote

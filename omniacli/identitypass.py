@@ -98,7 +98,8 @@ def snapshot(workspaces: dict, names: list[str], people_of, token_info: dict, re
                      "roles": {r: sorted(c) for r, c in ws.roles.items()},
                      "member_servers": {m: sorted(v) for m, v in ws.member_servers.items() if m in mine},
                      "token_people": {t: p for t, p in ws.token_people.items() if p in mine},
-                     "tokens": {t: {"role": d["role"], "ci": bool(d["ci"]), "servers": sorted(d.get("servers") or ())}
+                     "tokens": {t: {"role": d["role"], "ci": bool(d["ci"]), "servers": sorted(d.get("servers") or ()),
+                                    "neutralized_only": bool(d.get("neutralized_only"))}
                                 for t, d in sorted(token_info.items()) if d.get("workspace") == name}}
     return {"revision": int(revision), "workspaces": out}
 

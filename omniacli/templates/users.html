@@ -120,10 +120,11 @@
   <table data-list="tokens" class="users-table">
     <tr><th scope="col">{{ _("Token") }}</th><th scope="col">{{ _("Level") }}</th><th scope="col"></th></tr>
     {% for t in tokens %}
-    <tr data-token="{{ t.name }}" {{ item(t.name ~ " " ~ t.role) }} data-role="{{ t.role }}" data-ci="{{ '1' if t.ci }}" data-servers="{{ t.servers | join(', ') }}">
+    <tr data-token="{{ t.name }}" {{ item(t.name ~ " " ~ t.role) }} data-role="{{ t.role }}" data-ci="{{ '1' if t.ci }}" data-servers="{{ t.servers | join(', ') }}" data-neutralized-only="{{ '1' if t.neutralized_only }}">
       <td><strong>{{ t.name }}</strong>{% if t.fixed %} <span class="badge" title="{{ _('It is changed in the main configuration file of the machine, not from here') }}">{{ _("main config") }}</span>{% endif %}
         {% if t.workspace %} <a class="badge info" href="{{ prefix }}/workspaces/{{ t.workspace }}#mcp-tokens" title="{{ _('It sees only this workspace: opens it') }}">{{ _("workspace {name}", name=t.workspace) }}</a>{% endif %}
         {% if t.ci %} <span class="badge warn" title="{{ _('A token of a CI: it never acts on a production, which is updated by hand only') }}">CI</span>{% endif %}
+        {% if t.neutralized_only %} <span class="badge warn" title="{{ _('Every instance this token makes or loads from a backup or from a copy of a link is neutralized: neutralize=false is refused (403).') }}">{{ _("Neutralized only") }}</span>{% endif %}
         {% if t.servers %}<span class="small-note">{{ _("only {names}", names=t.servers | join(", ")) }}</span>{% endif %}</td>
       <td>{{ levels.get(t.role, t.role) }}</td>
       <td><div class="actions" style="margin: 0; justify-content: flex-end">
@@ -174,8 +175,9 @@
       <label for="id-password" data-for-password>{{ _("Password") }}</label>
       <div data-for-password><input type="password" id="id-password" autocomplete="new-password" minlength="{{ min_password }}">
         <span class="muted field-help" id="id-password-help"></span></div>
-      <span class="label" data-for-token>CI</span>
-      <div data-for-token class="id-ways"><label title="{{ _('A production is updated by hand only: a CI token never starts, stops, updates, backs up, hands over nor moves one, whatever its level') }}"><input type="checkbox" id="id-ci"> {{ _("A token of a CI: never on a production") }}</label></div>
+      <span class="label" data-for-token>{{ _("Limits") }}</span>
+      <div data-for-token class="id-ways"><label title="{{ _('A production is updated by hand only: a CI token never starts, stops, updates, backs up, hands over nor moves one, whatever its level') }}"><input type="checkbox" id="id-ci"> {{ _("A token of a CI: never on a production") }}</label>
+        <label title="{{ _('Every instance this token makes or loads from a backup or from a copy of a link is neutralized: neutralize=false is refused (403).') }}"><input type="checkbox" id="id-neutralized-only"> {{ _("Only neutralized copies") }}</label></div>
       <label for="id-servers" data-for-token>{{ _("Servers") }}</label>
       <div data-for-token><input type="text" id="id-servers" autocomplete="off" list="id-server-names" placeholder="{{ _('all') }}">
         <datalist id="id-server-names">{% for n in server_names %}<option value="{{ n }}"></option>{% endfor %}</datalist>
@@ -306,7 +308,7 @@
   const customer = () => kind === "users" && !editing && $("id-role").value === "workspace";
   const values = () => JSON.stringify([$("id-name").value.trim(), $("id-role").value, $("id-password").value,
                                        $("id-workspace").value, $("id-ws-role").value, way(), $("id-ci").checked,
-                                       $("id-servers").value]);
+                                       $("id-neutralized-only").checked, $("id-servers").value]);
   function layout() {
     const users = kind === "users", isNew = users && !editing, typed = !isNew || way() === "password";
     for (const el of dialog.querySelectorAll("[data-for-customer]")) el.hidden = !customer();
@@ -342,7 +344,8 @@
     $("id-role-help").textContent = own ? T.ownRole : (K.roleHelp || "");
     dialog.querySelector('input[name="id-way"][value="invite"]').checked = true;
     $("id-password").value = ""; if ($("id-email")) $("id-email").value = "";
-    $("id-ci").checked = !!(row && row.dataset.ci); $("id-servers").value = row && kind === "tokens" ? row.dataset.servers : "";
+    $("id-ci").checked = !!(row && row.dataset.ci); $("id-neutralized-only").checked = !!(row && row.dataset.neutralizedOnly);
+    $("id-servers").value = row && kind === "tokens" ? row.dataset.servers : "";
     $("id-password-help").textContent = T.atLeast.replace("{count}", MIN) + (row ? "; " + T.keep : "");
     $("id-save").textContent = row ? T.save : K.create;
     $("id-save-wrap").title = $("id-save").title = row ? K.saveHelp : K.createHelp;
@@ -369,7 +372,8 @@
     } else {
       const body = {name, role: $("id-role").value};
       if (kind === "users") Object.assign(body, {password: invite ? "" : $("id-password").value, invite, email});
-      if (kind === "tokens") Object.assign(body, {ci: $("id-ci").checked, servers: $("id-servers").value});
+      if (kind === "tokens") Object.assign(body, {ci: $("id-ci").checked, neutralized_only: $("id-neutralized-only").checked,
+                                                  servers: $("id-servers").value});
       if (!editing) body.new = true;
       data = await post(kind + "/save", body, $("id-error"));
     }

@@ -21,7 +21,8 @@
     <tr {{ item(row.text) }} data-server="{{ row.name }}" data-href="{{ page }}" class="click-row{{ ' staging-row' if row.parent }}"{% if row.parent %} data-parent="{{ row.parent }}"{% endif %}
         title="{{ _('Open its page: its environments, backups, log') }}">
       <td>{% if row.parent %}<span class="staging-mark" aria-hidden="true">↳</span>{% endif %}<a href="{{ page }}"><strong>{{ host(row.web.get("production"), row.label) }}</strong></a>
-        {% if row.parent %}<span class="badge info" title="{{ _("Staging of {name}", name=row.parent) }}">{{ _("Staging") }}</span>{% else %}<span class="badge ok">{{ _("Production") }}</span>{% endif %}
+        {% if row.kind == "neutralized_copy" %}<span class="badge info" title="{{ _('A copy restored from a backup and neutralized: no scheduled actions, its outgoing mail does not leave. It is not a production.') }}">{{ _("Neutralized copy") }}</span>
+        {% elif row.parent %}<span class="badge info" title="{{ _("Staging of {name}", name=row.parent) }}">{{ _("Staging") }}</span>{% else %}<span class="badge ok">{{ _("Production") }}</span>{% endif %}
         {% if host(row.web.get("production"), row.label) != row.label %}<span class="muted row-name hide-sm">{{ row.label }}</span>{% endif %}
         <span class="job-busy" data-link="{{ row.link }}" data-busy="{{ row.name }}/production" hidden></span></td>
       <td>{% if row.down %}<span class="state-dot unknown" title="{{ row.down }}">{{ row.down }}</span>{% else %}{{ state(row.state.get("production"), row.busy.get("production")) }}{% endif %}</td>

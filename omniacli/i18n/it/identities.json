@@ -68,6 +68,7 @@
  "What happens": "Cosa succede",
  "Workspace {name}": "Workspace {name}",
  "Workspaces": "Workspace",
+ "only neutralized copies: {names}": "solo copie neutralizzate: {names}",
  "renamed": "rinominata",
  "the identities of the linked machines' workspaces imported here (AD-018)": "le identità dei workspace delle macchine collegate importate qui (AD-018)",
  "the package of identities is refused: the grant {grant} is one of this panel's or of another import's": "il pacchetto delle identità è rifiutato: l'autorizzazione {grant} è una di questo pannello o di un altro import",

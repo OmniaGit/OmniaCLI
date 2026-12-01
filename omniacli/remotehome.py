@@ -74,6 +74,8 @@ class Token:
     role: str
     ci: bool
     grant: dict | None = None
+    # a token of neutralized copies only (UX-019), carried with its mark of a CI
+    neutralized_only: bool = False
 
 
 @dataclass
@@ -216,7 +218,7 @@ def served(imports: dict, homes: dict, here_workspaces, here_users) -> Served:
                         if found is not None:
                             grant = {**found, "capabilities": sorted(set(found["capabilities"]) & level)}
                 out.tokens[info["hash"]] = Token(token, token_back.get(token, token), link, ws, role,
-                                                 bool(info.get("ci")), grant)
+                                                 bool(info.get("ci")), grant, bool(info.get("neutralized_only")))
     return out
 
 
@@ -252,7 +254,7 @@ def scope_of(person: Person | Token, first: str, provider: str, members: dict) -
     if isinstance(person, Token):
         return {"ws": person.workspace, "person": person.there, "kind": "token", "role": person.role,
                 "grant": person.grant, "members": members.get(person.workspace, []), "provider": provider,
-                "ci": person.ci}
+                "ci": person.ci, "neutralized_only": person.neutralized_only}
     spaces = dict(person.workspaces)
     grants = dict(person.grants)
     first = first if first in spaces else person.workspaces[0][0]
