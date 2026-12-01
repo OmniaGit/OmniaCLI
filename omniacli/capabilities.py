@@ -243,6 +243,8 @@ ROUTES = {
         ("POST", "/api/workspaces/{workspace}/github/repositories"), ("POST", "/api/workspaces/{workspace}/github/branches"),
         ("POST", "/api/workspaces/{workspace}/repositories/add"), ("POST", "/api/workspaces/{workspace}/repositories/remove"),
         ("POST", "/api/workspaces/{workspace}/git-key"),
+        # «Add a repository» by a token (MCP's add_repository)
+        ("POST", "/api/v1/instances/{server}/repositories"),
         ("GET", "/api/servers/{server}/modules"), ("GET", "/api/servers/{server}/modules/catalog"),
         ("GET", "/api/servers/{server}/modules/plan"), ("GET", "/api/servers/{server}/{role}/modules"),
         ("POST", "/api/servers/{server}/{role}/modules/install"), ("POST", "/api/servers/{server}/modules/upload"),
@@ -294,7 +296,9 @@ TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page":
          "upload_backup": "restore", "restore_new_instance": "restore", "restore_into_production": "restore",
          # production copied to test: a neutralized copy of it beside it, as a staging is (a developer's, MCP and the
          # REST API; the server page's button is an admin's, RESTORING_ACTIONS); a branch of test: its code
-         "copy_production_to_test": "stagings", "switch_test_branch": "code"}
+         "copy_production_to_test": "stagings", "switch_test_branch": "code",
+         # «Add a repository»: the dialog's capability
+         "add_repository": "modules"}
 
 
 # the MCP tools that make something in the workspace as a whole (a new instance): not for a token limited to

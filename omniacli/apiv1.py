@@ -52,6 +52,8 @@ V1_WORKSPACE_TOOLS = {
     ("POST", "/api/v1/instances/{server}/production/restore"): ("restore_into_production",),
     ("POST", "/api/v1/instances/{server}/test/copy-production"): ("copy_production_to_test",),
     ("POST", "/api/v1/instances/{server}/test/repositories/{repository}/branch"): ("switch_test_branch",),
+    # a repository added to an instance, as «Add a repository» (Carlo, 01/12/2026)
+    ("POST", "/api/v1/instances/{server}/repositories"): ("add_repository",),
     # where an instance's backups go off site (AD-016 §16.1): the default of the server or a destination it may use
     ("GET", "/api/v1/instances/{server}/{role}/destination"): ("instance_destination",),
     ("POST", "/api/v1/instances/{server}/{role}/destination"): ("set_instance_destination",),
@@ -325,6 +327,16 @@ class CopyToTestBody(_Model):
 
 class BranchBody(_Model):
     branch: str = Field("", description="The branch of the repository's remote test follows from now")
+
+
+class AddRepositoryBody(_Model):
+    url: str = Field(description="The repository's address: https://host/org/repo.git (no user or token in it: the "
+                                 "git credentials of the host) or git@host:org/repo.git (its deploy key)")
+    branch: str = Field(description="The branch production follows (and test, without test_branch)")
+    test_branch: str = Field("", description="Another branch for test; empty: the same as production's")
+    name: str = Field("", description="The repository's folder in the instance; empty: the last part of the address")
+    confirm: Optional[str] = Field(None, description="The server's name, given once the token's owner agreed: required "
+                                                     "on a production (not on a staging)")
 
 
 class ConfirmBody(_Model):
