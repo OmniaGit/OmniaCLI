@@ -283,3 +283,121 @@ def test_check_repository_is_unchanged():
     assert workspaceops.REPOSITORY_URL.fullmatch("https://127.0.0.1:8443/acme/custom.git")
     workspaceops.check_repository("custom", "https://127.0.0.1:8443/acme/custom.git", "17.0")
 
+
+# --- the review of 5a043e9..936c550 ----------------------------------------------------------------------------
+
+# every form of an address with a credential in it: an ssh user with a token, a token with a / in it, another scheme
+WITH_SECRET = (f"ssh://git:{SECRET}@github.com/acme/custom.git", f"https://bot:{SECRET}/x{SECRET}@github.com/a/b.git",
+               f"ftp://u:{SECRET}@github.com/acme/custom.git", f"https://bot:{SECRET}@github.com/acme/custom.git",
+               f"bot:{SECRET}@github.com:acme/custom.git")
+
+
+async def test_no_secret_in_a_refusal_whatever_the_form(instance, client):
+    admin_mcp = await token_headers(client, "boss", "admin")
+    admin = await token(client, "boss2", "admin")
+    for url in WITH_SECRET:
+        refused = await call(client, "add_repository", headers=admin_mcp, **good(confirm="acme-main", url=url))
+        assert "error" in refused and SECRET not in refused["error"] and "no user or token" in refused["error"], \
+            (url, refused)
+        resp = await client.post(ROUTE, headers=admin, json={"url": url, "branch": "17.0", "confirm": "acme-main"})
+        assert resp.status_code == 400 and SECRET not in resp.text, (url, resp.text)
+        # the dialog the same
+        resp = await client.post("/api/workspaces/acme/repositories/add", headers=post_as("mario"), json={
+            "server": "acme-main", "url": url, "branch": "17.0"})
+        assert resp.status_code == 400 and SECRET not in resp.text and "no user or token" in resp.text, url
+    assert untouched(instance)
+    # the plain forms of ssh are still addresses
+    for url in ("git@github.com:acme/x.git", "ssh://git@gitlab.example.com:2222/acme/x.git"):
+        workspaceops.check_repository("x", url, "17.0")
+
+
+def test_check_repository_never_says_a_credential_back():
+    for url in WITH_SECRET:
+        with pytest.raises(workspaceops.JobFailed, match="not the address") as found:
+            workspaceops.check_repository("custom", url, "17.0")
+        assert SECRET not in str(found.value), url
+
+
+def recorded_options(monkeypatch) -> list:
+    seen = []
+    recorded = workspaceops.clone
+
+    async def clone(job, ws, inst, role, name, url, branch, git_options=()):
+        seen.append(tuple(git_options))
+        return await recorded(job, ws, inst, role, name, url, branch, git_options)
+    monkeypatch.setattr(workspaceops, "clone", clone)
+    return seen
+
+
+async def test_a_token_clones_with_its_own_credentials_only(instance, client, env, monkeypatch):
+    """A token never reads a repository with what the machine holds for other customers: no git helper of the
+    machine, no ssh (the machine's git key and the deploy keys are kept by address, not by workspace), only the
+    instance's or its workspace's own credentials, or none (a public repository). The dialog as before."""
+    settings = instance["settings"]
+    # the machine's git key and a deploy key of another customer's repository, made on the Addons tab
+    for key in (gitcredentials.git_key(settings.credentials_file),
+                gitcredentials.deploy_key(settings.credentials_file, "git@github.com:beta/private.git")):
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text("key")
+    seen = recorded_options(monkeypatch)
+    admin = await token_headers(client, "boss", "admin")
+    for url in ("git@github.com:beta/private.git", "ssh://git@github.com/beta/private.git"):
+        refused = await call(client, "add_repository", headers=admin, **good(confirm="acme-main", url=url))
+        assert "over https" in refused["error"], refused
+    assert seen == [] and untouched(instance)
+    # https with the workspace's credentials (github.com): its store, the machine's helpers and ssh switched off
+    answer = await call(client, "add_repository", headers=admin, **good(confirm="acme-main", wait_seconds=30))
+    assert answer["status"] == "success", answer
+    assert seen
+    for options in seen:
+        text = " ".join(options)
+        assert options[:2] == ("-c", "credential.helper=") and "credential.helper=store --file=" in text, options
+        assert "protocol.ssh.allow=never" in text and "core.sshCommand" not in text and "insteadOf" not in text
+    # no credentials of its own: none at all, never the machine's
+    gitcredentials.save(settings.credentials_file, {})
+    seen.clear()
+    answer = await call(client, "add_repository", headers=admin, **good(
+        confirm="acme-main", name="public", url="https://github.com/OCA/web.git", wait_seconds=30))
+    assert answer["status"] == "success", answer
+    assert seen and all(o[:2] == ("-c", "credential.helper=") and "store" not in " ".join(o) for o in seen), seen
+    # the dialog: a person's, as before (ssh with the keys of the Addons tab)
+    seen.clear()
+    resp = await client.post("/api/workspaces/acme/repositories/add", headers=post_as("mario"), json={
+        "server": "acme-main", "url": "git@github.com:beta/private.git", "branch": "17.0", "name": "private"})
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success" and any("core.sshCommand" in " ".join(o) for o in seen), (job, seen)
+
+
+@pytest.mark.skipif(not available(), reason="git http-backend is not installed")
+async def test_a_token_never_clones_with_the_machines_git_credentials(instance, client, env, tmp_path, monkeypatch):
+    """The real code path: the host's git server asks a user and a token; the machine's own git configuration has
+    them (a credential helper of the machine's user), the workspace has none. A token's clone gets nothing."""
+    settings = instance["settings"]
+    gitcredentials.save(settings.credentials_file, {})
+    root = tmp_path / "git-root"
+    (root / "beta").mkdir(parents=True)
+    remote = root / "beta" / "private.git"
+    sh("git", "init", "-q", "--bare", "-b", "17.0", str(remote))
+    seed = tmp_path / "seed"
+    sh("git", "clone", "-q", str(remote), str(seed))
+    commit(seed, "__init__.py", "", "another customer's")
+    sh("git", "push", "-q", "origin", "HEAD:17.0", cwd=seed)
+    monkeypatch.setattr(workspaceops, "clone", REAL_CLONE)
+    with GitServer(root, tmp_path / "certs", "integrator", SECRET) as git:
+        machine = tmp_path / "machine-git-credentials"
+        machine.write_text(f"https://integrator:{SECRET}@{git.host}\n")
+        machine.chmod(0o600)
+        config = tmp_path / "machine-gitconfig"
+        config.write_text(f"[credential]\n\thelper = store --file={machine}\n")
+        monkeypatch.setitem(ops._ENV, "GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setitem(ops._ENV, "GIT_SSL_CAINFO", str(git.ca))
+        admin = await token_headers(client, "boss", "admin")
+        answer = await call(client, "add_repository", headers=admin, server_name="acme-main",
+                            url=git.url("beta/private.git"), branch="17.0", confirm="acme-main", wait_seconds=60)
+        log = await call(client, "job_log", headers=admin, job_id=answer["id"])
+        asked = list(git.asked)
+    assert answer["status"] == "failed", (answer, log)
+    assert asked and not any(ok for _, ok in asked), asked
+    assert settings.servers["acme-main"].production.repositories == []
+    assert SECRET not in str(answer) and SECRET not in str(log)
+
