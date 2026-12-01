@@ -111,7 +111,7 @@ INDEX_FIELDS = ("rows", "sections", "total", "q", "machine", "machine_links", "l
 # constraint 1): app.server_context makes it with the live objects, server_model takes each one as plain values
 SERVER_FIELDS = (
     "environments", "denied", "from_link", "map_workspace", "login_as", "name_problems", "row_login_as", "stagings",
-    "is_admin_here", "move", "addresses", "mail_capture", "mail_inbox", "mail_old_odoo", "mail_domain",
+    "is_admin_here", "move", "addresses", "mail_capture", "mail_inbox", "mail_old_odoo", "mail_domain", "instance_off",
     "is_developer_here", "shell_paths", "test_state", "pull_choices", "restore_file", "keep_deploys", "available",
     "manual_only", "restore_fields", "backup_fields", "server", "view", "instances", "buttons", "server_buttons",
     "dialogs", "core_groups", "settings_rows", "db_line", "replica_line", "machine_admin", "repo_status",
