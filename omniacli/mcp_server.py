@@ -2003,10 +2003,12 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
 
     @server.tool()
     async def restore_into_production(server_name: str, file: str, ctx: Context, backup_of: str = "",
-                                      confirm: str = "", wait_seconds: int = 0, idempotency_key: str = "") -> dict:
+                                      confirm: str = "", neutralize: bool = True, wait_seconds: int = 0,
+                                      idempotency_key: str = "") -> dict:
         """(admin token) Restore a database into the production of an existing
         instance of a workspace, as «Restore a backup» of its Backups tab does,
-        always neutralized (no scheduled actions, no outgoing mail): the
+        neutralized (no scheduled actions, no outgoing mail) unless
+        neutralize=false, refused to a token of neutralized copies only: the
         database it had is dropped. file: the name upload_backup answered (the
         workspace's import area), or with backup_of=<server> (or
         <server>/test) a backup of a server of the same workspace
@@ -2018,10 +2020,12 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         inst = acting(ctx, "restore_into_production", server_name, "production", confirm)
         if restores is None or "into" not in restores:
             raise ToolError("This OmniaCLI restores no database through MCP")
+        need_neutralized(ctx, neutralize, "restore_into_production")
         return await started_job(ctx, "restore_into_production", idempotency_key,
-                                 {"server_name": server_name, "file": file, "backup_of": backup_of},
-                                 lambda: restores["into"](inst, file, backup_of, bool(scope_of(ctx)), source_of(ctx)),
-                                 wait_seconds)
+                                 {"server_name": server_name, "file": file, "backup_of": backup_of,
+                                  "neutralize": neutralize},
+                                 lambda: restores["into"](inst, file, backup_of, bool(scope_of(ctx)), source_of(ctx),
+                                                          neutralize), wait_seconds)
 
     @server.tool()
     async def copy_production_to_test(server_name: str, ctx: Context, filestore: str = "share",

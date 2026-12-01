@@ -122,6 +122,29 @@ async def test_restore_into_production_by_rest(restored, client, env):
                for e in client.app.state.access_log.recent())
 
 
+async def test_restore_into_production_a_token_of_neutralized_copies(restored, client, env):
+    """A token marked «only neutralized copies» (UX-019): neutralize=false refused, by MCP and REST, in the access
+    log; neutralized it restores. Another admin token may ask neutralize=false."""
+    charles = await token(client, "charles", "admin", neutralized_only=True)
+    assert env["settings"].token_neutralized_only("charles")
+    refused = await call(client, "restore_into_production", headers={**HEADERS, **charles}, server_name="srv",
+                         file="acme.zip", confirm="srv", neutralize=False)
+    assert "neutralized_only: The token charles" in refused["error"] and restored == []
+    url = f"{V1}/instances/srv/production/restore"
+    error_of(await client.post(url, headers=charles, json={"file": "acme.zip", "confirm": "srv", "neutralize": False}),
+             403, "neutralized_only")
+    assert restored == []
+    assert sum("refused, neutralized copies only: restore_into_production" in e["detail"]
+               for e in client.app.state.access_log.recent()) == 2
+    answer = await call(client, "restore_into_production", headers={**HEADERS, **charles}, server_name="srv",
+                        file="acme.zip", confirm="srv", wait_seconds=30)
+    assert answer["status"] == "success" and restored[-1][2]["neutralize"] is True, answer
+    boss = await token_headers(client, "boss", "admin")
+    answer = await call(client, "restore_into_production", headers=boss, server_name="srv", file="acme.zip",
+                        confirm="srv", neutralize=False, wait_seconds=30)
+    assert answer["status"] == "success" and restored[-1][2]["neutralize"] is False, answer
+
+
 # --- 2. production copied to test ----------------------------------------------------------------------------
 
 

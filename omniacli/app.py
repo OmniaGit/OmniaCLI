@@ -4728,11 +4728,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job = submit_restore(instance, path, archive, options, backup_first, f"manual: {user}")
         return {"job": job.id}
 
-    def restore_into_production(inst: Instance, file: str, backup_of: str, scoped: bool, source: str):
+    def restore_into_production(inst: Instance, file: str, backup_of: str, scoped: bool, source: str,
+                                neutralize: bool = True):
         """MCP's restore_into_production and POST /api/v1/instances/{server}/production/restore: a database of
         the workspace's import area (upload_backup put it there) or a backup of a server of the workspace
         (backup_of: <server> or <server>/test) restored into the production of an instance of the workspace, as
-        «Restore a backup» does it (restore_refusal, submit_restore), always neutralized; a workspace's token
+        «Restore a backup» does it (restore_refusal, submit_restore), neutralized unless neutralize=False (refused
+        to a token of neutralized copies only by the callers: need_neutralized, neutralize_refused); a workspace's token
         gets a backup of the production first, as its admins on the pages. Who may (an admin's token, confirm =
         the server's name, never a CI's) is checked by the caller. The job; ActionRefused: why not."""
         if not inst.plugin.has_restore:
@@ -4760,11 +4762,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         archive, problem, _ = restore_refusal(inst, file, path, scoped)
         if problem:
             raise ActionRefused(problem)
-        # the choices of the dialog as it opens, neutralized whatever they say: a copy of an outside production
-        # never runs its scheduled actions nor sends its mail here
+        # the choices of the dialog as it opens, neutralized unless asked otherwise: a copy of an outside
+        # production never runs its scheduled actions nor sends its mail here
         options = {f.key: f.default for f in inst.plugin.restore_fields()}
         if "neutralize" in options:
-            options["neutralize"] = True
+            options["neutralize"] = bool(neutralize)
         return submit_restore(inst, path, archive, options, scoped, source)
 
     @app.post("/api/servers/{server}/{role}/archive")
@@ -34931,10 +34933,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @api_router.post(P + "/instances/{server}/production/restore", status_code=202, response_model=apiv1.Accepted,
                      summary="Restore a database into a production",
                      description="«Restore a backup» of the Backups tab on the production of an instance of a "
-                                 "workspace, always neutralized: its database is dropped and replaced by a file of "
+                                 "workspace, neutralized by default: its database is dropped and replaced by a file of "
                                  "the workspace's import area (MCP's upload_backup) or a backup of a server of the "
                                  "workspace (backup_of). A job. The production level, confirm = the server's name, "
-                                 "never a CI token; a workspace's token gets a backup of the production first.")
+                                 "never a CI token; a workspace's token gets a backup of the production first; "
+                                 "neutralize false refused to a token of neutralized copies only.")
     async def api_restore_into(request: Request, server: str = PathParam(description="The server's name"),
                                body: Optional[apiv1.RestoreIntoBody] = None,
                                idempotency_key: Optional[str] = IDEMPOTENCY_HEADER, me: Principal = Depends(api_token)):
@@ -34946,8 +34949,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if not me.can("admin"):
                 raise ApiError(403, "production_level_required", f"A restore into the production of {server} needs "
                                                                  f"a token with the role admin; this one is {me.role}")
+            refused = neutralize_refused(me, body.neutralize, "restore_into_production",
+                                         request.client.host if request.client else "")
+            if refused is not None:
+                raise refused
             return api_started(request, lambda: restore_into_production(inst, body.file, body.backup_of, me.scoped,
-                                                                        f"api: {me}"))
+                                                                        f"api: {me}", body.neutralize))
         return await api_once(request, me, idempotency_key, run)
 
     @api_router.post(P + "/instances/{server}/test/copy-production", status_code=202, response_model=apiv1.Accepted,
