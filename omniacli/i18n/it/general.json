@@ -205,6 +205,7 @@
  "Open the remote's <strong>Users</strong> page, section <strong>Links</strong>.": "Apri la pagina <strong>Utenti</strong> del remoto, sezione <strong>Collegamenti in entrata</strong>.",
  "Open tunnel": "Apri tunnel",
  "Open tunnels": "Tunnel aperti",
+ "OpenERP 6.1 (image built on the machine + PostgreSQL 14)": "OpenERP 6.1 (immagine costruita sulla macchina + PostgreSQL 14)",
  "Opened by": "Aperto da",
  "Opening…": "Apertura…",
  "Opens Odoo in a new tab as this user: their password is not read nor changed. The access log records who asked and as whom.": "Apre Odoo in una nuova scheda come questo utente: la sua password non viene letta né cambiata. Il registro degli accessi segna chi l'ha chiesto e come chi.",
