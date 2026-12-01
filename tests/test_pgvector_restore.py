@@ -176,7 +176,8 @@ async def test_a_new_instance_and_a_staging_from_a_file_with_vector(people, clie
     plan_it = (await client.get(PLAN.format(ws="acme") + "?file=ai.zip", headers={**ADMIN, "Accept-Language": "it"})).json()
     assert plan_it["pgvector"]["text"].endswith("la nuova istanza avrà PostgreSQL con pgvector")
     resp = await client.post(PLAN.format(ws="acme"), headers=POST,
-                             json={"server": "", "file": "ai.zip", "name": "main", "allow_missing": True})
+                             json={"server": "", "file": "ai.zip", "name": "main", "allow_missing": True,
+                                   "neutralize": False})
     assert resp.status_code == 200, resp.text
     job = await wait_job(client, resp.json()["job"])
     assert job["status"] == "success", job["lines"]
@@ -208,6 +209,7 @@ async def test_on_a_cluster_without_pgvector_the_plan_refuses(people, client, en
     assert plan["pgvector"]["problem"].startswith("The backup uses the extension vector of PostgreSQL, which the "
                                                   "machine's cluster does not have")
     resp = await client.post(PLAN.format(ws="acme"), headers=POST,
-                             json={"server": "", "file": "ai.zip", "name": "main", "allow_missing": True})
+                             json={"server": "", "file": "ai.zip", "name": "main", "allow_missing": True,
+                                   "neutralize": False})
     assert resp.status_code == 400 and "Database tab of the machine first" in resp.json()["error"]
     assert restoring["made"] == []

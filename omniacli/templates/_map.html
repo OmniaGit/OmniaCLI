@@ -277,6 +277,7 @@ window.OmniaMap = (function () {
          unknown: {{ _("state not read") | tojson }}, queued: {{ _("queued") | tojson }}, down: {{ _("does not answer") | tojson }}},
     busy: {{ _("in progress: {title}") | tojson }}, busyPlain: {{ _("in progress") | tojson }},
     test: {{ _("test") | tojson }}, staging: {{ _("Staging") | tojson }}, production: {{ _("Production") | tojson }},
+    copyWord: {{ _("Neutralized copy") | tojson }},
     names: {{ _("{n} names on the web") | tojson }}, oneName: {{ _("1 name on the web") | tojson }}, noName: {{ _("no name on the web yet") | tojson }},
     https: {{ _("HTTPS") | tojson }}, noHttps: {{ _("without HTTPS") | tojson }}, noDns: {{ _("DNS does not point here") | tojson }},
     unread: {{ _("HTTPS not read yet") | tojson }}, httpsDays: {{ _("HTTPS, {days} days") | tojson }},
@@ -796,7 +797,7 @@ window.OmniaMap = (function () {
     const st = instanceState(i), parts = [`${i.name}: ${st.word}`];
     if (i.version) parts.push(fill(T.panel.version, {version: i.version}));
     if (i.type === "staging") {
-      parts.push(T.staging + (i.created ? ", " + fill(T.copyOf, {date: dayText(i.created)}) : ""));
+      parts.push((i.kind === "neutralized_copy" ? T.copyWord : T.staging) + (i.created ? ", " + fill(T.copyOf, {date: dayText(i.created)}) : ""));
       if (whereOf(i, f)) parts.push(whereOf(i, f));
     }
     const test = i.envs && i.envs.production && i.envs.test;
