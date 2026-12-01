@@ -955,7 +955,10 @@ Fetta 8, «La prima domenica», sul ramo `ad016-s8-sunday` da `f8434d3` (fette 1
   - **La copia di un workspace verso la destinazione della macchina** (fetta 2) non nomina più dove sta: `ops.run`
     prende `redact`, applicato alla riga `$` e a ogni riga che rclone stampa; `destinations.rclone` lo passa;
     `upload` lo dà quando il job dice la destinazione come «una destinazione del server». Cartella, host, utente e
-    ogni impostazione diventano quel nome, anche nell'errore.
+    ogni impostazione diventano quel nome, anche nell'errore. Su lab4 (01/12/2026, un SFTP usa e getta con utente
+    `vaultkeeper` e cartella `vaultcopies`, un backup a mano di `acme-odoo`): la copia riuscita e quella fallita con
+    l'SFTP fermo («dial tcp una destinazione del server:22: … no route to host») hanno 0 volte l'indirizzo, l'utente,
+    la cartella e il nome della destinazione nel file del job.
   - **Una funzione sola**, `destinations.hidden` (con la fetta 7): le parole, il nome fra loro, dalla più lunga in un
     segnaposto, poi il segnaposto nel nome. Nessun pezzo resta di un host che contiene un'impostazione.
   - **La prova tiene l'istanza solo per il ripristino**: schedule, aggiornamenti e consegne non aspettano uno scarico.
