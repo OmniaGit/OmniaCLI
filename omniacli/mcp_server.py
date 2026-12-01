@@ -217,6 +217,8 @@ _WHO = contextvars.ContextVar("omniacli_mcp_who", default="")
 # its grant and its CI mark are the contextvars', not a token's of this machine
 _DELEGATED = contextvars.ContextVar("omniacli_mcp_delegated", default=False)
 _CI = contextvars.ContextVar("omniacli_mcp_ci", default=False)
+# such a token marked «only neutralized copies» by its home (UX-019): apiguard.neutralize_refusal
+_NEUTRAL = contextvars.ContextVar("omniacli_mcp_neutral", default=False)
 # a token of this machine limited to some servers (Settings › Users › API and AI assistants › Servers): the tools of
 # a whole workspace or of the machine (NOT_FOR_LIMITED) are not in its list
 _LIMITED = contextvars.ContextVar("omniacli_mcp_limited", default=False)
@@ -495,6 +497,12 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         found = inst.plugin.describe(inst)
         return {k: v for k, v in found.items() if k != "project"} if scope_of(ctx) else found
 
+    def kind_of(inst) -> str:
+        """production, test, staging or neutralized_copy (UX-019), as the pages and the REST API say it."""
+        if api.get("kind") is not None:
+            return api["kind"](inst)
+        return "test" if inst.role == "test" else "production"
+
     def service_of(ctx: Context, inst) -> str | None:
         service = inst.restart.service or None
         return None if scope_of(ctx) and str(service or "").startswith("/") else service
@@ -510,7 +518,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                 "instances": {
                     role: {**described(ctx, i), "restart": i.restart.type,
                            "service": service_of(ctx, i),
-                           "repositories": [r.name for r in i.repositories]}
+                           "repositories": [r.name for r in i.repositories],
+                           # production, test, staging or neutralized_copy (UX-019)
+                           "kind": kind_of(i)}
                     for role, i in srv.instances.items()
                 },
             }
@@ -735,7 +745,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         srv = settings.servers.get(server_name)
         if srv is None:
             raise ToolError(f"No server {server_name}")
-        data = {"name": srv.name, **server_to_dict(srv)}
+        data = {"name": srv.name, **server_to_dict(srv),
+                # what each instance is (UX-019): production, test, staging or neutralized_copy
+                "kinds": {role: kind_of(i) for role, i in srv.instances.items()}}
         if srv.error:
             data["error"] = srv.error
         return data
@@ -828,6 +840,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         """Call a tool of a linked OmniaCLI (see linked_tools) with its
         arguments: list_servers, diagnose_instance, restart_instance... there,
         with the same rules (a production asks confirm=<server name>)."""
+        # the machine there sees the link, not this token: a token of neutralized copies only (UX-019) is held here
+        # to it, whatever tool takes neutralize (restore_new_instance and any restore into an instance)
+        need_neutralized(ctx, (arguments or {}).get("neutralize", True) is not False, tool)
         answer = await linked(ctx, link, "tools/call", {"name": tool, "arguments": arguments or {}})
         if "error" in answer:
             raise ToolError(f"{link}: {answer['error'].get('message', answer['error'])}")
@@ -979,7 +994,21 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         """The token as the pages' code takes who acts."""
         scope = scope_of(ctx)
         return Principal(caller(ctx), role_of(ctx), "token", workspaces=((scope, role_of(ctx)),) if scope else (),
-                         scoped=bool(scope))
+                         scoped=bool(scope), neutralized_only=_DELEGATED.get() and _NEUTRAL.get())
+
+    def need_neutralized(ctx: Context, neutralize: bool, action: str) -> None:
+        """A token of neutralized copies only (UX-019) that asked action with neutralize=false: refused (403,
+        neutralized_only), in the access log. Every tool that makes or loads an instance from a backup or a link's
+        copy calls it first (apiguard.neutralize_required is the rule)."""
+        who = as_principal(ctx)
+        refused = apiguard.neutralize_refusal(settings, who, neutralize, action)
+        if refused is None:
+            return
+        request = getattr(ctx.request_context, "request", None)
+        ip = (getattr(getattr(request, "client", None), "host", "") or "") if request is not None else ""
+        access_log.record("action", "token", who.name, ip, f"refused, neutralized copies only: {action} with "
+                          "neutralize=false", status=refused.status)
+        raise ToolError(f"{refused.code}: {refused.message}")
 
     @server.tool()
     async def create_staging(server_name: str, ctx: Context, wait_seconds: int = 0, idempotency_key: str = "") -> dict:
@@ -1322,6 +1351,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             raise ToolError("forbidden: a copy of a machine is restored from the central panel, not through a link")
         if settings.token_servers(token_of(ctx)):
             raise ToolError("forbidden: this token reaches some servers only, and this is the central panel's")
+        need_neutralized(ctx, neutralize, "restore_offsite_copy")
         params = {"link": link, "destination": destination, "server": server, "role": role, "file": file,
                   "target": target, "workspace": workspace, "name": name, "neutralize": neutralize,
                   "add_repositories": add_repositories, "allow_missing": allow_missing}
@@ -1887,7 +1917,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         new neutralized instance": a new instance of workspace made from the
         template of the database's Odoo version, the file restored into it,
         neutralized (no scheduled actions, no outgoing mail) unless
-        neutralize=false. file: the name upload_backup answered (the
+        neutralize=false: neutralized, it is a neutralized copy (kind
+        neutralized_copy), never a production; a token marked «only
+        neutralized copies» is refused neutralize=false. file: the name upload_backup answered (the
         workspace's import area), or with backup_of=<server> a backup of
         that server (list_backups). FIRST call it with dry_run=true (the
         default): nothing starts, the answer says the Odoo version, the
@@ -1908,6 +1940,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         need(ctx, "restore_new_instance")
         if restores is None:
             raise ToolError("This OmniaCLI makes no instance from a database")
+        need_neutralized(ctx, neutralize, "restore_new_instance")
         try:
             answer = await restores["restore"](caller(ctx), role_of(ctx), scope_of(ctx), workspace=workspace,
                                                file=file, backup_of=backup_of, name=name, neutralize=neutralize,
@@ -2022,6 +2055,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             # this machine's tokens' mark itself)
             _CI.set(bool(delegated.get("ci")) if delegated is not None
                     else bool(kind == "mcp" and settings.token_ci(name)))
+            _NEUTRAL.set(bool(delegated.get("neutralized_only")) if delegated is not None else False)
             _LIMITED.set(bool(kind == "mcp" and settings.token_servers(name)))
             _FOUND.set(delegated)
             _GRANT.set(settings.token_grant(name) if kind == "mcp" else _delegated_grant(delegated, role))

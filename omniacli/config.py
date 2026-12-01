@@ -333,6 +333,8 @@ class Access:
     token_ci: dict[str, bool] = field(default_factory=dict)
     # {token name: (server, ...)}: such a token reaches these servers only (of its workspace, if it has one)
     token_servers: dict[str, tuple] = field(default_factory=dict)
+    # {token name: True}: a token that makes neutralized copies only (UX-019): neutralize=false refused, 403
+    token_neutralized_only: dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass
@@ -399,6 +401,7 @@ class Settings:
     token_workspaces: dict[str, str] = field(default_factory=dict)
     token_cis: dict[str, bool] = field(default_factory=dict)
     token_server_lists: dict[str, tuple] = field(default_factory=dict)
+    token_neutral_marks: dict[str, bool] = field(default_factory=dict)
     fixed: Access = field(default_factory=Access)
     web: Access = field(default_factory=Access)
     # the grants of the OAuth clients (oauth.OAuthStore, set by the app): their tokens are named oauth:…
@@ -431,6 +434,8 @@ class Settings:
                           **self.fixed.token_ci}
         self.token_server_lists = {**{n: v for n, v in web.token_servers.items() if n not in self.fixed.tokens},
                                    **self.fixed.token_servers}
+        self.token_neutral_marks = {**{n: v for n, v in web.token_neutralized_only.items() if n not in self.fixed.tokens},
+                                    **self.fixed.token_neutralized_only}
 
     def user_role(self, name: str) -> str:
         return self.user_roles.get(name, "admin")
@@ -493,6 +498,11 @@ class Settings:
     def token_ci(self, name: str) -> bool:
         """A token of a CI: it never acts on a production, whatever its role (an OAuth grant's never is one)."""
         return bool(self.token_cis.get(name)) and self.oauth_grant(name) is None
+
+    def token_neutralized_only(self, name: str) -> bool:
+        """A token that makes neutralized copies only (UX-019): every instance it makes or loads from a backup or
+        a link's copy is neutralized, neutralize=false refused (apiguard.neutralize_refusal)."""
+        return bool(self.token_neutral_marks.get(name))
 
     def token_servers(self, name: str) -> tuple:
         """The servers a token is limited to; empty: every server its workspace (or the machine) has."""
@@ -876,6 +886,7 @@ def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Acces
     if need_user and not users:
         raise ConfigError(f"{where}.users: at least one user is required")
     tokens, token_roles, token_workspaces, token_ci, token_servers = {}, {}, {}, {}, {}
+    token_neutral = {}
     for name, value in (auth.get("tokens") or {}).items():
         name = str(name)
         if isinstance(value, dict):
@@ -888,6 +899,8 @@ def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Acces
                 token_workspaces[name] = workspace
             if value.get("ci"):
                 token_ci[name] = True
+            if value.get("neutralized_only"):
+                token_neutral[name] = True
             servers = value.get("servers") or []
             if not isinstance(servers, list) or not all(isinstance(v, str) and SERVER_NAME.fullmatch(v)
                                                         for v in servers):
@@ -906,7 +919,7 @@ def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Acces
         if not _TOKEN_HASH.fullmatch(token):
             raise ConfigError(f"{where}.links.{name}: token is not a token hash (omniacli new-link-token)")
         links[name] = LinkAccess(token, _access_role(f"{where}.links.{name}", value.get("role")))
-    return Access(users, roles, tokens, links, token_roles, token_workspaces, token_ci, token_servers)
+    return Access(users, roles, tokens, links, token_roles, token_workspaces, token_ci, token_servers, token_neutral)
 
 
 def load_access(path: Path) -> Access:
@@ -928,7 +941,8 @@ def save_access(path: Path, access: Access) -> None:
         "tokens": {n: {"token": h, "role": access.token_roles.get(n, TOKEN_DEFAULT_ROLE),
                        **({"workspace": access.token_workspaces[n]} if n in access.token_workspaces else {}),
                        **({"ci": True} if access.token_ci.get(n) else {}),
-                       **({"servers": list(access.token_servers[n])} if access.token_servers.get(n) else {})}
+                       **({"servers": list(access.token_servers[n])} if access.token_servers.get(n) else {}),
+                       **({"neutralized_only": True} if access.token_neutralized_only.get(n) else {})}
                    for n, h in access.tokens.items()},
     }
     _write_private(path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))

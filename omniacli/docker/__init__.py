@@ -65,6 +65,7 @@ from ..plugin_api import (
     capture,
     catches_mail,
     login_answer,
+    neutralized_copy,
     pip_lines,
     restart,
     run,
@@ -647,6 +648,11 @@ class DockerPlugin(ServicePlugin):
             neutralize = True
             job.log(f"--- {instance.key} is a staging whose mail is caught: the database is neutralized "
                     "even though it was not asked")
+        elif neutralized_copy(instance) and not neutralize:
+            # a copy stays one (UX-019): a database restored into it not neutralized would be a production's
+            neutralize = True
+            job.log(f"--- {instance.key} is a neutralized copy: the database is neutralized even though it was "
+                    "not asked")
         if not neutralize:
             job.log("WARNING: not neutralized: the copy keeps the scheduled actions and outgoing mail "
                     "servers of the backup")

@@ -340,9 +340,10 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
   <table class="ws-table">
     <tr><th scope="col">{{ _("Token") }}</th><th scope="col">{{ _("Level") }}</th><th scope="col"></th></tr>
     {% for t in tokens %}
-    <tr data-token="{{ t.name }}" data-role="{{ t.role }}" data-ci="{{ '1' if t.ci }}" data-servers="{{ t.servers | join(', ') }}" data-person="{{ t.person }}"><td><strong>{{ t.name }}</strong>
+    <tr data-token="{{ t.name }}" data-role="{{ t.role }}" data-ci="{{ '1' if t.ci }}" data-servers="{{ t.servers | join(', ') }}" data-person="{{ t.person }}" data-neutralized-only="{{ '1' if t.neutralized_only }}"><td><strong>{{ t.name }}</strong>
         {% if t.person %}<br><span class="muted small" title="{{ _('It gets no more than this person: a role of the person made smaller makes it smaller too') }}">{{ _("for {name}", name=t.person) }}{% if t.gone %} · {{ _("no longer in the workspace: it can do nothing") }}{% endif %}</span>{% endif %}
         {% if t.ci %} <span class="badge warn" title="{{ _('A token of a CI: it never acts on a production, which is updated by hand only') }}">CI</span>{% endif %}
+        {% if t.neutralized_only %} <span class="badge warn" title="{{ _('Every instance this token makes or loads from a backup or from a copy of a link is neutralized: neutralize=false is refused (403).') }}">{{ _("Neutralized only") }}</span>{% endif %}
         {% if t.servers %}<br><span class="muted small">{{ _("only {names}", names=t.servers | join(", ")) }}</span>{% endif %}</td>
       <td>{{ levels.get(t.role, t.role) }}</td>
       <td><div class="actions" style="margin: 0; justify-content: flex-end">
@@ -508,8 +509,9 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
       <label for="id-password" data-for-password>{{ _("Password") }}</label>
       <div data-for-password><input type="password" id="id-password" autocomplete="new-password" minlength="{{ min_password }}">
         <span class="muted field-help" id="id-password-help"></span></div>
-      <span class="label muted" data-for-token>CI</span>
-      <div data-for-token class="in-ways" style="margin: 0"><label title="{{ _('A production is updated by hand only: a CI token never starts, stops, updates nor backs one up, whatever its level') }}"><input type="checkbox" id="id-ci"> {{ _("A token of a CI: never on a production") }}</label></div>
+      <span class="label muted" data-for-token>{{ _("Limits") }}</span>
+      <div data-for-token class="in-ways" style="margin: 0"><label title="{{ _('A production is updated by hand only: a CI token never starts, stops, updates nor backs one up, whatever its level') }}"><input type="checkbox" id="id-ci"> {{ _("A token of a CI: never on a production") }}</label>
+        <label title="{{ _('Every instance this token makes or loads from a backup or from a copy of a link is neutralized: neutralize=false is refused (403).') }}"><input type="checkbox" id="id-neutralized-only"> {{ _("Only neutralized copies") }}</label></div>
       <span class="label muted" data-for-member>{{ _("Instances") }}</span>
       <div data-for-member class="id-servers">
         <label title="{{ _('The user sees every instance of the workspace, also those made later') }}"><input type="checkbox" id="id-all" checked> {{ _("All the instances") }}</label>
@@ -958,7 +960,8 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
   const usesPassword = () => passwordHere && (!isNewMember() || way() === "password");
   const memberServers = () => $("id-all").checked ? [] : [...dialog.querySelectorAll("[data-member-server]:checked")].map((b) => b.value);
   const values = () => JSON.stringify([$("id-name").value.trim(), $("id-role").value, $("id-password").value, way(),
-                                       $("id-ci").checked, $("id-servers").value, memberServers(), $("id-person").value]);
+                                       $("id-ci").checked, $("id-neutralized-only").checked, $("id-servers").value,
+                                       memberServers(), $("id-person").value]);
   function layout() {
     for (const el of dialog.querySelectorAll("[data-for-password]")) el.hidden = !usesPassword();
     for (const el of dialog.querySelectorAll("[data-for-new]")) el.hidden = !isNewMember();
@@ -1000,7 +1003,8 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
     if ($("id-email")) $("id-email").value = "";
     $("id-elsewhere").hidden = !(K.password && row && !row.dataset.onlyHere);
     $("id-password").value = "";
-    $("id-ci").checked = !!(row && row.dataset.ci); $("id-servers").value = row && kind === "tokens" ? row.dataset.servers : "";
+    $("id-ci").checked = !!(row && row.dataset.ci); $("id-neutralized-only").checked = !!(row && row.dataset.neutralizedOnly);
+    $("id-servers").value = row && kind === "tokens" ? row.dataset.servers : "";
     $("id-password-help").textContent = T.atLeast.replace("{count}", MIN) + (row ? "; " + T.keep : "");
     $("id-save").textContent = row ? T.save : K.create;
     $("id-save").title = $("id-save").parentElement.title = row ? K.saveHelp : K.createHelp;
@@ -1020,7 +1024,8 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
     const K = KINDS[kind], name = $("id-name").value.trim();
     const body = {name, role: $("id-role").value};
     if (K.password) body.password = usesPassword() ? $("id-password").value : "";
-    if (kind === "tokens") Object.assign(body, {ci: $("id-ci").checked, servers: $("id-servers").value, person: $("id-person").value});
+    if (kind === "tokens") Object.assign(body, {ci: $("id-ci").checked, neutralized_only: $("id-neutralized-only").checked,
+                                                servers: $("id-servers").value, person: $("id-person").value});
     if (kind === "members") body.servers = memberServers();
     const invite = isNewMember() && way() === "invite", email = invite && $("id-email") ? $("id-email").value.trim() : "";
     if (!editing) Object.assign(body, {new: true}, kind === "members" ? {invite, email} : {});

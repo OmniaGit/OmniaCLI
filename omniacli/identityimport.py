@@ -153,6 +153,7 @@ def export(src: dict, oauth_clients: dict) -> dict:
             "member_servers": {m: list(v) for m, v in ws.member_servers.items() if m in mine},
             "token_people": {t: p for t, p in ws.token_people.items() if p in mine},
             "tokens": {t: {"hash": d["hash"], "role": d["role"], "ci": bool(d["ci"]),
+                           "neutralized_only": bool(d.get("neutralized_only")),
                            "servers": list(d.get("servers") or ())}
                        for t, d in sorted(src["tokens"].items()) if d.get("workspace") == name and d.get("hash")},
             "sso": {"provider": provider, "identities": src["sso"].identities_of(name)} if provider else None,
@@ -457,6 +458,7 @@ def checked(package) -> dict:
                 _refuse(f"{at}.tokens", f"has {name[:40]!r}, a token of another of its workspaces")
             token_names_seen.add(name)
             tokens[name] = {"hash": token["hash"], "role": token["role"], "ci": bool(token.get("ci")),
+                            "neutralized_only": bool(token.get("neutralized_only")),
                             "servers": _texts(token.get("servers"), f"{at}.tokens.{name}.servers")}
         token_people = {}
         for name, person in _mapping(data.get("token_people"), f"{at}.token_people").items():

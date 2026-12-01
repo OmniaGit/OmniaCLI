@@ -144,6 +144,8 @@ dialog.sd { --dialog-w: 560px; }
 {% set here = prefix ~ "/servers/" ~ server.name ~ ("?view=test" if view == "test" else "") %}
 {% set who = server.name ~ (" (test)" if view == "test" else "") %}
 {% set is_staging = stagings and stagings.parent %}
+{# a neutralized copy (UX-019): restored from a backup, no production; a record of the stagings without a parent #}
+{% set is_copy = is_staging and stagings.parent.kind == "neutralized_copy" %}
 {% set rt = inst.restart.type %}
 {% set backup_here = can_act and inst.plugin.has_backup %}
 {% set package_only = inst.package and not inst.repositories %}
@@ -158,6 +160,7 @@ dialog.sd { --dialog-w: 560px; }
   <div>
     <h1>{{ title }}
       {% if view == "test" %}<span class="badge test-badge" title="{{ _('The test copy of this instance: try the code here, then bring it to production') }}">Test</span>
+      {% elif is_copy %}<span class="badge info" title="{{ _('A copy restored from a backup and neutralized: no scheduled actions, its outgoing mail does not leave. It is not a production.') }}">{{ _("Neutralized copy") }}</span>
       {% elif is_staging %}<span class="badge info" title="{{ _('A dated, neutralized copy of a production') if stagings.parent.backup else _('A copy of a production, made outside OmniaCLI') }}">{{ _("Staging") }}</span>
       {% else %}<span class="badge ok" title="{{ _('The instance its users work on') }}">{{ _("Production") }}</span>{% endif %}
       {% if enterprise and enterprise.on %}<span class="badge info" title="{{ _('Odoo Enterprise is in its addons (Settings tab)') }}">Enterprise</span>{% endif %}</h1>
@@ -339,7 +342,9 @@ dialog.sd { --dialog-w: 560px; }
    deployed» of the production's row of «Environments and deploys» (UX-015 §9), and Modules › Deploys #}
 <p id="page-error" class="error" role="alert"></p>
 
-{% if is_staging %}
+{% if is_copy %}
+<div class="note-box">{{ _("Neutralized copy of the backup {file}, of {date}: no scheduled actions; ", file=stagings.parent.backup or "—", date=when(stagings.parent.created)) }}{{ _("its outgoing mail is read in the Mail tab, it does not leave.") if mail_capture else _("its outgoing mail does not leave.") }} {{ _("It is not a production: it is not updated by hand only and has no recovery at a minute; a backup restored into it is neutralized.") }}</div>
+{% elif is_staging %}
 {% set copy_of = stagings.parent.parent %}
 {# its production on another machine (made there through a link, UX-008 §5.1): named, not linked #}
 {% set copy_elsewhere = stagings.parent.machine or "" %}
@@ -380,7 +385,11 @@ dialog.sd { --dialog-w: 560px; }
        data-pull-restart="{{ base }}/pull-restart" data-pull-image="{{ pull_image.url if pull_image and can_act else '' }}"
        data-can="{{ '' if is_busy else 1 }}">
     <dl class="sum-grid">
-      {% if stagings and stagings.parent %}
+      {% if is_copy %}
+      {# a neutralized copy has no production (UX-019): the backup it was restored from #}
+      <dt>{{ _("Restored from") }}</dt>
+      <dd>{{ stagings.parent.backup or "—" }}</dd>
+      {% elif stagings and stagings.parent %}
       <dt>{{ _("Production instance") }}</dt>
       <dd>{% if stagings.parent.machine %}{{ stagings.parent.parent }} <span class="muted">{{ _("on {machine}", machine=stagings.parent.machine) }}</span>{% else %}<a href="{{ prefix }}/servers/{{ stagings.parent.parent }}">{{ host_of(stagings.parent.url, stagings.parent.parent) }}</a>{% endif %}</dd>
       {% elif view == "test" and server.production %}

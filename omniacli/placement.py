@@ -385,7 +385,8 @@ def scope_decode(value: str) -> dict | None:
     provider = data.get("provider")
     return {"ws": ws, "person": person, "kind": kind, "role": role, "grant": grant, "members": members,
             "provider": provider[:100] if isinstance(provider, str) else "", "ci": data.get("ci") is True,
-            "also": also}
+            # a token of neutralized copies only (UX-019): never neutralize=false, here too
+            "neutralized_only": data.get("neutralized_only") is True, "also": also}
 
 
 def server_of_path(path: str) -> tuple[str, str]:

@@ -13,6 +13,9 @@
   role; any other token acts on one only with the admin role and the
   server's name in confirm on that very call. A staging is not a production
   here: it is what the CI is for.
+- A token marked «only neutralized copies» (UX-019) never makes nor loads
+  an instance from a backup or a link's copy not neutralized: 403
+  neutralized_only (neutralize_refusal).
 - A rate limit per token: READ_PER_MINUTE reads and WRITE_PER_MINUTE writes
   in any WINDOW seconds; past it, 429 with Retry-After.
 - Idempotency keys: the same key of the same token with the same request
@@ -104,6 +107,26 @@ def machine_refusal(scoped: bool, role: str, ci: bool, action: str, confirm: str
         return ApiError(400, "confirm_required",
                         f"{action}: give confirm={name!r}, once the token's owner has agreed to it")
     return None
+
+
+def neutralize_required(settings, principal) -> bool:
+    """Whether everything principal makes or loads from a backup or a link's copy must be neutralized (UX-019):
+    a token marked «only neutralized copies» (Settings › Users › API and AI assistants), of this machine or carried
+    by its home (principal.neutralized_only). The one rule every such way asks: restore_new_instance, a copy off
+    site restored, and any tool that restores into an instance."""
+    if getattr(principal, "neutralized_only", False):
+        return True
+    return principal.kind == "token" and settings.token_neutralized_only(principal.name)
+
+
+def neutralize_refusal(settings, principal, neutralize: bool, action: str) -> ApiError | None:
+    """The 403 of a principal of neutralized copies only that asked action with neutralize=false; None: it may.
+    Whoever calls it writes the refusal in the access log (NIS 2)."""
+    if neutralize or not neutralize_required(settings, principal):
+        return None
+    return ApiError(403, "neutralized_only",
+                    f"The token {principal.name} makes neutralized copies only: {action} with neutralize=false is "
+                    "refused. Ask again with neutralize=true")
 
 
 class RateLimiter:

@@ -92,6 +92,7 @@
     older: {{ _("{name} answers, but its OmniaCLI is older and has no such list yet: its instances show here once it is updated.") | tojson }},
     open: {{ _("Opens its page: its environments, backups, log") | tojson }},
     stagingOf: {{ _("Staging of {name}") | tojson }}, stagingWord: {{ _("Staging") | tojson }},
+    copyWord: {{ _("Neutralized copy") | tojson }}, copyTitle: {{ _("A copy restored from a backup and neutralized: no scheduled actions, its outgoing mail does not leave. It is not a production.") | tojson }},
     running: {{ _("Running") | tojson }}, stopped: {{ _("Stopped") | tojson }}, unknown: {{ _("State unknown") | tojson }},
     busy: {{ _("Job running") | tojson }},
     last: {{ _("last {when}") | tojson }}, lastFailed: {{ _("last one did not succeed {when}") | tojson }},
@@ -130,8 +131,9 @@
       const inst = s.instances.production || s.instances.test;
       const label = host(inst.url, s.name);
       return {machine, base, server: s, inst, label, staging: !!s.parent, parent: s.parent || "",
+              copy: s.kind === "neutralized_copy",
               text: [label, s.name, machine.name, s.version, s.workspace, inst.database, s.parent ? "staging" : "",
-                     s.enterprise ? "enterprise" : ""].join(" ").toLowerCase()};
+                     s.enterprise ? "enterprise" : "", s.kind === "neutralized_copy" ? T.copyWord : ""].join(" ").toLowerCase()};
     });
     const names = new Set(rows.map((r) => r.server.name));
     const tops = rows.filter((r) => !r.parent || !names.has(r.parent)).sort((a, b) => a.label.localeCompare(b.label));
@@ -143,7 +145,7 @@
     }
     return out;
   }
-  const unscheduled = (row) => !row.staging && row.server.backup_schedule && !row.server.backup_schedule.scheduled;
+  const unscheduled = (row) => !row.staging && !row.copy && row.server.backup_schedule && !row.server.backup_schedule.scheduled;
 
   function stateCell(row) {
     if (row.inst.busy) return el("span", {class: "state-dot busy"}, T.busy);
@@ -154,7 +156,7 @@
   }
   function backupCell(row) {
     const bs = row.server.backup_schedule, td = el("td", {class: "inst-backup"});
-    if (row.staging) { td.append(el("span", {class: "muted", title: T.stagingNone}, "—")); return td; }
+    if (row.staging || row.copy) { td.append(el("span", {class: "muted", title: T.stagingNone}, "—")); return td; }
     if (!bs) { td.append(el("span", {class: "muted", title: T.notRead}, "—")); return td; }
     if (!bs.scheduled) {
       td.classList.add("warn");
@@ -192,6 +194,7 @@
       row.staging ? el("span", {class: "staging-mark", "aria-hidden": "true"}, "↳") : null,
       el("a", {href: page, title: T.open}, el("strong", {}, row.label)),
       row.staging ? el("span", {class: "badge info", title: T.stagingOf.replace("{name}", row.parent)}, T.stagingWord) : null,
+      row.copy ? el("span", {class: "badge info", title: T.copyTitle}, T.copyWord) : null,
       !SERVER_COLUMN && row.server.version ? el("span", {class: "badge"}, row.server.version) : null,
       row.server.enterprise ? el("span", {class: "badge info", title: T.enterpriseTitle}, "Enterprise") : null,
       row.label !== row.server.name ? el("span", {class: "muted row-name hide-sm"}, row.server.name) : null);

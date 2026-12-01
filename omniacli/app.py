@@ -157,8 +157,8 @@ from .config import (
     server_to_dict,
 )
 from .jobs import FINISHED, INTERRUPTED, STARTED as JOBS_STARTED, SUCCESS, Job, JobFailed, JobManager, filter_jobs
-from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, needs_vector, restore_fetched,
-                         vector_refusal)
+from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, needs_vector,
+                         neutralized_copy, restore_fetched, vector_refusal)
 from .pullcrypto import PullerCryptoError, new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .monitor import FILE as MONITOR_FILE, Monitor
@@ -1000,7 +1000,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                          grants=((found.workspace, capabilities.Grant(
                              grant["role"], frozenset(grant["capabilities"]),
                              None if grant["servers"] is None else frozenset(grant["servers"]))),)
-                         if grant is not None else (), remote=found.link, ci=found.ci)
+                         if grant is not None else (), remote=found.link, ci=found.ci,
+                         neutralized_only=found.neutralized_only)
     tunnels = tunnel.TunnelManager(
         lambda: settings.options, link_headers,
         lambda user, detail: access_log.record("tunnel", "user", user, "", detail))
@@ -1317,6 +1318,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # reads refuse it (delegated), MCP narrows its grant to them
             found["token_servers"] = list(settings.token_servers(person))
             found["ci"] = bool(found.get("ci")) or settings.token_ci(person)
+            found["neutralized_only"] = bool(found.get("neutralized_only")) or settings.token_neutralized_only(person)
         else:
             if person not in ws.members or settings.user_role(person) != WORKSPACE_ROLE:
                 return False
@@ -1367,6 +1369,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                                                & capabilities.PRESETS[level])}
             found["token_servers"] = list(token.get("servers") or ())
             found["ci"] = bool(found.get("ci")) or bool(token.get("ci"))
+            found["neutralized_only"] = bool(found.get("neutralized_only")) or bool(token.get("neutralized_only"))
         else:
             if members.get(person) not in ACCESS_ROLES:
                 return False
@@ -1479,7 +1482,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                     "This token reaches some servers only: use /api/v1 or /mcp")
         request.state.delegated = {**found, "link": link}
         return Principal(found["person"], "user", found["kind"], workspaces=tuple(roles), scoped=True,
-                         grants=tuple(grants), via=link, person=found["kind"] == "user", ci=bool(found.get("ci")))
+                         grants=tuple(grants), via=link, person=found["kind"] == "user", ci=bool(found.get("ci")),
+                         neutralized_only=bool(found.get("neutralized_only")))
 
     def in_workspaces(request: HTTPConnection, user: Principal) -> Principal:
         """A user of workspaces only reaches the routes of WORKSPACE_ROUTES,
@@ -1784,6 +1788,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                             # what MCP shares with the REST API (README, REST API): the same rules
                                             # and the same code of the pages, defined further down
                                             {"guard": guard, "by_hand": lambda inst: manual_only(inst),
+                                             # production, test, staging or neutralized_copy (UX-019)
+                                             "kind": lambda inst: instance_kind(inst),
                                              "oauth": {"challenge": oauth_challenge, "audience": oauth_audience},
                                              "staging": lambda *a, **k: api_hooks["staging"](*a, **k),
                                              "deploys": lambda *a, **k: mcp_deploys(*a, **k),
@@ -1840,6 +1846,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         sampler.start()
         monitor.start()
         await asyncio.to_thread(save_login_hosts)
+        # the neutralized copies whose record was lost (UX-019): theirs again from their instance.json
+        await asyncio.to_thread(copy_marks_sync)
         pitr_tasks.append(asyncio.get_running_loop().create_task(pitr_loop()))
         pitr_tasks.append(asyncio.get_running_loop().create_task(cluster_sweep()))
         pitr_tasks.append(asyncio.get_running_loop().create_task(names_that_open()))
@@ -3525,6 +3533,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         for row in rows:
             info = known.get(row["name"]) or {}
             parent = info.get("parent", "")
+            # production, staging or neutralized_copy (UX-019): the badge of its row
+            row["kind"] = stagings.kind_of(known.get(row["name"]))
             row["parent"] = parent if parent in names and parent != row["name"] else ""
             row["created"] = str(info.get("created", ""))[:16].replace("T", " ")
             if row["parent"]:
@@ -3889,6 +3899,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 },
                 # a staging: the production it is a copy of, and when (stagings.py)
                 "parent": known.get(srv.name, {}).get("parent", ""),
+                # production, staging or neutralized_copy (UX-019): the badge of its row on Instances
+                "kind": stagings.kind_of(known.get(srv.name)),
                 # the machine of that production when it is not this one (a staging
                 # made here from another machine's production, UX-008 §5.1)
                 "parent_machine": known.get(srv.name, {}).get("machine", ""),
@@ -5413,6 +5425,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         settings.servers = servers
         apply_sites(settings.servers, settings.workspaces, sites_known())
         save_login_hosts()
+        # a neutralized copy that came by a move or a handover: its record from its instance.json (UX-019)
+        copy_marks_sync()
         gitcredentials.bind(settings)
         await updater.reload()
 
@@ -6923,6 +6937,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
              "relay_links": sorted(settings.link_targets) if machine_admin(me) and not me.scoped else None,
              "relay_text": (RELAY_PROVIDER if me.scoped else ws.relay.get("via")) if ws.relay.get("via") else "",
              "tokens": [{"name": n, "role": settings.token_role(n), "ci": settings.token_ci(n),
+                         "neutralized_only": settings.token_neutralized_only(n),
                          "servers": list(settings.token_servers(n)),
                          # the person it acts for: it gets no more than that person (capabilities.py)
                          "person": ws.token_people.get(n, ""),
@@ -7608,6 +7623,33 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                              "url": srv.production.web_url, "port": srv.production.plugin.web_port(srv.production),
                              "busy": server_busy(name)})
         return sorted(rows, key=lambda r: r["created"], reverse=True)
+
+    def instance_kind(inst: Instance) -> str:
+        """production, test, staging or neutralized_copy (UX-019): what an instance is, as the pages, their model,
+        the REST API and MCP say it."""
+        if inst.role == "test":
+            return "test"
+        return stagings.kind_of(stagings.load(stagings_file).get(inst.server))
+
+    def copy_marks_sync() -> None:
+        """The neutralized copies of this machine recorded (UX-019 D1): one whose instance.json says it and that
+        stagings.json does not know (its record lost, or it came here by a move or a handover, which carry its
+        folder and not that file) gets its record again, so every rule of a copy is its own at once."""
+        known = stagings.load(stagings_file)
+        found = {}
+        for srv in settings.servers.values():
+            inst = srv.production
+            if inst is None or srv.name in known or not neutralized_copy(inst):
+                continue
+            try:
+                when = datetime.datetime.fromtimestamp(
+                    (Path(inst.restart.service).parent / workspacehelper.INSTANCE_FILE).stat().st_mtime)
+            except OSError:
+                when = datetime.datetime.now()
+            found[srv.name] = {"kind": stagings.NEUTRALIZED_COPY, "created": when.isoformat(timespec="seconds"),
+                               "backup": ""}
+        if found:
+            stagings.save(stagings_file, {**known, **found})
 
     async def staging_states(rows: list[dict]) -> list[dict]:
         """rows of staging_rows with the run state of each one's production."""
@@ -8498,6 +8540,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if not me.can("developer" if op == "state" else "admin"):
             return 403, {"error": f"The recovery at a minute of {server} is {'read' if op == 'state' else 'changed'} "
                                   f"by its {'developers' if op == 'state' else 'admins'}", "code": "forbidden"}
+        if op == "enable" and stagings.is_copy(stagings.load(stagings_file).get(server)):
+            # UX-019 §5: no data worth a recovery at a minute, and its WAL would fill the workspace's disk
+            return 409, {"error": f"{server} is a neutralized copy: it has no recovery at a minute; it is made again "
+                                  "from a backup", "code": "neutralized_copy"}
         record = (await asyncio.to_thread(deployhooks.load, pitr_file)).get(server) or {}
         if op == "state":
             try:
@@ -11716,7 +11762,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def web_copy() -> Access:
         web = settings.web
         return Access(dict(web.users), dict(web.roles), dict(web.tokens), dict(web.links), dict(web.token_roles),
-                      dict(web.token_workspaces), dict(web.token_ci), dict(web.token_servers))
+                      dict(web.token_workspaces), dict(web.token_ci), dict(web.token_servers),
+                      dict(web.token_neutralized_only))
 
     async def store_access(web: Access):
         """Write the users file and make it current; a response on error. On a machine in agent mode the last
@@ -11796,6 +11843,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                       for n, link in sorted(settings.links.items())],
             "tokens": [{"name": n, "role": settings.token_role(n), "fixed": n in fixed.tokens,
                         "workspace": settings.token_workspace(n), "ci": settings.token_ci(n),
+                        "neutralized_only": settings.token_neutralized_only(n),
                         "servers": list(settings.token_servers(n))}
                        for n in sorted(settings.tokens)],
             # how a client is connected with a token (README, REST API; _api_clients.html)
@@ -12529,8 +12577,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             web.links[name] = LinkAccess(hash_token(token) if token else web.links[name].token, role)
             return await store_access(web) or {"ok": True, "token": token}
 
+    def neutralize_refused(me: Principal, neutralize: bool, action: str, ip: str = "") -> ApiError | None:
+        """The 403 of a token of neutralized copies only (UX-019) that asked action with neutralize=false, written
+        in the access log (NIS 2); None: it may. The pages' code of every way that makes or loads an instance from a
+        backup or a link's copy (apiguard.neutralize_required is the rule; MCP: need_neutralized)."""
+        refused = apiguard.neutralize_refusal(settings, me, neutralize, action)
+        if refused is not None:
+            access_log.record("action", me.kind, me.name, ip, f"refused, neutralized copies only: {action} with "
+                              "neutralize=false", status=refused.status)
+        return refused
+
     def token_limits(payload: dict, web: Access, name: str, allowed: set | None = None):
-        """The CI mark and the servers of a token, from the dialog (README, REST API); None, or the refusal."""
+        """The CI mark, the mark «only neutralized copies» (UX-019) and the servers of a token, from the dialog
+        (README, REST API); None, or the refusal."""
         servers = payload.get("servers")
         servers = [s for s in re.split(r"[\s,]+", servers) if s] if isinstance(servers, str) else servers or []
         if not isinstance(servers, list) or not all(isinstance(s, str) for s in servers):
@@ -12543,6 +12602,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             web.token_ci[name] = True
         else:
             web.token_ci.pop(name, None)
+        if payload.get("neutralized_only"):
+            web.token_neutralized_only[name] = True
+        else:
+            web.token_neutralized_only.pop(name, None)
         if servers:
             web.token_servers[name] = tuple(dict.fromkeys(servers))
         else:
@@ -12593,6 +12656,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 web.token_workspaces.pop(name, None)
                 web.token_ci.pop(name, None)
                 web.token_servers.pop(name, None)
+                web.token_neutralized_only.pop(name, None)
             return await store_access(web) or {"ok": True}
 
     @app.post("/api/workspaces/{workspace}/tokens/save", dependencies=[Depends(admin)])
@@ -12706,6 +12770,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             web.token_workspaces.pop(name, None)
             web.token_ci.pop(name, None)
             web.token_servers.pop(name, None)
+            web.token_neutralized_only.pop(name, None)
             return await store_access(web) or {"ok": True}
 
     # --- links to other OmniaCLI instances -------------------------------
@@ -17365,7 +17430,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         Log, Back up now…, Shell, Addresses…), decided here for me: absent, off with why, or there."""
         prefix, lang = prefix_of(request), request_language(request)
         if staging_of or view == "test":
-            envs = [(srv.instances[view], "staging" if staging_of else "test", None, state)]
+            own = ("neutralized_copy" if stagings.is_copy(staging_of) else "staging") if staging_of else "test"
+            envs = [(srv.instances[view], own, None, state)]
         else:
             envs = [(srv.production, "production", None, state)]
             if srv.test is not None:
@@ -18215,6 +18281,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 continue
             tokens[token] = {"hash": hashed, "workspace": ws, "role": settings.token_roles.get(token, TOKEN_DEFAULT_ROLE),
                              "ci": settings.token_ci(token), "servers": list(settings.token_servers(token)),
+                             "neutralized_only": settings.token_neutralized_only(token),
                              "person": settings.token_person(token) or ""}
         try:
             invited = load_invitations(invitations_path) if invitations_path else []
@@ -18534,7 +18601,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, "revision: a whole number from 1")
             tokens = {t: {"workspace": settings.token_workspace(t), "role": settings.token_roles.get(t, TOKEN_DEFAULT_ROLE),
-                          "ci": settings.token_ci(t), "servers": list(settings.token_servers(t))}
+                          "ci": settings.token_ci(t), "servers": list(settings.token_servers(t)),
+                          "neutralized_only": settings.token_neutralized_only(t)}
                       for t in settings.tokens if settings.token_workspace(t) in wanted and not t.startswith("oauth:")}
             end = identitypass.until(now)
             gone = set()
@@ -18637,7 +18705,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 web.users.pop(name, None)
                 web.roles.pop(name, None)
             for token in tokens:
-                for kind in (web.tokens, web.token_roles, web.token_workspaces, web.token_ci, web.token_servers):
+                for kind in (web.tokens, web.token_roles, web.token_workspaces, web.token_ci, web.token_servers,
+                             web.token_neutralized_only):
                     kind.pop(token, None)
             refused = refused or await store_access(web)
             if refused is None and dropped:
@@ -19923,6 +19992,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         refused = kept_refusal(me)
         if refused is not None:
             return refused
+        not_neutral = neutralize_refused(me, params.get("neutralize", True) is not False, "a copy off site restored",
+                                         ip)
+        if not_neutral is not None:
+            return not_neutral.status, {"error": not_neutral.message, "code": not_neutral.code}
         given = {k: str(params.get(k) or "").strip() for k in OFFSITE_RESTORE_KEYS}
         link, target_name = given["link"], given["target"]
         role = given["role"] or "production"
@@ -20541,6 +20614,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             site = (prod.site or "").removeprefix("https://")
             return {"id": inframap.instance_id(srv.name), "server": srv.name, "name": map_label(srv),
                     "type": "staging" if srv.name in known else "production",
+                    # a staging with no production is a neutralized copy (UX-019): its own word
+                    "kind": stagings.kind_of(known.get(srv.name)),
                     "envs": {"production": env_of(srv, "production"), "test": env_of(srv, "test")},
                     "backup": backup_of(srv),
                     # the numbers of the monitor: from the developer up
@@ -21642,9 +21717,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "file": file, "database": info["database"], "odoo": series, "kind": info["kind"],
             "filestore": info["filestore"] if info["kind"] == "zip" else False,
             "installed_modules": len(installed) if info["modules"] is not None else None,
+            # neutralized and no staging: a neutralized copy (UX-019), its mail caught as a staging's
             "new_instance": {"workspace": ws.name, "server": server, "template": template.name,
                              "neutralize": True if parent else bool(neutralize),
-                             "staging_of": staging_of or None, "mail_caught": bool(parent)},
+                             "staging_of": staging_of or None,
+                             "mail_caught": bool(parent) or (bool(neutralize) and template.captures_mail()),
+                             "kind": "staging" if parent else "neutralized_copy" if neutralize else "production"},
             "room": {"needed_gb": round(need / workspaceops.GB, 1),
                      "free_gb": None if free is None else round(free / workspaceops.GB, 1)},
             "missing_modules": {
@@ -21799,15 +21877,24 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     offsite["done"](job)
                     raise
             try:
-                made = await make_instance(job, settings.workspaces[ws.name], instance, template, template.values({}))
+                # neutralized: marked a copy in its instance.json and its mail caught (UX-019 D1, D4)
+                marks = {workspacehelper.MAIL_KEY: True, workspacehelper.COPY_KEY: True} if neutralize else {}
+                made = await make_instance(job, settings.workspaces[ws.name], instance, template,
+                                           {**template.values({}), **marks})
                 await load(job, settings.servers[server].production)
+                if neutralize:
+                    data = stagings.load(stagings_file)
+                    data[server] = {"kind": stagings.NEUTRALIZED_COPY, "backup": file,
+                                    "created": datetime.datetime.now().isoformat(timespec="seconds")}
+                    await asyncio.to_thread(stagings.save, stagings_file, data)
             finally:
                 if offsite is not None:
                     offsite["done"](job)
             job.result.pop("if_interrupted", None)
             job.result.pop("reserved", None)
             job.result.update(server=server, port=made.production.options.http_port)
-            job.log(f"{server} is made from {file}" + (", neutralized" if neutralize else ""))
+            job.log(f"{server} is made from {file}" + (", neutralized: a neutralized copy, not a production"
+                                                       if neutralize else ""))
 
         job = jobs.submit(f"Create {server} from {file}", [f"{server}/production", f"{server}/test"],
                           job_source, action, workspace=ws.name)
@@ -27586,7 +27673,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     "role": grant.role, "capabilities": sorted(grant.caps),
                     "servers": None if grant.servers is None else sorted(grant.servers)},
                 "members": sorted(ws.members) if ws is not None else [],
-                "provider": settings.options.provider_label, "ci": me.kind == "token" and settings.token_ci(me.name)}
+                "provider": settings.options.provider_label, "ci": me.kind == "token" and settings.token_ci(me.name),
+                "neutralized_only": apiguard.neutralize_required(settings, me)}
 
     async def mcp_placed(name: str, role: str, server: str, body: bytes):
         """A call of an MCP tool on an instance placed on another machine (AD-014 §6): asked of the /mcp there
@@ -27611,7 +27699,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "grant": None if grant is None else {"role": grant.role, "capabilities": sorted(grant.caps),
                                                      "servers": None if grant.servers is None else sorted(grant.servers)},
                 "members": sorted(ws.members) if ws is not None else [], "provider": settings.options.provider_label,
-                "ci": settings.token_ci(name)})
+                "ci": settings.token_ci(name), "neutralized_only": settings.token_neutralized_only(name)})
         try:
             resp = await link_clients.client(link).post("/mcp", headers=headers, content=body, timeout=LINK_MCP_TIMEOUT)
         except httpx.HTTPError:
@@ -27925,7 +28013,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         srv = settings.servers[inst.server]
         if inst.restart.type != "compose":
             why.append(f"{inst.server} is not an instance of Docker Compose")
-        if inst.server in stagings.load(stagings_file):
+        if stagings.kind_of(stagings.load(stagings_file).get(inst.server)) == "staging":
+            # a neutralized copy moves (UX-019): nothing would make it again, and its mark goes with its folder
             why.append(f"{inst.server} is a staging: a staging is made again from its production on the other machine")
         if on_remote_db(inst):
             why.append(f"The database of {inst.server} is on another machine: it is not this machine's to move")
@@ -30894,7 +30983,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             instance = server[len(ws.name) + 1:] if server.startswith(f"{ws.name}-") else server
             inst = srv.production if srv is not None else None
             why = ""
-            if server in known:
+            if server in known and not stagings.is_copy(known[server]):
                 why = "A staging is made again from its production in a minute, on the customer's machine"
             elif inst is None or inst.restart.type != "compose":
                 why = f"{server} is not an instance of Docker Compose"
@@ -32773,7 +32862,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 web = web_copy()
                 gone = [n for n in web.tokens if settings.token_workspace(n) == ws.name]
                 for name in gone:
-                    for part in (web.tokens, web.token_roles, web.token_workspaces, web.token_ci, web.token_servers):
+                    for part in (web.tokens, web.token_roles, web.token_workspaces, web.token_ci, web.token_servers,
+                                 web.token_neutralized_only):
                         part.pop(name, None)
                 if gone:
                     refused = await store_access(web)
@@ -34436,6 +34526,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"server": inst.server, "role": inst.role, "type": inst.type, "state": state,
                 "busy": jobs.is_busy(inst.key), "workspace": settings.workspace_of(inst.server) or None,
                 "staging_of": known.get("parent") or None, "by_hand": manual_only(inst),
+                "kind": instance_kind(inst),
                 "version": odoo_version(inst.server) or None, "url": inst.domain or inst.site or None,
                 "repositories": [{"name": r.name, "branch": r.branch} for r in inst.repositories]}
 

@@ -204,8 +204,10 @@ async def test_dry_run_then_restore(restoring, client, env, tmp_path):
     # no instance of the template yet: Odoo's own modules are not known
     plan = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme")
     assert plan["dry_run"] and plan["odoo"] == "20.0" and plan["installed_modules"] == 4
+    # neutralized and no staging: a neutralized copy, its mail caught as a staging's (UX-019)
     assert plan["new_instance"] == {"workspace": "acme", "server": "acme-acme-prod", "template": "odooplm-20",
-                                    "neutralize": True, "staging_of": None, "mail_caught": False}
+                                    "neutralize": True, "staging_of": None, "mail_caught": True,
+                                    "kind": "neutralized_copy"}
     missing = plan["missing_modules"]
     assert missing["in_oca"] == [{"repository": "web", "url": "https://github.com/OCA/web.git", "branch": "20.0",
                                   "modules": ["web_responsive"]}]
