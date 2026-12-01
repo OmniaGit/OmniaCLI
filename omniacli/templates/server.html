@@ -2425,6 +2425,7 @@ dialog.sd { --dialog-w: 560px; }
     offTitle: {{ _("{name} · {kind} · copied on {date} · encrypted") | tojson }},
     offTitleNoDate: {{ _("{name} · {kind} · encrypted") | tojson }},
     offHiddenTitle: {{ _("Off site, in a destination of the server, encrypted") | tojson }},
+    offTried: {{ _("restore tried from this copy on {date}") | tojson }},
     offCopying: {{ _("{name} …") | tojson }}, offCopyingHidden: {{ _("Off site …") | tojson }},
     offCopyingTitle: {{ _("Copy in progress: opens its job") | tojson }},
     offUnknownTitle: {{ _("The destination is being read: the copy was made on {date}") | tojson }},
@@ -3569,6 +3570,8 @@ dialog.sd { --dialog-w: 560px; }
         pill.className = "bk-place off"; pill.replaceChildren(name || T.offHidden, omniaIcon("check"));
         pill.title = !name ? T.offHiddenTitle : (p.copied ? T.offTitle.replace("{date}", whenText(p.copied)) : T.offTitleNoDate)
           .replace("{name}", name).replace("{kind}", p.label);
+        // the restore of the first Sunday tried from this copy (AD-016 §16.7)
+        if (p.tried) pill.title += " · " + T.offTried.replace("{date}", whenText(p.tried).slice(0, 10));
       }
       out.push(pill);
     }

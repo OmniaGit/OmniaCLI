@@ -887,8 +887,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return "--- notified: " + ", ".join(sch.notify) if not problems else "--- not notified: " + "; ".join(problems)
 
     offsite_queue = offsite.OffsiteQueue(settings, jobs, instance_of_key, offsite_rotation, offsite_tell,
-                                         scheduler.history.copied, scheduler.history.recopied)
+                                         scheduler.history.copied, scheduler.history.recopied, scheduler.history.tried)
     jobs.watchers.append(offsite_queue)
+    # the restore try of the first Sunday of the month, from the copy of that night (AD-016 §16.7)
+    scheduler.from_copy = offsite_queue.sunday
     access_log = AccessLog(settings.logs_dir / "access.jsonl")
 
     def audit_fields(scope: dict) -> dict:
@@ -15764,7 +15766,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def last_verified(instance: Instance) -> dict | None:
         """The newest restore tried of the instance's backups: {file, time, ok, ...}."""
-        found = [{"file": name, **entry["verified"]} for name, entry in
+        found = [{"file": name, **backupcheck.public(entry["verified"])} for name, entry in
                  backupcheck.load(backup_folder(instance)).items() if (entry or {}).get("verified")]
         return max(found, key=lambda v: v.get("time") or "") if found else None
 
@@ -17690,7 +17692,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             secret = hide and not dest.workspace
             out = {"destination": "" if secret else dest.name, "label": "" if secret else dest.label,
                    "workspace": dest.workspace, "state": entry["state"]}
-            out.update({k: entry[k] for k in ("copied", "job") if entry.get(k)})
+            out.update({k: entry[k] for k in ("copied", "job", "tried") if entry.get(k)})
             return out
         view = {b: sorted((shown(e) for e in entries), key=lambda e: (bool(e["workspace"]), e["destination"]))
                 for b, entries in found.items()}
@@ -20198,7 +20200,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                  "download": "" if no_download else f"/backups/{srv.name}/{role}/{p.name}",
                                  **({"download_refused": i18n.tr(request_language(request), no_download)}
                                     if no_download else {}),
-                                 "verified": (receipts.get(p.name) or {}).get("verified"),
+                                 "verified": backupcheck.public((receipts.get(p.name) or {}).get("verified")),
                                  "can_delete": reaches(mine, backup_role(inst)), "can_stage": stage,
                                  **({"stage_refused": i18n.tr(lang, not_staged)} if not_staged else {}),
                                  # its absence tells an OmniaCLI older than the page's New instance from a backup
