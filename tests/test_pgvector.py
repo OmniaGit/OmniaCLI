@@ -54,9 +54,9 @@ def test_the_templates_and_the_cluster_run_postgresql_with_pgvector():
     own = [t for t in sorted(REPO_TEMPLATES.iterdir()) if (t / "template.json").is_file()
            and stacktemplates.load_template(t).own_database]
     assert {t.name for t in own} == {"odoo-12", "odoo-13", "odoo-14", "odoo-15", "odoo-16", "odoo-17", "odoo-18",
-                                     "odoo-19", "odoo-20", "odooplm-20"}
-    # on PostgreSQL 17 with pgvector; Odoo 12 to 14 on the official PostgreSQL their pg_dump allows (13, 14, 16)
-    older = {"odoo-12": "postgres:13", "odoo-13": "postgres:14", "odoo-14": "postgres:16"}
+                                     "odoo-19", "odoo-20", "odooplm-20", "openerp-6.1"}
+    # on PostgreSQL 17 with pgvector; Odoo 12 to 14 and OpenERP 6.1 on the official PostgreSQL their pg_dump allows
+    older = {"odoo-12": "postgres:13", "odoo-13": "postgres:14", "odoo-14": "postgres:16", "openerp-6.1": "postgres:14"}
     for folder in own:
         services = yaml.safe_load((folder / "compose.yaml").read_text())["services"]
         assert services["db"]["image"] == older.get(folder.name, PGVECTOR), folder.name

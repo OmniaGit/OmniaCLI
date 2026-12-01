@@ -1071,6 +1071,7 @@
  "Weight of the backup: reading the database…": "Peso del backup: lettura del database…",
  "Weight of the backup: {error}": "Peso del backup: {error}",
  "What Odoo of this staging sent: caught here, it did not leave": "Cosa ha mandato Odoo di questa staging: catturato qui, non è partito",
+ "What OmniaCLI does not do for this instance, and why": "Cosa OmniaCLI non fa per questa istanza, e perché",
  "What the return copied here is deleted and the database on {machine} is no longer followed. {name} goes on running there.": "Quello che il ritorno ha copiato qui si cancella e il database su {machine} non è più seguito. {name} continua a girare là.",
  "What the staging would be cannot be read now: try again in a moment.": "Adesso non si legge come sarebbe la staging: riprova fra un momento.",
  "When it fails, tell": "Se fallisce, avvisa",

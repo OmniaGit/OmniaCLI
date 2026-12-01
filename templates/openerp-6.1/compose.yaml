@@ -1,5 +1,5 @@
-# OpenERP 6.1 (an image built on the machine from the Dockerfile beside this file) and
-# PostgreSQL 14: a STAGED template of OmniaCLI's
+# OpenERP 6.1 (an image built on the machine from build/, ${BUILT_IMAGE}) and
+# PostgreSQL 14: a template of OmniaCLI's
 # workspaces (docs/workspaces.md). OmniaCLI writes .env (the variables below)
 # and config/odoo.conf; filestore and database are folders of the instance,
 # on its workspace's disk; the ports listen on this machine only, the network
@@ -9,16 +9,18 @@
 # dumps and loads are staged) or into a small tmpfs, never onto docker's disk.
 # The database's superuser is postgres, with a password Odoo does not know;
 # Odoo's role, made by dbinit/ at the first start, is no superuser.
-# Not installed by the package (templates-staged/, not templates/): the panel cannot build
-# the image yet, nor drive OpenERP 6.1's own commands (the README of the decision in the
-# report of 01/12/2026). Measured on the image built 01/12/2026: Debian 9 stretch, Python
-# 2.7.13, pg_dump and psql 14.5, OpenERP 6.1-20140804-233536.
+# There is no official image: the root helper builds it at the first creation from build/
+# (its Dockerfile and db61.sh, workspace-helper image), the tag of their bytes, and a later
+# creation uses it again (Carlo, 01/12/2026). Measured on the image built 01/12/2026: Debian 9
+# stretch, Python 2.7.13, pg_dump and psql 14.5, OpenERP 6.1-20140804-233536.
 # PostgreSQL 14: the newest client stretch's archive has (it refuses a newer server);
 # OpenERP 6.1 runs on it with one change of the Dockerfile (no table WITH OIDS, which
 # PostgreSQL 12 and later refuse). PostgreSQL 14 has had no support since November 2026.
 # No filestore: OpenERP 6.1 keeps the attachments in the database. No gevent port: no
-# longpolling in 6.1 (the second port answers nothing). Backup and restore: db61.sh
-# beside this file (pg_dump in a zip with manifest.json, as Odoo's, without filestore).
+# longpolling in 6.1 (the second port answers nothing). Creation, backup, restore, check of
+# a backup and neutralization: db61 in the image (build/db61.sh; pg_dump in a zip with
+# manifest.json, as Odoo's, without filestore). What the panel does not do for it, with
+# why: template.json, off.
 # Its OpenERP runs as uid 101 (data/filestore, data/tmp).
 name: ${PROJECT}
 networks:
@@ -28,7 +30,7 @@ networks:
         - subnet: ${SUBNET}
 services:
   odoo:
-    image: ${IMAGE}
+    image: ${BUILT_IMAGE}
     restart: unless-stopped
     read_only: true
     security_opt:

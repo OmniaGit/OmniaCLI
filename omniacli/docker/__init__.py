@@ -66,6 +66,7 @@ from ..plugin_api import (
     backup_into,
     capture,
     catches_mail,
+    instance_off,
     login_answer,
     pip_lines,
     restart,
@@ -89,7 +90,12 @@ NO_FILESTORE = "_nofilestore"
 DATABASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 MODULE = re.compile(r"[a-z0-9][a-z0-9_]{0,99}")
-_VERSION = re.compile(r"Odoo Server (?:saas~)?(\d+)")
+_VERSION = re.compile(r"(?:Odoo|OpenERP) Server (?:saas~)?(\d+)")
+# OpenERP 6.1 (templates/openerp-6.1): its odoo --version says OpenERP Server 6.1, read as 6; the helper runs
+# db61 of its image for its dump, load and neutralization
+OPENERP_MAJOR = 6
+# the tags of the images built on the machine (stacktemplates.IMAGE_PREFIX): no registry has them
+LOCAL_IMAGES = "omniacli-local/"
 HELPER_TIMEOUT = 120
 # what the database knows, asked while a dialog waits
 MODULES_TIMEOUT = 15
@@ -215,6 +221,13 @@ async def instance_major(instance: Instance) -> int | None:
     return odoo_major(out) if code == 0 else None
 
 
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 def _conf_value(path: Path, key: str) -> str | None:
     """A value of the [options] of an odoo.conf (None: not set there)."""
     parser = configparser.ConfigParser(interpolation=None)
@@ -238,6 +251,8 @@ MANIFESTS = ", ".join(("application/vnd.oci.image.index.v1+json",
 async def registry_digest(image: str) -> str | None:
     """The digest Docker Hub publishes now for an image's tag (odoo:19.0,
     user/repo:tag); None for an image of another registry."""
+    if image.startswith(LOCAL_IMAGES):
+        return None
     name, _, tag = image.rpartition(":")
     if not name or "/" in tag:
         name, tag = image, "latest"
@@ -334,6 +349,9 @@ class DockerPlugin(ServicePlugin):
             except (httpx.HTTPError, ValueError, KeyError) as exc:
                 image["error"] = f"the registry cannot be reached: {type(exc).__name__}"
             found["image"] = image
+        # what the panel does not do for this Odoo, with why (OpenERP 6.1's template): the page, REST and MCP
+        if instance_off(instance):
+            found["off"] = instance_off(instance)
         return found
 
     def shell_paths(self, instance: Instance) -> list[dict]:
@@ -402,7 +420,7 @@ class DockerPlugin(ServicePlugin):
         if code:
             found.append(Check(target, "Odoo", False, f"odoo --version in {opts.odoo_service}: "
                                f"{out.splitlines()[-1] if out else code}"))
-        elif major is None or major < MIN_MAJOR:
+        elif major is None or (major < MIN_MAJOR and major != OPENERP_MAJOR):
             found.append(Check(target, "Odoo", False, f"{out.strip()}: {self.label} needs Odoo {MIN_MAJOR} or later"))
         else:
             found.append(Check(target, "Odoo", True, out.strip()))
@@ -495,6 +513,8 @@ class DockerPlugin(ServicePlugin):
         update --install: the service running, or stopped by an update first),
         a neutralized database's crons kept off: Add modules. odoo -i updates
         the list of the modules first, as Apps › Update Apps List."""
+        if instance_off(instance).get("modules"):
+            raise JobFailed(instance_off(instance)["modules"])
         bad = [m for m in modules if not MODULE.fullmatch(m)]
         if not modules or bad:
             raise JobFailed(f"invalid module list: {', '.join(bad) or 'empty'}")
@@ -506,6 +526,8 @@ class DockerPlugin(ServicePlugin):
         """odoo -u <modules> --stop-after-init (compose-helper update
         --modules), a neutralized database's crons kept off: a module
         uploaded again as a .zip, installed already."""
+        if instance_off(instance).get("modules"):
+            raise JobFailed(instance_off(instance)["modules"])
         bad = [m for m in modules if not MODULE.fullmatch(m)]
         if not modules or bad:
             raise JobFailed(f"invalid module list: {', '.join(bad) or 'empty'}")
@@ -560,6 +582,9 @@ class DockerPlugin(ServicePlugin):
         return found
 
     async def _update_changed(self, job: Job, instance: Instance, force: bool = False) -> None:
+        if instance_off(instance).get("update"):
+            job.log(f"WARNING: {instance_off(instance)['update']}")
+            return
         if not instance.options.update_modules and not force:
             job.log("Module update disabled for this instance")
             return
@@ -708,6 +733,8 @@ class DockerPlugin(ServicePlugin):
         return False
 
     async def login_session(self, instance: Instance, request: str) -> dict:
+        if instance_off(instance).get("login_as"):
+            return {"error": instance_off(instance)["login_as"]}
         # odoo shell in the running Odoo service, through the helper
         opts = instance.options
         code, out = await capture(instance.restart.command("login", opts.odoo_service, opts.database, request),
@@ -817,6 +844,9 @@ class DockerPlugin(ServicePlugin):
         await start(job, test)
 
     async def _pull_image(self, job: Job, instance: Instance, params: dict) -> None:
+        if "${BUILT_IMAGE}" in _read(Path(instance.restart.service) / "compose.yaml"):
+            raise JobFailed("its image is built on this machine from its template, no registry has it: a new "
+                            "version of the template builds the next one")
         await self._backup_before(job, instance)
         job.log(f"--- pull the images of {instance.restart.service}")
         await _helper(job, instance, "pull")

@@ -24,7 +24,7 @@ from .test_remote_database import GOOD
 from .test_zerodowntime import job, zd  # noqa: F401 - the zd fixture
 
 LEGACY = Path(composehelper.__file__).parent / "odoo" / "legacy_db.py"
-STAGED = Path(__file__).parent.parent / "templates-staged" / "openerp-6.1"
+STAGED = Path(__file__).parent.parent / "templates" / "openerp-6.1" / "build"
 
 
 def _literal(name):

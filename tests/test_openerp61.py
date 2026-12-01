@@ -108,6 +108,9 @@ def test_the_helper_builds_once_on_a_network_of_the_pool(root, monkeypatch, tmp_
             images.add(cmd[cmd.index("-t") + 1])
         return ""
     monkeypatch.setattr(workspacehelper, "_run", run)
+    # the build's output goes to the job's log as it comes
+    monkeypatch.setattr(workspacehelper, "_stream", lambda *cmd, env=None: run(*cmd) if env.get(
+        "DOCKER_BUILDKIT") == "0" else pytest.fail("the classic builder, on the pool's network"))
     monkeypatch.setattr(workspacehelper, "_has_image", lambda tag: tag in images)
     monkeypatch.setattr(workspacehelper, "pick_subnets", lambda count: ["10.213.77.0/24"])
     monkeypatch.setattr(workspacehelper, "firewall_in_place", lambda: True)

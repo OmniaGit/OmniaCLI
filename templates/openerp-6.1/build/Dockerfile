@@ -1,6 +1,8 @@
 # OpenERP 6.1 (the last nightly of the branch, 2014-08-04) on Python 2.7: there is no
-# official image. Built where it runs, from this file only (no context): `docker build -t
-# omniacli/openerp:6.1-20140804 - < Dockerfile`.
+# official image. Built on the machine at the first creation by the root helper
+# (workspace-helper image), from this folder (this file and db61.sh), the package's only; no
+# build argument is given (the ARGs below are its own), the tag is of this folder's bytes,
+# its RUN on a network of the workspaces' pool, under their firewall.
 #
 # - Debian 9 stretch, from archive.debian.org: the last Debian with every package OpenERP 6.1
 #   imports (python-zsi, python-webdav, python-gdata, python-pychart, python-werkzeug 0.11);
@@ -71,6 +73,10 @@ RUN set -eux; \
     chmod 755 /entrypoint.sh; \
     printf '%s\n' '#!/bin/sh' 'exec /opt/openerp/openerp-server "$@"' > /usr/local/bin/odoo; \
     chmod 755 /usr/local/bin/odoo
+
+# what the panel runs in the container in place of odoo db, odoo neutralize and odoo -i
+COPY db61.sh /usr/local/bin/db61
+RUN chmod 755 /usr/local/bin/db61
 
 ENV HOME=/var/lib/odoo LANG=C.UTF-8
 USER odoo

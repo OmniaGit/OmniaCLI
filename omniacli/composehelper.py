@@ -663,6 +663,14 @@ SCRIPTS = {
     "legacy-load-neutralize": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                                         'cat > "$f"; ' + LEGACY + ' load "$1" "$f" --neutralize',
     "legacy-neutralize": ODOO_DB + 'exec ' + LEGACY + ' neutralize "$1"',
+    # OpenERP 6.1: db61 of its image (templates/openerp-6.1/build/db61.sh) for each of them, the zip on the
+    # output or the input as above
+    "61-dump": 'exec db61 dump "$1"',
+    "61-load": 'exec db61 load "$1"',
+    "61-load-neutralize": 'exec db61 load "$1" --neutralize',
+    "61-neutralize": 'exec db61 neutralize "$1"',
+    "61-verify": "exec db61 verify",
+    "61-init": 'exec db61 init "$@"',
     "update-modules": ODOO_DB + CRONS_BEFORE + 'odoo -d "$1" -u "$2" --stop-after-init --no-http; ' + CRONS_AFTER,
     # modules of the catalog installed into an existing database (UX-008 §7.2), without demo data: $3 is
     # without_demo() of the image's Odoo
@@ -1000,7 +1008,9 @@ def db_target(project: Path, name: str, terminal: bool = False) -> tuple[str, st
 RESTART_KEEPS = ("db",)
 
 
-_ODOO_VERSION = re.compile(r"Odoo Server (?:saas~)?(\d+)")
+_ODOO_VERSION = re.compile(r"(?:Odoo|OpenERP) Server (?:saas~)?(\d+)")
+# OpenERP 6.1 (templates/openerp-6.1): its odoo --version says OpenERP Server 6.1-…, read as 6; its image has db61
+OPENERP_MAJOR = 6
 # the major version from which --without-demo is a boolean of new databases (odoo/tools/config.py of 19.0 and
 # 20.0: "--without-demo", nargs '?'; another value is warned about, "since 19.0, invalid boolean value")
 DEMO_BOOLEAN_FROM = 19
@@ -1031,15 +1041,45 @@ def odoo_major(project: Path, service_name: str, running: bool) -> int | None:
                               stdin=subprocess.DEVNULL, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    found = _ODOO_VERSION.search(done.stdout or "")
-    return int(found.group(1)) if done.returncode == 0 and found else None
+    return version_major(done.stdout or "") if done.returncode == 0 else None
+
+
+def version_major(text: str) -> int | None:
+    """The major version an odoo --version says: Odoo Server 20.0-…: 20;
+    OpenERP Server 6.1-…: 6 (OPENERP_MAJOR); None when it says none."""
+    found = _ODOO_VERSION.search(text)
+    return int(found.group(1)) if found else None
+
+
+def openerp_commands(project: Path, action: str, args: list[str]) -> list[list[str]]:
+    """What OpenERP 6.1 runs for an Odoo's dump, load, neutralize, verify and
+    init: db61 of its image (templates/openerp-6.1/build/db61.sh), the
+    arguments checked as for an Odoo."""
+    run_own = ["run", "--rm", "-T", "--entrypoint", "sh"]
+    if action == "dump":
+        if args[2:]:
+            raise HelperError("OpenERP 6.1 cannot dump a database without its filestore: it keeps no filestore")
+        return [_script(service(project, args[0]), "61-dump", _database(args[1]))]
+    if action == "load":
+        return [[*run_own, service(project, args[0]), "-c", SCRIPTS["61-load-neutralize" if args[2:] else "61-load"],
+                 "sh", _database(args[1])]]
+    if action == "neutralize":
+        return [[*run_own, service(project, args[0]), "-c", SCRIPTS["61-neutralize"], "sh", _database(args[1])]]
+    if action == "verify":
+        env = on_cluster(project)
+        prefix = ["-e", "OMNIACLI_VERIFY=" + machinedb.verify_prefix(env["role"])] if env else []
+        return [["run", "--rm", "-T", *prefix, "--entrypoint", "sh", service(project, args[0]), "-c",
+                 SCRIPTS["61-verify"], "sh"]]
+    # init: the modules and the language checked by commands()
+    return [[*run_own, service(project, args[0]), "-c", SCRIPTS["61-init"], "sh", _database(args[1]), args[2],
+             *args[3:]]]
 
 
 def legacy(major: int | None) -> bool:
     """The Odoo of the image dumps, loads and neutralizes with odoo/legacy_db.py
     (12 to 15), not with odoo db and odoo neutralize (16 and later, or not
-    known: as before); one before 12 is refused."""
-    if major is not None and major < LEGACY_FROM:
+    known: as before); one before 12 is refused, but OpenERP 6.1 (db61)."""
+    if major is not None and major < LEGACY_FROM and major != OPENERP_MAJOR:
         raise HelperError(f"Odoo {major}: OmniaCLI dumps, loads and neutralizes Odoo {LEGACY_FROM} and later")
     return major is not None and major < ODOO_DB_FROM
 
@@ -1078,6 +1118,8 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         # dump <odoo service> <database> [--no-filestore]: the zip to the output
         if len(args) not in (2, 3) or args[2:] not in ([], ["--no-filestore"]):
             raise HelperError("usage: dump <service> <database> [--no-filestore]")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, args)
         if legacy(major):
             if args[2:]:
                 raise HelperError(f"Odoo {major} cannot dump a database without its filestore")
@@ -1089,6 +1131,8 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         # load <odoo service> <database> [--neutralize]: the zip from the input
         if len(args) not in (2, 3) or args[2:] not in ([], ["--neutralize"]):
             raise HelperError("usage: load <service> <database> [--neutralize]")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, args)
         # in a container of its own: the Odoo service may be stopped (a
         # restore loads with Odoo stopped), run starts the database it needs
         script = ("legacy-" if legacy(major) else "") + ("load-neutralize" if args[2:] else "load")
@@ -1148,6 +1192,8 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
             raise HelperError(f"{args[2]!r} is not a list of module names")
         if args[3:] and not LANGUAGE.fullmatch(args[3]):
             raise HelperError(f"{args[3]!r} is not a language, as it_IT")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, [args[0], args[1], ",".join(modules), *args[3:]])
         return [["run", "--rm", "-T", service(project, args[0]), "odoo", "-d", _database(args[1]),
                  "-i", ",".join(modules), "--stop-after-init", without_demo(major), "--no-http",
                  *(["--load-language", args[3]] if args[3:] else [])]]
@@ -1166,6 +1212,8 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         # be stopped), the check given in its environment
         if len(args) != 1:
             raise HelperError("usage: verify <service>")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, args)
         env = on_cluster(project)
         # on the machine's cluster: a name only its own pg_hba line reaches
         prefix = ["-e", "OMNIACLI_VERIFY=" + machinedb.verify_prefix(env["role"])] if env else []
@@ -1219,6 +1267,8 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         # neutralize <odoo service> <database>: in a container of its own
         if len(args) != 2:
             raise HelperError("usage: neutralize <service> <database>")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, args)
         old = legacy(major)
         return [["run", "--rm", "-T", *(legacy_env() if old else ()), "--entrypoint", "sh", service(project, args[0]),
                  "-c", SCRIPTS["legacy-neutralize" if old else "neutralize"], "sh", _database(args[1])]]

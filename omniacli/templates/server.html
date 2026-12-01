@@ -373,6 +373,13 @@ dialog.sd { --dialog-w: 560px; }
 </nav>
 
 <section class="tab-panel" data-panel="overview">
+  {# what the panel does not do for this instance's Odoo (its template's off: OpenERP 6.1), each with why #}
+  {% if instance_off %}
+  <div class="banner warn" role="note">
+    <p>{{ _("What OmniaCLI does not do for this instance, and why") }}</p>
+    <ul>{% for why in instance_off.values() %}<li>{{ _(why) }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
   {# the head of the tab: the Odoo running and its updates, the workers, the database, the repositories #}
   {% if can_act %}
   {% set pull_image = (buttons[inst.key].service or []) | selectattr("action.id", "equalto", "pull-image") | first %}

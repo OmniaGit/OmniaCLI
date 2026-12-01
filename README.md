@@ -2581,26 +2581,43 @@ root helper refuses its backup and restore); such an instance stays
 reachable as a venv (type `odoo`, a venv of Odoo 10 or later, adopted as it
 is).
 
-**OpenERP 6.1** is staged, not offered: `templates-staged/openerp-6.1`
-(not installed by the package) holds its template and the `Dockerfile` of
-its image, there being no official one: Debian 9 from archive.debian.org,
-Python 2.7.13, OpenERP 6.1-20140804 from nightly.odoo.com checked by its
-SHA-256, psycopg2 2.6.2, the client 14.5 of PostgreSQL's archive (the newest
-for Debian 9: the template runs PostgreSQL 14), one change to OpenERP (its
-many2many tables were made `WITH OIDS`, which PostgreSQL 12 and later
-refuse), uid 101. `db61.sh` beside it creates a database, makes and loads a
-zip as Odoo's (`dump.sql`, `manifest.json`, no filestore: 6.1 keeps the
-attachments in the database) and neutralizes (crons off, every mail server
-sent to `invalid:1025`). Proved on 01/12/2026 with docker on the project the
-template makes: the image built, a database with `base` and `mail` and
-`it_IT`, the web client (`/web/webclient/home`), admin's login, backup,
-restore neutralized, a file that is no zip refused, start again. The panel
-cannot build an image (a template is three files, `compose.yaml` may not
-`build`) nor drive 6.1, whose command line has no `odoo shell`, no `-d`
-that creates a database, and no `/web/login`: what is missing is the
-decision of where its image is built and the switches of each feature.
+**OpenERP 6.1** (`openerp-6.1`, a database of its own on PostgreSQL 14) has
+no official image: its template's `build/` holds the `Dockerfile` and
+`db61.sh`, and the root helper builds the image on the machine at the first
+creation (Carlo, 01/12/2026): the job's step *Preparing the image (the first
+time 5-10 minutes)*, `workspace-helper image <template>`, its output in the
+job's log; a later creation finds it. Its tag, `omniacli-local/<template>:<16
+hex>`, is of the bytes of `build/`, which the compose file names
+`${BUILT_IMAGE}` (no other template may): a changed Dockerfile is another
+image. Only the package's templates build: one of the download server is
+its three files, a template with `build/` is never published nor loaded from
+there (`stacktemplates.load_template(may_build=False)`). No build argument
+is given; the Dockerfile pins OpenERP by its SHA-256 and the key of
+PostgreSQL's archive by its fingerprint; docker's classic builder runs its
+steps on a network of the workspaces' pool made for the build, so they go
+out under the workspaces' firewall (no address of the machine nor of its
+private networks), and the network is removed after.
 
-The root helper, `omniacli workspace-helper disk|drop|limits|create|remove|web|owncert|firewall|template-install|conf|space|portal`
+The image: Debian 9 from archive.debian.org, Python 2.7.13, OpenERP
+6.1-20140804 from nightly.odoo.com, psycopg2 2.6.2, the client 14.5 of
+PostgreSQL's archive (the newest for Debian 9: the template runs PostgreSQL
+14), one change to OpenERP (its many2many tables were made `WITH OIDS`,
+which PostgreSQL 12 and later refuse), uid 101. The helper reads *OpenERP
+Server 6.1* as the major 6 and runs `db61` of the image for the creation, the
+backup and the restore (a zip as Odoo's, `dump.sql` and `manifest.json`, no
+filestore: 6.1 keeps the attachments in the database), the check of a backup
+and the neutralization (crons off, every mail server sent to
+`invalid:1025`, the incoming mail servers off and their passwords emptied,
+the users' Google password, `base_synchro`'s servers, the companies' PayPal
+account; 6.1 has no payment acquirer nor EDI). What the panel does not do
+for it, each said on the instance's Overview with why, refused where asked
+and in its summary (REST, MCP): **Log in as…**, the admin's password and
+country at the creation, the Extended options, the update of the changed
+modules, the update and install of modules from the panel, the times of the
+requests (its log writes none; the monitor probes `/web/webclient/home`),
+the profiler; **Pull image** is refused (no registry has it).
+
+The root helper, `omniacli workspace-helper disk|drop|limits|create|remove|web|owncert|firewall|template-install|image|conf|space|portal`
 (`workspacehelper.py`; `portal`: the customers' portal, OmniaCLI's own panel
 on a name of the machine for the users of the workspaces, set in Options:
 `docs/portale-clienti.md`), takes names only (workspace, instance, template), a

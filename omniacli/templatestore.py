@@ -149,7 +149,7 @@ def install(name: str, config: Path = SYSTEM_CONFIG) -> dict:
         new.mkdir(mode=0o755)
         try:
             stacktemplates.unpack(copy, new / name)
-            template = stacktemplates.load_template(new / name)
+            template = stacktemplates.load_template(new / name, may_build=False)
         except stacktemplates.TemplateError as exc:
             raise StoreError(str(exc)) from None
         if template.version != manifest["version"]:

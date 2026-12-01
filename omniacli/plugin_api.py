@@ -654,6 +654,34 @@ def catches_mail(instance: Instance) -> bool:
     return isinstance(meta, dict) and meta.get(MAIL_CAPTURE) is True
 
 
+def _instance_meta(instance: Instance) -> dict:
+    """The instance.json of a workspace's instance (its template, what it was made with), {} for another."""
+    if instance.restart.type != "compose":
+        return {}
+    try:
+        meta = json.loads((Path(instance.restart.service).parent / INSTANCE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def instance_off(instance: Instance) -> dict[str, str]:
+    """What the panel does not do for the instance's Odoo, {feature: why}, as its template said at its creation
+    (stacktemplates.OFF_FEATURES; OpenERP 6.1's); {} for every other instance."""
+    off = _instance_meta(instance).get("off")
+    return {str(k): str(v) for k, v in off.items()} if isinstance(off, dict) else {}
+
+
+# the path the monitor probes on an Odoo (a page every Odoo of 12 and later serves, without a session)
+PROBE_PATH = "/web/login"
+
+
+def probe_path(instance: Instance) -> str:
+    """The path the monitor probes: the template's (OpenERP 6.1 has no /web/login), else PROBE_PATH."""
+    probe = str(_instance_meta(instance).get("probe") or "")
+    return probe if re.fullmatch(r"/[A-Za-z0-9/_.-]{0,99}", probe) else PROBE_PATH
+
+
 def needs_vector(backup: Path) -> bool:
     """The dump makes the PostgreSQL extension vector (the ai module of Odoo Enterprise 19 installed in it)."""
     try:

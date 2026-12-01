@@ -157,7 +157,8 @@ from .config import (
     server_to_dict,
 )
 from .jobs import FINISHED, INTERRUPTED, STARTED as JOBS_STARTED, SUCCESS, Job, JobFailed, JobManager, filter_jobs
-from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, needs_vector, restore_fetched,
+from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, instance_off, needs_vector,
+                         restore_fetched,
                          vector_refusal)
 from .pullcrypto import PullerCryptoError, new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
@@ -3778,6 +3779,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # and its mailboxes Odoo reads, written to as an outside sender (UX-008 §5.4)
             "mail_inbox": bool(staging_of) and await asyncio.to_thread(staging_inbox, srv.name) is not None,
             # an Odoo older than the alias domain: why it has no mailboxes
+            # what the panel does not do for this Odoo, with why (its template's off: OpenERP 6.1)
+            "instance_off": instance_off(srv.production) if srv.production is not None else {},
             "mail_old_odoo": workspacehelper.without_alias_domain(
                 (await asyncio.to_thread(staging_mail_meta, srv.name))[1]) if staging_of else None,
             "mail_domain": stagingmail.domain_of(srv.name),
@@ -11349,6 +11352,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         template = await asyncio.to_thread(instance_template, ws, name[len(ws.name) + 1:])
         if template is None:
             return refuse(f"{name} was not made from a template installed here")
+        if template.off.get("options"):
+            return refuse(template.off["options"])
         code, out = await ops.capture(instance.restart.command("options", template.odoo_service), timeout=120)
         found = stacktemplates.options_answer(code, out)
         if "error" in found:

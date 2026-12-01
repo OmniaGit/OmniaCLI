@@ -139,6 +139,11 @@ for template in "$SRC"/templates/*/; do
     install -d -m 755 "$PKG/usr/share/omniacli/templates/$name"
     install -m 644 "$template"template.json "$template"compose.yaml "$template"odoo.conf.in \
         "$PKG/usr/share/omniacli/templates/$name/"
+    # the build context of an image built on the machine (stacktemplates.BUILD_FOLDER): the package's only
+    if [ -d "$template"build ]; then
+        install -d -m 755 "$PKG/usr/share/omniacli/templates/$name/build"
+        install -m 644 "$template"build/* "$PKG/usr/share/omniacli/templates/$name/build/"
+    fi
 done
 install -m 644 "$FILES/default" "$PKG/etc/default/omniacli"
 install -m 440 "$FILES/sudoers" "$PKG/etc/sudoers.d/omniacli"

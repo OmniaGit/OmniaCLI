@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import gzip
+import hashlib
 import io
 import json
 import re
@@ -46,7 +47,21 @@ NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
 FIELD_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # the variables OmniaCLI gives every instance (in .env and odoo.conf)
 GENERATED = ("PROJECT", "HTTP_PORT", "WEBSOCKET_PORT", "DB_PASSWORD", "DB_SUPER_PASSWORD", "SUBNET", "SLICE",
-             "DB_USER", "DB_SOCKET", "DB_HOST", "DB_PORT")
+             "DB_USER", "DB_SOCKET", "DB_HOST", "DB_PORT", "BUILT_IMAGE")
+# a template whose image is built on the machine (OpenERP 6.1, no official image; Carlo, 01/12/2026): its folder
+# build/ holds the Dockerfile and the files it copies, the build context; the root helper builds it at the first
+# creation (workspace-helper image) for the package's templates only, never one of the download server (an
+# archive of the three files above). Its tag is of the context's own bytes (image_tag): a change makes another
+# image, the same files the same one; the compose file names it ${BUILT_IMAGE}, which no other template may
+BUILD_FOLDER = "build"
+BUILD_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+BUILD_MAX_FILES = 16
+IMAGE_PREFIX = "omniacli-local/"
+BUILT_VARIABLE = "${BUILT_IMAGE}"
+# what the panel does not do for a template's Odoo, each with the sentence that says why (template.json "off"): the
+# features named, nothing else; and the path the monitor probes when /web/login is not one of that Odoo's
+OFF_FEATURES = ("login_as", "setup", "options", "update", "modules", "monitor_requests", "profiler", "mail_capture")
+PROBE_PATH = re.compile(r"/[A-Za-z0-9/_.-]{0,99}")
 CONF_PLACEHOLDERS = ("ADDONS_PATH", "DB_NAME", "ADMIN_PASSWD", "DB_TEMPLATE")
 # a template whose database is the machine's cluster (template.json
 # "database": "machine", docs/adr/postgresql-della-macchina.md AD-001): no
@@ -265,6 +280,20 @@ class Template:
     database: str = "dedicated"
     postgres: str = ""
     dedicated: str = ""
+    # the build context of its image (BUILD_FOLDER), None for a template of a published image
+    build: Path | None = None
+    off: dict = field(default_factory=dict)
+    probe: str = ""
+
+    @property
+    def image_tag(self) -> str:
+        """The local tag of the image built from build/: of its files' names and bytes, nothing of a user's."""
+        if self.build is None:
+            return ""
+        digest = hashlib.sha256()
+        for path in sorted(p for p in self.build.iterdir() if p.is_file()):
+            digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+        return f"{IMAGE_PREFIX}{self.name}:{digest.hexdigest()[:16]}"
 
     @property
     def on_machine(self) -> bool:
@@ -360,10 +389,14 @@ class Template:
                 "dedicated": self.dedicated, "postgres": self.postgres,
                 "fields": [{"name": f.name, "label": f.label, "default": f.default, "choices": f.choices,
                             "pattern": f.pattern} for f in self.fields],
-                "parameters": [p.to_dict() for p in self.parameters]}
+                "parameters": [p.to_dict() for p in self.parameters],
+                # what the panel does not do for its Odoo, with why; an image built on the machine
+                "off": dict(self.off), "builds_image": self.build is not None}
 
 
-def load_template(folder: Path) -> Template:
+def load_template(folder: Path, may_build: bool = True) -> Template:
+    """The template in folder, checked; may_build: it may build its image
+    (the package's folder; never one of the download server)."""
     folder = Path(folder)
     for name in FILES:
         path = folder / name
@@ -430,6 +463,25 @@ def load_template(folder: Path) -> Template:
     # New instance dialog says why a version whose PostgreSQL is not the cluster's is not offered there
     if mode == "dedicated" and postgres and not re.fullmatch(r"\d{1,3}", postgres):
         raise TemplateError(f"{name}: postgres {postgres!r} is the major of its PostgreSQL, as 17")
+    build = folder / BUILD_FOLDER
+    if build.is_symlink() or (build.exists() and not build.is_dir()):
+        raise TemplateError(f"{name}: {BUILD_FOLDER} is not a folder")
+    if build.is_dir():
+        if not may_build:
+            raise TemplateError(f"{name}: a template that builds its image is the package's only")
+        files = list(build.iterdir())
+        if (not (build / "Dockerfile").is_file() or len(files) > BUILD_MAX_FILES
+                or any(p.is_symlink() or not p.is_file() or not BUILD_FILE.fullmatch(p.name)
+                       or p.stat().st_size > MAX_FILE for p in files)):
+            raise TemplateError(f"{name}: {BUILD_FOLDER}/ holds a Dockerfile and at most {BUILD_MAX_FILES} regular "
+                                f"files of at most {MAX_FILE} bytes, named a-z A-Z 0-9 . _ -")
+    off = meta.get("off") or {}
+    if not isinstance(off, dict) or not set(off) <= set(OFF_FEATURES) or not all(
+            isinstance(v, str) and v.strip() for v in off.values()):
+        raise TemplateError(f"{name}: off is {{feature: why}}, the features among {', '.join(OFF_FEATURES)}")
+    probe = str(meta.get("probe") or "")
+    if probe and not PROBE_PATH.fullmatch(probe):
+        raise TemplateError(f"{name}: probe is a path of the web server, as /web/login")
     template = Template(
         folder=folder, name=name, label=str(meta.get("label") or name), version=str(meta.get("version") or ""),
         odoo_service=str(meta.get("odoo_service") or "odoo"),
@@ -439,7 +491,8 @@ def load_template(folder: Path) -> Template:
         addons_path=[str(p) for p in meta.get("addons_path") or []],
         customer_addons=str(meta.get("customer_addons") or ""), data=data, fields=fields,
         compose=(folder / "compose.yaml").read_text(encoding="utf-8"),
-        conf=(folder / "odoo.conf.in").read_text(encoding="utf-8"), parameters=parameters)
+        conf=(folder / "odoo.conf.in").read_text(encoding="utf-8"), parameters=parameters,
+        build=build if build.is_dir() else None, off={k: str(v) for k, v in off.items()}, probe=probe)
     found = check_compose(template)
     if found:
         raise TemplateError(f"{name}: its compose.yaml is refused:\n  " + "\n  ".join(found))
@@ -453,6 +506,8 @@ def check_compose(template: Template) -> list[str]:
     for name in VARIABLE.findall(template.compose):
         if name not in known:
             found.append(f"${{{name}}} is neither a field nor one OmniaCLI makes")
+    if template.build is None and BUILT_VARIABLE in template.compose:
+        found.append(f"{BUILT_VARIABLE}: the image built on the machine, for a template with {BUILD_FOLDER}/ only")
     try:
         data = yaml.safe_load(template.compose)
     except yaml.YAMLError as exc:
@@ -518,6 +573,9 @@ def check_compose(template: Template) -> list[str]:
             found.append(f"{where}.logging: json-file with max-size and max-file is required")
     if "DB_SUPER_PASSWORD" in str((data["services"].get(template.odoo_service) or {}).get("environment")):
         found.append(f"services.{template.odoo_service}: the database's superuser password is not for Odoo")
+    if template.build is not None and (data["services"].get(template.odoo_service) or {}).get("image") != BUILT_VARIABLE:
+        found.append(f"services.{template.odoo_service}.image: {BUILT_VARIABLE}, its own image built from "
+                     f"{BUILD_FOLDER}/")
     if template.on_machine:
         if template.odoo_service not in data["services"]:
             found.append(f"service {template.odoo_service} is required")
@@ -648,16 +706,17 @@ def version_key(version: str) -> tuple:
 def available(folders: list[Path]) -> dict[str, Template]:
     """The templates of folders: of two with one name (the package's and a
     downloaded one) the higher version, the first folder's when equal; a
-    folder that is not a valid template is left out."""
+    folder that is not a valid template is left out. Only the first folder
+    (the package's) may hold a template that builds its image."""
     found: dict[str, Template] = {}
-    for base in folders:
+    for index, base in enumerate(folders):
         if not base.is_dir():
             continue
         for folder in sorted(base.iterdir()):
             if not folder.is_dir() or folder.is_symlink():
                 continue
             try:
-                template = load_template(folder)
+                template = load_template(folder, may_build=index == 0)
             except TemplateError:
                 continue
             if folder.name not in found or version_key(template.version) > version_key(found[folder.name].version):
@@ -681,6 +740,9 @@ def pack(folder: Path, dest_dir: Path) -> dict:
     the same bytes for the same files (no time, no owner). Its entry of the
     index: name, label, description, version, file."""
     template = load_template(folder)
+    if template.build is not None:
+        raise TemplateError(f"{template.name}: a template that builds its image is the package's only: "
+                            "it is not published")
     meta = json.loads((Path(folder) / "template.json").read_text(encoding="utf-8"))
     path = Path(dest_dir) / archive_name(template.name)
     buffer = io.BytesIO()

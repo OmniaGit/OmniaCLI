@@ -1549,15 +1549,19 @@ def pick_ports(count: int) -> list[int]:
     raise HelperError(f"no {count} free ports in {PORTS.start}-{PORTS.stop - 1}")
 
 
-def _template_in(folder: Path) -> stacktemplates.Template:
+def _template_in(folder: Path, may_build: bool = False) -> stacktemplates.Template:
+    """may_build: a template of the package's folder, which may build its image."""
     _safe_folder(folder, "the template")
     _, uid, groups = caller()
-    for file_name in stacktemplates.FILES:
+    build = folder / stacktemplates.BUILD_FOLDER
+    names = [*stacktemplates.FILES, *(f"{stacktemplates.BUILD_FOLDER}/{p.name}" for p in sorted(build.iterdir()))
+             ] if build.is_dir() and not build.is_symlink() else list(stacktemplates.FILES)
+    for file_name in [*names, *([stacktemplates.BUILD_FOLDER] if build.is_dir() else [])]:
         st = (folder / file_name).lstat()
         if stat.S_ISLNK(st.st_mode) or (uid != 0 and composehelper._writable(st, uid, groups)):
             raise HelperError(f"the template's {file_name} is a link or writable by the caller")
     try:
-        return stacktemplates.load_template(folder)
+        return stacktemplates.load_template(folder, may_build=may_build)
     except stacktemplates.TemplateError as exc:
         raise HelperError(str(exc)) from None
 
@@ -1572,12 +1576,56 @@ def template_named(name: str) -> stacktemplates.Template:
         folder = base / name
         if folder.is_symlink() or not folder.is_dir():
             continue
-        template = _template_in(folder)
+        template = _template_in(folder, may_build=base == TEMPLATES)
         if found is None or stacktemplates.version_key(template.version) > stacktemplates.version_key(found.version):
             found = template
     if found is None:
         raise HelperError(f"no template {name} in {TEMPLATES} or {templatestore.INSTALLED}")
     return found
+
+
+# the image of a template built on the machine (stacktemplates.BUILD_FOLDER, OpenERP 6.1; Carlo, 01/12/2026): docker's
+# classic builder, the only one whose RUN steps go on a network of the caller's (BuildKit's: default, host or none),
+# so they leave from an address of the workspaces' pool, under their firewall as every container of an instance (no
+# address of the machine nor of its private networks; measured on lab5, 01/12/2026); never a build argument
+IMAGE_BUILD_TIMEOUT = 3600
+
+
+def _has_image(tag: str) -> bool:
+    return subprocess.run([_tool("docker"), "image", "inspect", tag], env=ENV, capture_output=True).returncode == 0
+
+
+def _stream(*cmd: str, env: dict | None = None) -> None:
+    """A command whose output goes to the helper's own, as it comes (the job's log)."""
+    done = subprocess.run([_tool(cmd[0]), *cmd[1:]], env=env or ENV, stdout=sys.stdout, stderr=subprocess.STDOUT,
+                          timeout=IMAGE_BUILD_TIMEOUT)
+    if done.returncode:
+        raise HelperError(f"{' '.join(cmd[:2])} ended with exit code {done.returncode}")
+
+
+def image(name: str) -> dict:
+    """image <template>: the image of a template of the package built from
+    its build context, the first time; then the same image is there."""
+    folder = TEMPLATES / name
+    if not stacktemplates.NAME.fullmatch(name) or folder.is_symlink() or not folder.is_dir():
+        raise HelperError(f"no template {name} in {TEMPLATES}: the package's only build their image")
+    template = _template_in(folder, may_build=True)
+    if template.build is None:
+        raise HelperError(f"{name} builds no image: it runs a published one")
+    tag = template.image_tag
+    if _has_image(tag):
+        return {"image": tag, "built": False}
+    if not firewall_in_place():
+        firewall("on")
+    network = f"omniacli-build-{secrets.token_hex(4)}"
+    _run("docker", "network", "create", "--subnet", pick_subnets(1)[0], network)
+    try:
+        print(f"building {tag} from {template.build}", flush=True)
+        _stream("docker", "build", "--pull", "--network", network, "--label", f"omniacli.template={name}",
+                "-t", tag, str(template.build), env={**ENV, "DOCKER_BUILDKIT": "0"})
+    finally:
+        _run("docker", "network", "rm", network, check=False)
+    return {"image": tag, "built": True}
 
 
 def template_install(name: str) -> dict:
@@ -1825,7 +1873,10 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
             # the cluster of a linked OmniaCLI: which link and PostgreSQL (the pages name it, the removal asks it)
             **({"database_link": remote["link"], "database_major": remote["major"]}
                if remote and remote.get("link") else {}),
-            **({enterprise.META: odoo_enterprise} if odoo_enterprise else {})}
+            **({enterprise.META: odoo_enterprise} if odoo_enterprise else {}),
+            # what the panel does not do for its Odoo, with why, and the path its monitor probes (template.json):
+            # read by the pages, the plugin and the monitor (plugin_api.instance_off, probe_path)
+            **({"off": template.off} if template.off else {}), **({"probe": template.probe} if template.probe else {})}
     if template.own_database and machinedb.has_vector(_db_image(template.compose, template.db_service)):
         # its PostgreSQL has pgvector: dbinit/ makes the template database with vector at the first start,
         # which odoo.conf names (Odoo creates its database, a restore, a staging from it)
@@ -1848,6 +1899,9 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
                    "WEBSOCKET_PORT": str(ws_port), "DB_PASSWORD": stacktemplates.new_password(),
                    "DB_SUPER_PASSWORD": stacktemplates.new_password(),
                    "SUBNET": subnets[index], "SLICE": slice_name(name)}
+            if template.build is not None:
+                # the image built on the machine from the template's build context (image, before this)
+                env["BUILT_IMAGE"] = template.image_tag
             if machine:
                 env.update({"DB_CLUSTER": machine["major"], "DB_USER": machine["role"], "DB_SOCKET": machine["socket"]})
             if remote:
@@ -5980,7 +6034,7 @@ ACTIONS = {"disk": (disk, 3), "drop": (drop, 2), "limits": (limits, 3), "create"
            "tree-prune": (tree_prune, 4), "machine-db-arrive": (machine_db_arrive, 2),
            "machine-db-replica-stop": (machine_db_replica_stop, 2), "db-dump": (db_dump, 3), "db-restore": (db_restore, 3),
            "db-counts": (db_counts, 3), "db-empty": (db_empty, 3),
-           "web": (web, 3), "web-names": (web_taken, 1), "upstream": (upstream, 6), "maintenance": (maintenance, 5), "forward": (forward, 3), "owncert": (owncert, 2), "owncert-read": (owncert_read, 2), "firewall": (firewall, 1), "template-install": (template_install, 1),
+           "web": (web, 3), "web-names": (web_taken, 1), "upstream": (upstream, 6), "maintenance": (maintenance, 5), "forward": (forward, 3), "owncert": (owncert, 2), "owncert-read": (owncert_read, 2), "firewall": (firewall, 1), "template-install": (template_install, 1), "image": (image, 1),
            "conf": (conf, 5), "space": (space, 0),
            "storage-setup": (storage_setup, 0), "storage-check": (storage_check, 1), "storage-reset": (storage_reset, 1),
            "pitr-enable": (pitr_enable, 4), "pitr-base": (pitr_base, 5), "pitr-state": (pitr_state, 4),

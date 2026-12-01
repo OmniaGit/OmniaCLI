@@ -32,14 +32,6 @@
   ],
   "fields": [
     {
-      "name": "IMAGE",
-      "label": "Image",
-      "default": "omniacli/openerp:6.1-20140804",
-      "choices": [
-        "omniacli/openerp:6.1-20140804"
-      ]
-    },
-    {
       "name": "INIT_MODULES",
       "label": "Modules installed at the creation",
       "default": "base",
@@ -185,5 +177,15 @@
       "default": ""
     }
   ],
-  "description": "OpenERP 6.1-20140804 on Python 2.7 (Debian 9), built on the machine from its Dockerfile: staged, not installed yet"
+  "description": "OpenERP 6.1-20140804 on Python 2.7 (Debian 9), its image built on the machine at the first creation",
+  "off": {
+    "login_as": "Log in as: OpenERP 6.1 keeps its sessions in its own process, with no store OmniaCLI could write one in",
+    "setup": "The admin's password and the country at the creation: OpenERP 6.1 has no odoo shell; its admin's password is admin, change it in OpenERP",
+    "options": "The Extended options: the panel reads them with Python 3, OpenERP 6.1 runs Python 2.7; the Basic view writes its parameters",
+    "update": "The update of the changed modules: click-odoo-update does not run on OpenERP 6.1's Python 2.7; update them in OpenERP, Settings › Modules",
+    "modules": "Update and install of modules from the panel: OpenERP 6.1's server has no --no-http; update and install them in OpenERP, Settings › Modules",
+    "monitor_requests": "The times of the requests: OpenERP 6.1 writes none in its log; the monitor counts its requests and probes /web/webclient/home",
+    "profiler": "The profiler: OpenERP 6.1 has none (Odoo has one from version 15)"
+  },
+  "probe": "/web/webclient/home"
 }
