@@ -16,7 +16,7 @@ import shutil
 
 import pytest
 
-from omniacli import backupcheck, destinations, notify, offsite, offsitefacts, offsitestopped, pullcrypto, schedules
+from omniacli import backupcheck, destinations, i18n, notify, offsite, offsitefacts, offsitestopped, pullcrypto, schedules
 
 from .test_app import AUTH, POST, client, wait_job  # noqa: F401 - the client fixture
 from .test_destinations import rclone  # noqa: F401 - the rclone fixture
@@ -315,3 +315,23 @@ def test_a_setting_inside_the_name_of_the_destination_keeps_its_name():
     text = "x.ocpf does not decrypt with the key of s8-vault; sftp://vault@172.30.0.38/copies/x"
     said = offsitestopped.hidden(text, dest)
     assert said == "x.ocpf does not decrypt with the key of s8-vault; sftp://s8-vault@s8-vault/s8-vault/x", said
+
+
+def test_the_words_of_the_try_in_italian():
+    """The step of UX-016 criterion 12 and what the try's job, its row and its mail say (lab4: the error and «not
+    notified» stayed in English)."""
+    lines = {"00:13:47 --- Try from the copy in sftp-a": "00:13:47 --- Prova dalla copia in sftp-a",
+             "--- Restore try from the copy in sftp-a: after its copy":
+                 "--- Prova di ripristino dalla copia in sftp-a: dopo la sua copia",
+             "FAILED: x.zip.ocpf does not decrypt with the key of sftp-a: another key, or the copy is damaged":
+                 "FALLITO: x.zip.ocpf non si decifra con la chiave di sftp-a: un'altra chiave, o la copia è danneggiata",
+             "--- not notified: no SMTP server on the Options page: the emails are not sent":
+                 "--- non avvisati: nessun server SMTP nella pagina Impostazioni: le email non partono"}
+    for english, italian in lines.items():
+        assert i18n.tr("it", english) == italian
+    for english in ("Restore try of x.zip from its copy in sftp-a", "its SHA-256 is the one of the backup made here",
+                    "Restore try from the off-site copy failed: x", "restore tried from this copy on {date}",
+                    "OmniaCLI lab: schedule backup.srv.production restore try from the off-site copy failed on srv/production",
+                    "Not enough space on the disk of the backups to try the copy: 2.0 GB needed, 1.0 GB free: the try is "
+                    "on the file here"):
+        assert i18n.tr("it", english) != english, english
