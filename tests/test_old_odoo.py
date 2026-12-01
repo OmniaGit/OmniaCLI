@@ -123,9 +123,9 @@ def test_the_helper_asks_the_image_its_odoo_for_those_actions(tmp_path, monkeypa
     monkeypatch.setattr(composehelper, "odoo_major", lambda p, s, running: asked.append(s) or 14)
     monkeypatch.setattr(composehelper, "_each", lambda p, cmds, extra: ran.extend(cmds) or 0)
     assert composehelper.run([str(project), "neutralize", "odoo", "shop"]) == 0
-    assert asked == ["odoo"] and "OMNIACLI_LEGACY" in ran[0][3]
+    assert asked == ["odoo"] and any(a.startswith("OMNIACLI_LEGACY=") for a in ran[0])
     ran.clear()
-    assert composehelper.run([str(project), "psql", "db", "shop"]) == 0
+    assert composehelper.run([str(project), "port", "odoo", "8069"]) == 0
     assert asked == ["odoo"]
 
 
@@ -168,7 +168,7 @@ def test_legacy_db_neutralizes_as_odoo_16_does():
     assert "UPDATE payment_acquirer SET state = 'disabled'" in sql and "UPDATE payment_acquirer SET environment = 'test'" in sql
     # the server neutralize adds (host invalid, port 1025), written by the script with the columns its Odoo has
     source = (ODOO / "legacy_db.py").read_text()
-    assert "'invalid'" in source and "1025" in source
+    assert "\"smtp_host\": \"invalid\", \"smtp_port\": 1025" in source
 
 
 async def test_the_checks_accept_odoo_12(helper, monkeypatch, tmp_path):  # noqa: F811
@@ -185,18 +185,15 @@ async def test_the_checks_accept_odoo_12(helper, monkeypatch, tmp_path):  # noqa
     assert not found.ok and "needs Odoo 12" in found.detail
 
 
-async def test_odoo_12_does_not_update_the_changed_modules_by_itself(helper):  # noqa: F811
-    """click-odoo-update needs Python 3.7, odoo:12.0 has 3.5: said in the job, the helper not asked."""
-    calls, answers = helper
-    inst = _server().test
-    answers["version"] = (0, "Odoo Server 12.0-20211006")
-    j = job()
-    await inst.plugin.after_pull(j, inst)
-    assert ["update", "odoo", "DB_test"] not in calls
-    assert any("Odoo 12" in line and "update them by name" in line for line in j.lines)
-    answers["version"] = (0, "Odoo Server 13.0-20221005")
-    await inst.plugin.after_pull(job(), inst)
-    assert ["update", "odoo", "DB_test"] in calls
+def test_odoo_12_does_not_update_the_changed_modules_by_itself():
+    """click-odoo-update needs Python 3.7, odoo:12.0 has 3.5: the update says it in the job and ends well, the pull
+    or the restore goes on (the modules are updated by name); after a pull and a zero-downtime update alike."""
+    for name in ("update", "next-update"):
+        script = composehelper.SCRIPTS[name]
+        guard = "python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' || "
+        assert guard + '{ echo "' + composehelper.OLD_PYTHON + '" >&2; exit 0; }' in script
+        assert script.index(guard) < script.index("click-odoo-update -d")
+    assert "(Odoo 12)" in composehelper.OLD_PYTHON and "update them by name" in composehelper.OLD_PYTHON
 
 
 def test_the_update_finds_a_click_for_python_37():
@@ -221,9 +218,26 @@ def test_the_readme_lists_the_templates():
 
 
 def test_the_new_texts_are_in_italian():
-    said = ("WARNING: Odoo 12: its Python cannot run click-odoo-update (Python 3.7 and later): the changed modules "
-            "are not updated by themselves; update them by name")
-    assert i18n.tr("it", said).startswith("ATTENZIONE: Odoo 12:")
+    assert i18n.tr("it", composehelper.OLD_PYTHON).startswith("ATTENZIONE: il Python di questa immagine")
     assert i18n.tr("it", "Odoo 11: OmniaCLI dumps, loads and neutralizes Odoo 12 and later").startswith("Odoo 11:")
     assert i18n.tr("it", "Odoo 11: OmniaCLI dumps, loads and neutralizes Odoo 12 and later") != \
         "Odoo 11: OmniaCLI dumps, loads and neutralizes Odoo 12 and later"
+
+
+def test_odoo_15_profiler_is_off_with_why():
+    """Odoo 15 has ir_profile, without the count of the queries (sql_count, from 16) the panel's list reads:
+    measured on odoo:15.0, 01/12/2026. Said as no profiler, with the version it starts from."""
+    from omniacli import instanceprofile
+    with pytest.raises(instanceprofile.NoProfiler):
+        instanceprofile.answer('ERROR:  column "sql_count" does not exist\nLINE 1: ...')
+    assert instanceprofile.FIRST_MAJOR == 16
+    page = (Path(composehelper.__file__).parent / "templates" / "server.html").read_text()
+    said = "The panel reads Odoo's profiler from version 16: an older Odoo has none, or one without the count of its queries."
+    assert said in page and i18n.tr("it", said) != said
+
+
+def test_the_failures_of_the_mail_are_counted_without_failure_type():
+    """mail_mail has failure_type from Odoo 15: odoo:12.0 to 14.0 have failure_reason only (01/12/2026)."""
+    sql = composehelper.mail_query(0)
+    assert "failure_type IN" not in sql.replace("(to_jsonb(mail_mail) ->> 'failure_type') IN", "")
+    assert "(to_jsonb(mail_mail) ->> 'failure_type') = 'mail_smtp'" in sql

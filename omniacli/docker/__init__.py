@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The Odoo in Docker Compose plugin: servers of type docker.
 
-An instance is an Odoo 16 or later that runs in a compose project (restart
+An instance is an Odoo 12 or later that runs in a compose project (restart
 type compose, its service the project's folder), from a DockerOdooPLM stack
 or the official odoo image alike. Everything it does goes through the
 project's root helper (omniacli compose-helper, composehelper.py), which
 refuses a project the caller could change:
 
 - after a pull, click-odoo-update in a container of its own of the Odoo
-  service, OmniaCLI's tools mounted (no image has to carry them);
+  service, OmniaCLI's tools mounted (no image has to carry them); not on
+  Odoo 12, whose Python (3.5) cannot run it: the job says so;
 - the backup is odoo db dump, the zip named as the Odoo plugin names it;
   the restore odoo db load --force, neutralized or not, between a stop and
-  a start, then the modules updated;
+  a start, then the modules updated (Odoo 12 to 15 have no odoo db nor odoo
+  neutralize: the helper runs odoo/legacy_db.py there, the same zip);
 - the log is docker compose logs of the Odoo service; the database shell
   psql in the database service.
 
@@ -74,10 +76,10 @@ from ..plugin_api import (
 )
 from .. import zerodowntime
 
-# the first Odoo with odoo db dump/load (--force, --neutralize) and odoo neutralize in its image's
-# command line: cli/db.py and cli/neutralize.py, read in odoo:16.0 of 2025-09-09 and odoo:17.0 of
-# 2026-09-08 (22/11/2026); odoo:15.0 and 14.0 have neither
-MIN_MAJOR = 16
+# the oldest Odoo of this type: odoo db dump/load and odoo neutralize are in the command line from 16
+# (cli/db.py, cli/neutralize.py, read in odoo:16.0 of 2025-09-09 and odoo:17.0 of 2026-09-08); 12 to 15
+# have neither, the compose helper runs odoo/legacy_db.py there (odoo:12.0 to 15.0, 01/12/2026)
+MIN_MAJOR = 12
 # odoo db dump --no-filestore: from Odoo 19
 NO_FILESTORE_MAJOR = 19
 # the port Odoo listens on in its container
@@ -118,9 +120,11 @@ def on_linked_cluster(instance: Instance) -> bool:
         return False
     return isinstance(meta, dict) and bool(meta.get("database_link"))
 
-MCP_HELP = """Servers of type docker: Odoo 16 or later in a Docker Compose project, driven
+MCP_HELP = """Servers of type docker: Odoo 12 or later in a Docker Compose project, driven
 through OmniaCLI's root helper. update_test updates the changed modules
-(click-odoo-update) before the restart. A backup zip is odoo db dump's: the
+(click-odoo-update; not on Odoo 12, whose Python is 3.5: update them by name)
+before the restart. A backup zip is odoo db dump's (Odoo 12-15: the same zip, made by
+omniacli/odoo/legacy_db.py): the
 database dump and the filestore, restored with odoo db load or Odoo's
 database manager. The log is docker compose logs of the Odoo service."""
 

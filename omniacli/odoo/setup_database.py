@@ -16,14 +16,14 @@ said = []
 admin = odoo_env.ref("base.user_admin", raise_if_not_found=False) or odoo_env["res.users"].browse(2)
 if data.get("password"):
     admin.password = data["password"]
-    said.append(f"password of {admin.login} set")
+    said.append("password of %s set" % admin.login)
 if data.get("country"):
     country = odoo_env["res.country"].search([("code", "=", data["country"])], limit=1)
     company = odoo_env.company if hasattr(odoo_env, "company") else odoo_env.user.company_id
     if country:
         company.country_id = country
-        said.append(f"country of {company.name}: {country.name}")
+        said.append("country of %s: %s" % (company.name, country.name))
     else:
-        said.append(f"no country {data['country']}: left as it was")
+        said.append("no country %s: left as it was" % data["country"])
 odoo_env.cr.commit()
 print("OMNIACLI-SETUP " + "; ".join(said or ["nothing to do"]))

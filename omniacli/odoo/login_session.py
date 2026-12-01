@@ -3,7 +3,8 @@
 """Log in as a user of the instance, without the user's password and without
 a module in Odoo: the session Odoo makes at a login, made here.
 
-Run with an Odoo environment `env` (Odoo 16 and later):
+Run with an Odoo environment `env` (Odoo 12 and later; Python 3.5 in
+odoo:12.0, so no f-string here):
 
 - by click-odoo on the instance's database (an Odoo of a venv), the request
   as the first argument;
@@ -45,19 +46,24 @@ def sessions():
     """(the session store, get_default_session) of this Odoo: http.root's
     and http's from Odoo 16 to the Odoo 20 of 2026-09; the package http
     and its module session (session_store()) from the Odoo 20 of 2026-11,
-    which has no odoo.service.security either. (None, None) before 16."""
+    which has no odoo.service.security either; Odoo 12 to 15: http.root's
+    werkzeug store, whose new session has its defaults already (no
+    get_default_session: None). (None, None) when none of them is there."""
     if hasattr(http, "get_default_session") and hasattr(http, "root"):
         return http.root.session_store, http.get_default_session
     module = getattr(http, "session", None)
     if callable(getattr(module, "session_store", None)) and callable(getattr(module, "get_default_session", None)):
         return module.session_store(), module.get_default_session
+    store = getattr(getattr(http, "root", None), "session_store", None)
+    if store is not None and hasattr(store, "new") and hasattr(store, "save"):
+        return store, None
     return None, None
 
 
 def main(env):
     store, default_session = sessions()
     if store is None:
-        return {"error": "Odoo 16 or later is needed to log in as a user"}
+        return {"error": "Odoo 12 or later is needed to log in as a user"}
     request = request_of()
     # env is the superuser's (click-odoo, odoo shell): it reads every user
     users = env["res.users"].with_context(active_test=True)
@@ -71,12 +77,15 @@ def main(env):
     if not user or not user.active:
         return {"error": "no active user with id %s" % request}
     session = store.new()
-    session.update(default_session())
+    if default_session is not None:
+        session.update(default_session())
     session.db = env.cr.dbname
     session.uid = user.id
     session.login = user.login
-    session.context = dict(user.with_user(user).context_get())
-    # what security.compute_session_token (Odoo 16 to 19) and http.session's (Odoo 20) both return
+    # with_user from Odoo 13; sudo(user) in Odoo 12
+    as_user = user.with_user(user) if hasattr(user, "with_user") else user.sudo(user)
+    session.context = dict(as_user.context_get())
+    # what security.compute_session_token (Odoo 12 to 19) and http.session's (Odoo 20) both return
     session.session_token = user._compute_session_token(session.sid)
     store.save(session)
     return {"sid": session.sid, "id": user.id, "login": user.login, "name": user.name,

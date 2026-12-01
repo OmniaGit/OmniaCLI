@@ -2172,7 +2172,7 @@ dialog.sd { --dialog-w: 560px; }
     profOpen: {{ _("Open until {time}: whoever switches the profiler on in Odoo is recorded.") | tojson }},
     profOpenBy: {{ _("Open until {time}, by {who}: whoever switches the profiler on in Odoo is recorded.") | tojson }},
     profClosedEarly: {{ _("Closed at {time}, by {who}: whoever had switched the profiler on keeps it until {until}.") | tojson }},
-    profNone: {{ _("This Odoo has no profiler: it is in Odoo from version 15.") | tojson }},
+    profNone: {{ _("The panel reads Odoo's profiler from version 16: an older Odoo has none, or one without the count of its queries.") | tojson }},
     profUnreadable: {{ _("Its database could not be read: {why}") | tojson }},
     profAsk: {{ _("Open Odoo's profiler of {key} for {minutes} minutes? Whoever switches it on in Odoo's debug menu has every request of that session saved in Odoo, with its SQL and its stack: it slows those requests down. It closes by itself at {time}.") | tojson }},
     profReading: {{ _("Reading the profiles…") | tojson }},
