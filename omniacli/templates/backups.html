@@ -970,7 +970,8 @@
       if (first < 0) { upError.textContent = T.upNone; return; }
       upMachine.value = String(first);
     }
-    $("up-machine-label").hidden = upMachine.hidden = upTargets.length < 2;
+    // one machine only: no Server field, nor its hint (a workspace's admin read it alone above Workspace, lab3 01/12/2026)
+    $("up-machine-label").hidden = upMachine.hidden = $("up-machine-hint").hidden = upTargets.length < 2;
     drawWorkspaces();
   });
   upMachine.addEventListener("change", drawWorkspaces);
