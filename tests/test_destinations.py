@@ -53,9 +53,13 @@ FAKE_RCLONE = textwrap.dedent('''\
         local(paths[0]).unlink()
     elif args[0] == "lsjson":
         folder = local(paths[0])
-        if not folder.is_dir():
+        if folder.is_file():
+            # one file: rclone lists it alone, by its name
+            found, folder = [folder], folder.parent
+        elif not folder.is_dir():
             print("ERROR : directory not found"); sys.exit(3)
-        found = sorted(folder.rglob("*")) if "-R" in args else sorted(folder.iterdir())
+        else:
+            found = sorted(folder.rglob("*")) if "-R" in args else sorted(folder.iterdir())
         # each file's own time when asked (the expiry of the uploads reads it), else a fixed one
         real = os.environ.get("FAKE_RCLONE_REAL_MTIME")
         when = lambda p: (datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc).isoformat()

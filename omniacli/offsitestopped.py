@@ -118,13 +118,15 @@ def said_rows(record: dict, listings: dict[str, Listing], link: str) -> dict:
 
 def known_folders(record: dict) -> dict[str, dict]:
     """The folders of a machine's copies the central panel reads: <server>/<role> of each instance of its inventory,
-    and UPLOADS/<workspace> of each workspace of it (its uploaded databases, AD-016 §16.8, slice 7). A folder of
-    anything else is no copy of that machine's."""
+    and <its uploads folder>/<workspace> of each workspace of it (its uploaded databases, AD-016 §16.8, slice 7: the
+    folder is a tag of the machine's id, offsite.uploads_server). A folder of anything else is no copy of that
+    machine's."""
     rows = [r for r in record.get("inventory") or [] if isinstance(r, dict) and r.get("server") and r.get("role")]
     found = {f"{r['server']}/{r['role']}": r for r in rows}
-    for ws in sorted({str(r.get("workspace") or "") for r in rows} - {""}):
-        found[f"{offsite.UPLOADS}/{ws}"] = {"server": offsite.UPLOADS, "role": ws, "workspace": ws, "label": ws,
-                                            "uploaded": True}
+    if record.get("machine"):
+        server = offsite.uploads_server(str(record["machine"]))
+        for ws in sorted({str(r.get("workspace") or "") for r in rows} - {""}):
+            found[f"{server}/{ws}"] = {"server": server, "role": ws, "workspace": ws, "label": ws, "uploaded": True}
     return found
 
 

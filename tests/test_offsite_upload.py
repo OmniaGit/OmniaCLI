@@ -32,8 +32,13 @@ from .test_workspaces import basic, post_as  # noqa: E402
 OTHER = "b" * 32
 
 
-def _uploads(rclone, ws="acme"):  # noqa: F811
-    return rclone["root"] / "copies" / "odoo" / offsite.UPLOADS / ws
+def _server(client):  # noqa: F811
+    """The uploads folder of this machine in a destination (a tag of its id)."""
+    return client.app.state.offsite_queue.uploads_server()
+
+
+def _uploads(rclone, client, ws="acme"):  # noqa: F811
+    return rclone["root"] / "copies" / "odoo" / _server(client) / ws
 
 
 def _real_times(monkeypatch):
@@ -67,13 +72,13 @@ async def test_an_upload_stays_thirty_days_and_goes_to_the_default(people, clien
     assert job.workspace == "acme" and job.instances == [] and job.notes["locks"] == [offsite.LOCK]
     assert job.source == offsite.SOURCE
     assert not [line for line in job.lines if SECRET in line or str(rclone["root"]) in line or "copies/odoo" in line]
-    there = _uploads(rclone)
+    there = _uploads(rclone, client)
     assert sorted(p.name for p in there.iterdir()) == ["acme.zip.ocpf", "acme.zip.ocpf" + offsitefacts.FACTS]
     dest = destinations.load_destinations(settings.destinations_file)[NAME]
-    facts = await offsitefacts.read(dest, f"{offsite.UPLOADS}/acme", "acme.zip.ocpf")
+    facts = await offsitefacts.read(dest, f"{_server(client)}/acme", "acme.zip.ocpf")
     queue = client.app.state.offsite_queue
     assert (facts["machine"], facts["server"], facts["role"], facts["kind"], facts["file"]) == (
-        queue.machine["id"], offsite.UPLOADS, "acme", offsite.UPLOADED, "acme.zip")
+        queue.machine["id"], _server(client), "acme", offsite.UPLOADED, "acme.zip")
     assert facts["major"] == 20 and len(facts["sha256"]) == 64 and facts["size"] == done["size"]
     # the row: uploaded, here and there, its date at 30 days
     rows = (await client.get("/api/backups?wait=1", headers=ADMIN)).json()["rows"]
@@ -131,7 +136,7 @@ async def test_thirty_days_here_and_off_site(people, client, env, rclone, tmp_pa
     for name in ("a.zip", "x_20200101_000000.zip"):
         done = await _uploaded(client, tmp_path, name=name)
         assert (await wait_job(client, done["offsite"]["job"]))["status"] == "success"
-    there = _uploads(rclone)
+    there = _uploads(rclone, client)
     old = time.time() - 31 * 86400
     for path in (there / "a.zip.ocpf", there / ("a.zip.ocpf" + offsitefacts.FACTS)):
         os.utime(path, (old, old))
@@ -139,12 +144,12 @@ async def test_thirty_days_here_and_off_site(people, client, env, rclone, tmp_pa
     other = there / "b.zip.ocpf"
     other.write_bytes(b"sealed")
     dest = destinations.load_destinations(settings.destinations_file)[NAME]
-    await offsitefacts.put(_job(), dest, f"{offsite.UPLOADS}/acme", "b.zip.ocpf",
-                           {"machine": OTHER, "server": offsite.UPLOADS, "role": "acme", "file": "b.zip"})
+    await offsitefacts.put(_job(), dest, f"{_server(client)}/acme", "b.zip.ocpf",
+                           {"machine": OTHER, "server": _server(client), "role": "acme", "file": "b.zip"})
     for path in (other, there / ("b.zip.ocpf" + offsitefacts.FACTS)):
         os.utime(path, (old - 86400, old - 86400))
     gone = await queue.expire_uploads()
-    assert gone == [(NAME, f"{offsite.UPLOADS}/acme", "a.zip.ocpf")]
+    assert gone == [(NAME, f"{_server(client)}/acme", "a.zip.ocpf")]
     assert sorted(p.name for p in there.iterdir()) == sorted([
         "x_20200101_000000.zip.ocpf", "x_20200101_000000.zip.ocpf" + offsitefacts.FACTS,
         "b.zip.ocpf", "b.zip.ocpf" + offsitefacts.FACTS])
@@ -168,7 +173,7 @@ async def test_delete_takes_the_two_only_this_machines(people, client, env, rclo
     assert resp.status_code == 200, resp.text
     job = await wait_job(client, resp.json()["job"])
     assert job["status"] == "success", job["lines"]
-    assert not (folder / "acme.zip").exists() and not list(_uploads(rclone).iterdir())
+    assert not (folder / "acme.zip").exists() and not list(_uploads(rclone, client).iterdir())
     assert NAME not in json.dumps(job)
     details = [e["detail"] for e in client.app.state.access_log.recent()]
     assert any(d.startswith("uploaded acme/acme.zip") for d in details)
@@ -176,16 +181,16 @@ async def test_delete_takes_the_two_only_this_machines(people, client, env, rclo
     done = await _uploaded(client, tmp_path, name="b.zip")
     assert (await wait_job(client, done["offsite"]["job"]))["status"] == "success"
     dest = destinations.load_destinations(settings.destinations_file)[NAME]
-    await offsitefacts.put(_job(), dest, f"{offsite.UPLOADS}/acme", "b.zip.ocpf",
-                           {"machine": OTHER, "server": offsite.UPLOADS, "role": "acme", "file": "b.zip"})
+    await offsitefacts.put(_job(), dest, f"{_server(client)}/acme", "b.zip.ocpf",
+                           {"machine": OTHER, "server": _server(client), "role": "acme", "file": "b.zip"})
     queue.owners.clear()
     resp = await client.post("/api/workspaces/acme/imports/delete", headers=POST, json={"file": "b.zip"})
     job = await wait_job(client, resp.json()["job"])
     assert job["status"] == "failed" and "not of this machine" in job["error"]
-    assert (folder / "b.zip").exists() and (_uploads(rclone) / "b.zip.ocpf").exists()
+    assert (folder / "b.zip").exists() and (_uploads(rclone, client) / "b.zip.ocpf").exists()
     # without a copy off site: deleted at once, as before
-    os.unlink(_uploads(rclone) / "b.zip.ocpf")
-    os.unlink(_uploads(rclone) / ("b.zip.ocpf" + offsitefacts.FACTS))
+    os.unlink(_uploads(rclone, client) / "b.zip.ocpf")
+    os.unlink(_uploads(rclone, client) / ("b.zip.ocpf" + offsitefacts.FACTS))
     destinations.save_destinations(settings.destinations_file, {})
     (folder / "c.zip").write_bytes(backup_zip(tmp_path / "c.zip").read_bytes())
     resp = await client.post("/api/workspaces/acme/imports/delete", headers=POST, json={"file": "c.zip"})
@@ -195,30 +200,34 @@ async def test_delete_takes_the_two_only_this_machines(people, client, env, rclo
 async def test_a_machine_stopped_lists_its_uploads_and_one_is_restored_elsewhere(elsewhere, restoring):  # noqa: F811
     pair = elsewhere
     body = pair.backup
+    # the machine's uploads folder: a tag of its id (the review of 6036e0b)
+    UP = offsite.uploads_server(pair.machine_id)
+    # another machine's uploads folder in the same destination, a workspace of the same name: never its rows
+    pair.remote.put(pair.found["sftp-a"], OTHER, file="other.zip", folder=f"{offsite.uploads_server(OTHER)}/acme")
     pair.remote.put(pair.found["sftp-a"], pair.machine_id, file="acme.zip", content=body,
-                    folder=f"{offsite.UPLOADS}/acme", facts_of={
+                    folder=f"{UP}/acme", facts_of={
                         "kind": offsite.UPLOADED, "odoo": "20.0", "major": 20, "database": "Acme_Prod",
                         "filestore": True, "dump": "zip", "unpacked": 4096, "extensions": [],
                         "modules": ["acme_private", "base", "web", "web_responsive"]})
     # one of a workspace the machine has not: no row
-    pair.remote.put(pair.found["sftp-a"], pair.machine_id, file="z.zip", folder=f"{offsite.UPLOADS}/zeta")
+    pair.remote.put(pair.found["sftp-a"], pair.machine_id, file="z.zip", folder=f"{UP}/zeta")
     resp = await pair.get("/api/backups?link=lab4", headers={"Authorization": CENTRAL_POST["Authorization"]})
     rows = [r for r in resp.json()["rows"] if r.get("uploaded")]
     assert [(r["server"], r["role"], r["file"], r["kind"], r["workspace"]) for r in rows] == [
-        (offsite.UPLOADS, "acme", "acme.zip", "uploaded", "acme")]
+        (UP, "acme", "acme.zip", "uploaded", "acme")]
     record = pair.app.state.offsite_store.load("lab4")
     with pytest.raises(offsitestopped.Refused, match="not an instance"):
-        await offsitestopped.facts_of(record, "sftp-a", offsite.UPLOADS, "zeta", "z.zip")
-    dest, facts = await offsitestopped.facts_of(record, "sftp-a", offsite.UPLOADS, "acme", "acme.zip")
+        await offsitestopped.facts_of(record, "sftp-a", UP, "zeta", "z.zip")
+    dest, facts = await offsitestopped.facts_of(record, "sftp-a", UP, "acme", "acme.zip")
     assert facts["kind"] == offsite.UPLOADED and dest.name == "sftp-a"
-    plan = await pair.get(plan_params(server=offsite.UPLOADS, role="acme", file="acme.zip"),
+    plan = await pair.get(plan_params(server=UP, role="acme", file="acme.zip"),
                           headers={"Authorization": CENTRAL_POST["Authorization"]})
     assert plan.status_code == 200, plan.text
     assert plan.json()["target"] == "recv" and plan.json()["plan"]["odoo"] == "20.0"
     made = await pair.post("/api/offsite-restore", headers=CENTRAL_POST, json={
-        "link": "lab4", "destination": "sftp-a", "server": offsite.UPLOADS, "role": "acme", "file": "acme.zip",
+        "link": "lab4", "destination": "sftp-a", "server": UP, "role": "acme", "file": "acme.zip",
         "target": "recv", "workspace": "acme", "name": "upl", "add_repositories": True, "allow_missing": True})
     assert made.status_code == 200, made.text
     job = await job_of(pair, made.json()["job"])
     assert job["status"] == "success", job
-    assert pair.fetched[-1]["folder"] == f"{offsite.UPLOADS}/acme"
+    assert pair.fetched[-1]["folder"] == f"{UP}/acme"

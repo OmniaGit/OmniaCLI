@@ -1,6 +1,7 @@
 {
  "--- Bring the backup from {name}": "--- Porta il backup da {name}",
  "--- copy to a destination of the server: {path}": "--- copia in una destinazione del server: {path}",
+ "--- delete {copy} on {name}: an upload interrupted, without its facts, more than {days} days ago": "--- elimina {copy} in {name}: un caricamento interrotto, senza i suoi fatti, più di {days} giorni fa",
  "--- delete {copy} on {name}: uploaded more than {days} days ago": "--- elimina {copy} in {name}: caricato più di {days} giorni fa",
  "A copy off site of another machine becomes a new instance, never a staging": "Una copia fuori sede di un'altra macchina diventa un'istanza nuova, mai una staging",
  "A destination of the server": "Una destinazione del server",
@@ -78,6 +79,7 @@
  "The backups stay on this machine only.": "I backup restano solo su questa macchina.",
  "The copies already made stay where they are.": "Le copie già fatte restano dove sono.",
  "The copy of {file} in {names} is not of this machine (another machine's, or this machine's id cannot be read): nothing deleted off site": "La copia di {file} in {names} non è di questa macchina (è di un'altra, o l'id di questa macchina non si legge): niente eliminato fuori sede",
+ "The copy off site was not deleted ({why}): it is deleted by itself {days} days after it was copied": "La copia fuori sede non è stata eliminata ({why}): si cancella da sola {days} giorni dopo la copia",
  "The default destination of the backups is set by an admin of the machine": "La destinazione predefinita dei backup la sceglie un admin della macchina",
  "The default destination of the server is no longer there": "La destinazione predefinita del server non c'è più",
  "The destination did not answer: nothing was deleted there": "La destinazione non ha risposto: lì non è stato eliminato niente",

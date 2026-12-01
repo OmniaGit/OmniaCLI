@@ -120,7 +120,7 @@ La rotazione gira anche nelle destinazioni di prima dell'istanza, finché la ric
 
 ### 16.3: La copia, i suoi fatti, la ricevuta
 
-- **Il nome** resta `<path>/<server>/<role>/<file>.ocpf`, e per i caricati `<path>/_uploads/<workspace>/<file>.ocpf`. Niente nome della macchina in chiaro: la cartella si vede nella Dropbox del cliente.
+- **Il nome** resta `<path>/<server>/<role>/<file>.ocpf`, e per i caricati `<path>/_uploads-<tag>/<workspace>/<file>.ocpf` (`<tag>`: 16 cifre esadecimali di uno SHA-256 dell'id della macchina, fetta 7). Niente nome della macchina in chiaro: la cartella si vede nella Dropbox del cliente.
 - **I fatti** sono un file accanto, cifrato con la stessa chiave, con un suffisso che **non** finisce in `.ocpf` (l'elenco del rilascio di prima non lo deve contare come una copia). Contengono:
   - l'**id della macchina**: un id casuale stabile, nuovo, nel suo stato e nel purge, che non cambia con il nome;
   - server, ruolo, workspace, tipo, momento del backup, SHA-256 e dimensione;
@@ -205,8 +205,8 @@ La rotazione gira anche nelle destinazioni di prima dell'istanza, finché la ric
 
 ### 16.8: Carica un backup
 
-- Il file caricato resta **30 giorni** (D4, oggi `IMPORT_KEEP_DAYS` = 7) e va nella **predefinita** della macchina, in `_uploads/<workspace>/`, con la stessa coda. Senza predefinita resta solo qui, e non è da guardare (non è il backup di una produzione).
-- Fuori sede scade a 30 giorni dalla data nel nome. Elimina toglie le due copie (UX-016 §9.5), e fuori sede solo una copia con i fatti di questa macchina.
+- Il file caricato resta **30 giorni** (D4, oggi `IMPORT_KEEP_DAYS` = 7) e va nella **predefinita** della macchina, in `_uploads-<tag>/<workspace>/` (la cartella dei caricati di quella macchina), con la stessa coda. Senza predefinita resta solo qui, e non è da guardare (non è il backup di una produzione).
+- Fuori sede scade a 30 giorni dal momento della copia, l'ora che dice l'elenco della destinazione: mai dalla data nel nome (un backup del 2025 caricato oggi è di oggi; fetta 7). Elimina toglie le due copie (UX-016 §9.5), e fuori sede solo una copia con i fatti di questa macchina.
 - 50 GB al massimo vogliono 50 GB in più per la cifratura temporanea: lo dice il controllo di spazio di 16.3. Il caricamento non si blocca mai per la copia.
 
 ### 16.9: Rispetto ad AD-017 e AD-018
@@ -789,11 +789,11 @@ Fetta 7, «Caricamento», sul ramo `ad016-s7-upload` da `f8434d3` (fette 1-6 e i
   resta per sempre (la risposta 2 del 25/11 vale per i backup e gli archivi fatti a mano di un'istanza). È una
   costante sola, `offsite.UPLOAD_KEEP_DAYS` (30), e `IMPORT_KEEP_DAYS` la legge (era 7).
 - **Il modulo.** `offsite.UploadArea`: l'area di importazione di un workspace letta dalla coda come un'istanza.
-  La cartella là è `_uploads/<workspace>` (`destinations.instance_folder`), i fatti dicono server `_uploads`, ruolo il
-  workspace, tipo `uploaded`, e come momento quello del caricamento (il file qui), mai la data nel nome.
+  La cartella là è `_uploads-<tag>/<workspace>` (`destinations.instance_folder`; `offsite.uploads_server`, dopo la
+  revisione), i fatti dicono server `_uploads-<tag>`, ruolo il workspace, tipo `uploaded`, e come momento quello del caricamento (il file qui), mai la data nel nome.
   `upload_effective`: solo la predefinita della macchina, mai una destinazione di un workspace, dal suo `since`.
   `pending`, `start`, `scan` (il giro dei 10 minuti prende anche le aree), `copy`, `learn`, `places_of`, `used` e
-  `delete_copies` la conoscono. Una copia in `_uploads` è presente solo con i suoi fatti: nessuna è «del rilascio
+  `delete_copies` la conoscono. Una copia dei caricati è presente solo con i suoi fatti: nessuna è «del rilascio
   di prima».
 - **Il job della copia** è del workspace (`workspace=`, nessuna istanza, `offsite.LOCK`). Si chiama «Off-site copy
   of <file> to a destination of the server» per chiunque lo legga, e rclone gira senza il job
@@ -807,7 +807,7 @@ Fetta 7, «Caricamento», sul ramo `ad016-s7-upload` da `f8434d3` (fette 1-6 e i
   risposta della pagina dice in più `expires` e `offsite` (`{destination, hidden, job}`, `null` senza predefinita).
   Lo dice anche quella del PUT. Mai un rifiuto per la copia (vincolo 7). Senza predefinita il caricato non è da
   guardare.
-- **Scadenza fuori sede** (`expire_in`, `expire_uploads`). Si cancellano le copie in `_uploads/<ws>` (i workspace di
+- **Scadenza fuori sede** (`expire_in`, `expire_uploads`). Si cancellano le copie in `_uploads-<tag>/<ws>` (i workspace di
   questa macchina) più vecchie di 30 giorni secondo l'ora dell'elenco della destinazione, solo di questa macchina
   (i fatti, letti una volta). Succede dopo ogni copia di un caricato, nella destinazione della copia, e ogni ora
   (`uploads_expired`, nello sweep delle aree) in ogni destinazione della macchina, la predefinita di adesso e quelle
@@ -823,9 +823,9 @@ Fetta 7, «Caricamento», sul ramo `ad016-s7-upload` da `f8434d3` (fette 1-6 e i
   «Caricato: … Resta fino al 31/12/2026; la copia in sftp-a è in corso.» con il link al job. La riga ha `places`. Il
   campo Server, quando c'è una macchina sola, ora nasconde anche il suo aiuto, prima rimasto da solo sopra Workspace.
 - **Il centrale** (fette 5-6): `offsitestopped.known_folders` aggiunge alle cartelle dell'inventario
-  `_uploads/<workspace>` per ogni workspace che l'inventario nomina, solo nelle destinazioni della macchina. Così
+  `_uploads-<tag>/<workspace>` (il tag dall'id dell'istantanea) per ogni workspace che l'inventario nomina, solo nelle destinazioni della macchina. Così
   `said_rows` ha le righe «Caricato» (`uploaded: true`, tipo `uploaded`) di una macchina ferma, e `facts_of` le
-  accetta per Scarica e per il ripristino altrove. La macchina che riceve accetta l'origine `_uploads/<workspace>`.
+  accetta per Scarica e per il ripristino altrove. La macchina che riceve accetta l'origine `_uploads-<tag>/<workspace>`.
   Limite: un workspace senza istanze sulla macchina ferma non è nell'inventario, quindi i suoi caricati non sono
   righe.
 - **Prova.** `tests/test_offsite_upload.py` (6 test, tutti rossi prima del codice:
@@ -839,7 +839,7 @@ Fetta 7, «Caricamento», sul ramo `ad016-s7-upload` da `f8434d3` (fette 1-6 e i
   - **Criterio 9 con la predefinita**: il dialogo dice «Resta 30 giorni su questo server e una copia cifrata va in
     sftp-s7…»; a fine caricamento «Resta fino al 31/12/2026; la copia in sftp-s7 è in corso. il suo job»; la riga
     «Caricato · Macchina ✓ · sftp-s7 ✓», `title` «si cancella da solo il 31/12/2026»; sulla SFTP
-    `s7copies/_uploads/acme/acme-s7.zip.ocpf` e `.facts`; voci della campanella di lab3 2 prima e 2 dopo.
+    `s7copies/_uploads/acme/acme-s7.zip.ocpf` e `.facts` (la cartella di prima della revisione); voci della campanella di lab3 2 prima e 2 dopo.
     `scrollWidth` 390 al telefono.
   - **Criterio 9 senza predefinita**: su lab3 stesso, tolta la predefinita, non su lab4. Il dialogo dice «Nessuna
     destinazione predefinita su lab3: il file resta solo qui, 30 giorni.», il pulsante Invio è attivo con un file
@@ -857,6 +857,26 @@ Fetta 7, «Caricamento», sul ramo `ad016-s7-upload` da `f8434d3` (fette 1-6 e i
     predefinita di prima, perché la ricevuta la nomina.
   - **Pulizia**: caricati, ricevute, destinazione, utenti, loro sessioni e secondo fattore tolti da lab3; il
     container SFTP rimosso. lab3 resta col codice del ramo.
+- **Dopo la revisione di `6036e0b`** (`tests/test_offsite_upload_review.py`, 8 test rossi su `6036e0b`):
+  - **una cartella per macchina**: `_uploads-<tag>/<workspace>`, con `<tag>` le prime 16 cifre di uno SHA-256 dell'id
+    della macchina (mai l'id né il nome: la cartella si vede nella Dropbox del cliente). Due macchine con un workspace
+    dello stesso nome sulla stessa destinazione non si scrivono più sopra un caricato dello stesso nome, e la cache dei
+    proprietari dell'una non cancella la copia dell'altra. Una macchina clonata (stesso id) resta il caso di fetta 3;
+  - **il job di una copia scade solo il suo workspace**: non nomina mai i file di un altro. Ogni scadenza, del job o
+    dell'ora, va nel registro con il suo `workspace` (`OffsiteQueue.upload_deleted`), la destinazione detta «a
+    destination of the server»;
+  - l'avviso «… were not looked for in …» passa da `destinations.hidden`;
+  - **l'ora** non gira mentre un job tiene o aspetta `offsite.LOCK` (`copies_busy`), e rilegge ogni copia appena
+    prima di cancellarla (`_still_old`). Elenca solo `_uploads-<tag>` e solo nelle destinazioni dove questa macchina
+    ha copiato un caricato (`offsite-uploads.json`, 600, nel purge); quella che resta vuota esce dall'elenco finché un
+    caricato non ci torna;
+  - una copia **senza fatti** più vecchia di 30 giorni nella cartella della macchina (un caricamento interrotto) se
+    ne va anche lei: la cartella dice che è sua, le ricevute qui sono già andate con il file a 30 giorni;
+  - **Elimina con la destinazione che non risponde**: il file qui se ne va lo stesso, come chiesto, e il job finisce
+    con l'avviso «… it is deleted by itself 30 days after it was copied». La copia scade da sola con l'ora. Una copia
+    di un'altra macchina (`offsite.NotThisMachine`) ferma ancora tutto, il file qui resta;
+  - una ricevuta che non si scrive (disco pieno) non fa più di un caricato tenuto un errore 500: la copia la prende
+    il giro.
 - **Non provato sul lab**: la macchina ferma e il ripristino altrove di un caricato (servono il centrale e una
   seconda macchina; lab4 non era mio): solo nei test. Lo sweep orario `uploads_expired` è provato solo nei test; sul
   lab la scadenza è passata dalla copia dopo.

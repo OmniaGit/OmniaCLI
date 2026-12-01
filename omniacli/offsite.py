@@ -27,7 +27,7 @@ encrypted, to its instance's destination (destinations.effective) by a job of it
   again in the background; a request waits for it at most WAIT seconds (constraint 5). It is the truth on presence:
   the receipts say tries and errors.
 - The uploaded databases (slice 7, UploadArea): each workspace's import area is copied by the same queue to the
-  machine's default (upload_effective), in UPLOADS/<workspace>; a copy there expires UPLOAD_KEEP_DAYS after it was made
+  machine's default (upload_effective), in <uploads_server>/<workspace>; a copy there expires UPLOAD_KEEP_DAYS after it was made
   (expire_in, after each copy of an upload, and expire_uploads each hour), only this machine's.
 """
 
@@ -39,6 +39,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -74,16 +75,28 @@ AUTOMATIC, PRE_UPDATE, BY_HAND = "automatic", "pre-update", "by hand"
 # --- the uploaded databases (AD-016 §16.8, slice 7) -------------------------------------------------------------------
 # A workspace's import area (the Backups page's Upload a backup, MCP's upload_backup) goes off site as the backups do,
 # by the same queue: to the machine's default destination only (never a workspace's: D4, UX-016 §9), in
-# UPLOADS/<workspace>/, with its facts (server UPLOADS, role the workspace, kind UPLOADED). An upload is the file of
-# whoever uploaded it, kept UPLOAD_KEEP_DAYS on the machine and as long off site, counted from when it was uploaded
-# (the copy's time there), never from a date in its name: a backup made elsewhere in 2025 and uploaded today is
-# today's. It is neither an automatic backup (no rotation by count) nor one by hand (those are never deleted off site,
-# Carlo 25/11/2026): it expires, here and there, as the uploads always did here.
+# <uploads_server(machine)>/<workspace>/, with its facts (server that folder, role the workspace, kind UPLOADED). The
+# folder is the machine's own (a tag of its id, never its id nor its name: the folder shows in a customer's Dropbox):
+# two machines with a workspace of the same name sharing a destination never write over each other's upload of the
+# same name, nor expire it (the review of 6036e0b). An upload is the file of whoever uploaded it, kept
+# UPLOAD_KEEP_DAYS on the machine and as long off site, counted from when it was copied there (the listing's time),
+# never from a date in its name: a backup made elsewhere in 2025 and uploaded today is today's. It is neither an
+# automatic backup (no rotation by count) nor one by hand (those are never deleted off site, Carlo 25/11/2026): it
+# expires, here and there, as the uploads always did here.
 UPLOADS = "_uploads"
+UPLOADS_SERVER = re.compile(r"_uploads-[0-9a-f]{16}")
 UPLOADED = "uploaded"
 UPLOAD_KEEP_DAYS = 30
 # the import areas, in the folder of the backups (app.imports_folder)
 IMPORTS = ".imports"
+# the destinations this machine copied an upload to, beside its id (600, in the purge): the hourly expiry lists only
+# those, and there only the machine's uploads folder
+UPLOAD_PLACES = "offsite-uploads.json"
+
+
+def uploads_server(machine: str) -> str:
+    """The folder of a machine's uploads in a destination: _uploads-<16 hex of a SHA-256 of its id>."""
+    return f"{UPLOADS}-{hashlib.sha256(f'omniacli uploads {machine}'.encode()).hexdigest()[:16]}"
 
 
 def imports_folder(settings, workspace: str) -> Path:
@@ -94,11 +107,12 @@ def imports_folder(settings, workspace: str) -> Path:
 @dataclass(frozen=True)
 class UploadArea:
     """A workspace's import area, as the queue reads an instance: its files are the backups to copy, its folder there
-    UPLOADS/<workspace> (destinations.instance_folder), its jobs the workspace's."""
+    <server>/<workspace> (destinations.instance_folder; server the machine's uploads_server), its jobs the
+    workspace's."""
 
     workspace: str
     path: Path
-    server: str = UPLOADS
+    server: str
 
     @property
     def role(self) -> str:
@@ -106,7 +120,7 @@ class UploadArea:
 
     @property
     def key(self) -> str:
-        return f"{UPLOADS}/{self.workspace}"
+        return f"{self.server}/{self.workspace}"
 
 
 def is_upload(instance) -> bool:
@@ -298,10 +312,17 @@ def _fingerprint(dest) -> str:
 
 async def list_all(dest) -> dict:
     """Every file of the destination, by folder: {folder: {name: (size, modified)}}; {} when its folder is not there."""
+    return await list_under(dest, "")
+
+
+async def list_under(dest, under: str) -> dict:
+    """Every file under one folder of the destination ("" the whole of it), by folder from the destination's root:
+    {folder: {name: (size, modified)}}; {} when that folder is not there."""
     try:
-        out = await destinations.rclone(dest, "lsjson", *LIST_FLAGS, destinations.remote(dest))
+        out = await destinations.rclone(dest, "lsjson", *LIST_FLAGS,
+                                        destinations.remote(dest, under) if under else destinations.remote(dest))
     except JobFailed as exc:
-        if "directory not found" in str(exc).lower():
+        if "directory not found" in str(exc).lower() or (under and "not found" in str(exc).lower()):
             return {}
         raise
     try:
@@ -311,6 +332,8 @@ async def list_all(dest) -> dict:
     files: dict = {}
     for row in rows if isinstance(rows, list) else []:
         path = str(row.get("Path") or row.get("Name") or "")
+        if under:
+            path = f"{under}/{path}"
         folder, _, name = path.rpartition("/")
         if name:
             files.setdefault(folder, {})[name] = (int(row.get("Size") or 0), str(row.get("ModTime") or ""))
@@ -442,6 +465,10 @@ def save_owners(path: Path, owners: dict) -> None:
     os.replace(tmp, path)
 
 
+class NotThisMachine(JobFailed):
+    """A copy off site that is another machine's (or this machine's id cannot be read): never deleted from here."""
+
+
 @dataclass
 class Pending:
     instance: object
@@ -485,6 +512,13 @@ class OffsiteQueue:
         self.owners_file = settings.jobs_dir.parent / OWNERS
         self.owners: dict[tuple[str, str, str, str], str] = load_owners(self.owners_file)
         self.listings = Listings(self.learn)
+        # the destinations an upload was copied to (expire_uploads lists only those), and how many copies each one's
+        # uploads folder kept at the last expiry
+        self.upload_places_file = settings.jobs_dir.parent / UPLOAD_PLACES
+        self.upload_places: set[str] = self._load_upload_places()
+        self.uploads_left: dict[str, int] = {}
+        # an upload's copy deleted off site (workspace, destination, copy): the app writes it in the access log
+        self.upload_deleted: Callable[[str, str, str], None] = lambda ws, dest, copy: None
 
     # --- what is to copy -------------------------------------------------------------------------------------------
 
@@ -499,8 +533,11 @@ class OffsiteQueue:
 
     def upload_areas(self, names=None) -> list[UploadArea]:
         """The import areas of the workspaces (names: of those only)."""
-        return [UploadArea(ws, imports_folder(self.settings, ws)) for ws in sorted(self.settings.workspaces)
-                if names is None or ws in names]
+        return [UploadArea(ws, imports_folder(self.settings, ws), self.uploads_server())
+                for ws in sorted(self.settings.workspaces) if names is None or ws in names]
+
+    def upload_area(self, ws: str) -> UploadArea:
+        return UploadArea(ws, imports_folder(self.settings, ws), self.uploads_server())
 
     def facts_since(self, instance) -> str:
         """Since when a copy of instance needs its facts to be present: an upload's always (none was copied before
@@ -697,11 +734,14 @@ class OffsiteQueue:
         self.keep_owners()
         job.log(f"Copied off site: {path.name}")
         if upload:
+            self.upload_copied_to(dest.name)
             try:
-                await self.expire_in(job, dest, said)
+                # this workspace's uploads only: its job never names another workspace's files (the review of 6036e0b)
+                await self.expire_in(job, dest, said, workspaces=[instance.workspace])
             except JobFailed as exc:
+                # what rclone or the facts said, without where the destination is
                 job.warn(f"The uploads off site older than {UPLOAD_KEEP_DAYS} days were not looked for in "
-                         f"{said or dest.name}: {exc}")
+                         f"{said or dest.name}: {destinations.hidden(str(exc), dest, said)}")
             return
         await self.rotate(job, instance, dest, said)
 
@@ -872,37 +912,98 @@ class OffsiteQueue:
                     pool.pop(backup)
                     job.log(f"--- {present[backup]['copy']} on {said or dest.name}: a copy of another machine, left")
 
-    async def expire_in(self, job: Job | None, dest, said: str = "",
-                        now: datetime.datetime | None = None) -> list[tuple[str, str, str]]:
-        """The uploads in dest (UPLOADS/<workspace> of the workspaces of this machine) copied there more than
-        UPLOAD_KEEP_DAYS ago deleted with their facts: only this machine's (their facts, read once: never a copy of
-        another machine with a workspace of the same name, nor one without facts); by the time the destination's
-        listing says, never by a date in the name. What was deleted, (destination, folder, copy)."""
+    def uploads_server(self) -> str:
+        return uploads_server(self.machine["id"])
+
+    def _load_upload_places(self) -> set[str]:
+        try:
+            data = json.loads(self.upload_places_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        return {str(n) for n in data} if isinstance(data, list) else set()
+
+    def _keep_upload_places(self) -> None:
+        tmp = self.upload_places_file.with_name(self.upload_places_file.name + ".tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(sorted(self.upload_places), fh)
+            os.replace(tmp, self.upload_places_file)
+        except OSError as exc:
+            _logger.warning("off-site copies: %s not written: %s", self.upload_places_file, exc)
+
+    def upload_copied_to(self, name: str) -> None:
+        """An upload was copied to the destination name: the hourly expiry lists it from now on."""
+        if name not in self.upload_places:
+            self.upload_places.add(name)
+            self._keep_upload_places()
+
+    def copies_busy(self) -> bool:
+        """Whether a job holding or waiting for LOCK is not over (a copy, a Delete of an upload): the hourly expiry
+        waits for the next hour, never deleting beside them (the review of 6036e0b)."""
+        return any(not j.finished_flag and LOCK in (j.notes.get("locks") or []) for j in list(self.jobs.jobs.values()))
+
+    async def _still_old(self, dest, folder: str, copy: str, limit: datetime.datetime) -> bool:
+        """Whether the copy is still there and still older than limit, read again just before deleting it (out of a
+        job, nothing holds LOCK: a copy made again under the same name in the meantime is new)."""
+        try:
+            out = await destinations.rclone(dest, "lsjson", "--no-mimetype", destinations.remote(dest, folder, copy))
+            rows = json.loads(out[out.index("["):]) if "[" in out else []
+        except (JobFailed, ValueError):
+            return False
+        when = copied_at(str((rows[0] if rows else {}).get("ModTime") or "")) if isinstance(rows, list) else None
+        return when is not None and when < limit
+
+    async def expire_in(self, job: Job | None, dest, said: str = "", now: datetime.datetime | None = None,
+                        workspaces=None) -> list[tuple[str, str, str]]:
+        """The uploads in dest (this machine's uploads folder, <uploads_server>/<workspace> of workspaces: all of this
+        machine's when None) copied there more than UPLOAD_KEEP_DAYS ago deleted with their facts: the ones with facts
+        of this machine (read once), and those without facts (an upload interrupted: the folder is this machine's
+        own); by the time the destination's listing says, never by a date in the name. Out of a job each one is read
+        again just before (_still_old). Each deletion told (upload_deleted: the access log, with its workspace). Only
+        this machine's folder is listed. What was deleted, (destination, folder, copy)."""
         if self.identity_error:
             raise JobFailed(f"This machine's id cannot be read: {self.identity_error}")
         if dest.workspace:
             return []
         limit = (now or datetime.datetime.now()) - datetime.timedelta(days=UPLOAD_KEEP_DAYS)
-        listed = await list_all(dest)
-        gone = []
-        for ws in sorted(self.settings.workspaces):
-            folder = f"{UPLOADS}/{ws}"
+        server = self.uploads_server()
+        listed = await list_under(dest, server)
+        gone, left = [], 0
+        for ws in sorted(self.settings.workspaces if workspaces is None else workspaces):
+            folder = f"{server}/{ws}"
             names = listed.get(folder) or {}
-            for backup, copy in copies_in(names, "").items():
-                when = copied_at(names[copy["copy"]][1])
-                if when is None or when >= limit:
+            with_facts = {c["copy"] for c in copies_in(names, "").values()}
+            copies = sorted(n for n in names if n.endswith(destinations.SUFFIX) and not n.startswith("."))
+            for copy in copies:
+                when = copied_at(names[copy][1])
+                has_facts = copy in with_facts
+                if when is None or when >= limit or (has_facts and not self.mine(
+                        await self.owner(dest, folder, copy, True))):
+                    left += 1
                     continue
-                if not self.mine(await self.owner(dest, folder, copy["copy"], True)):
+                if job is None and not await self._still_old(dest, folder, copy, limit):
+                    left += 1
                     continue
-                await self.remove(job, dest, folder, copy["copy"], True,
-                                  f"uploaded more than {UPLOAD_KEEP_DAYS} days ago", said)
-                gone.append((dest.name, folder, copy["copy"]))
+                await self.remove(job, dest, folder, copy, has_facts,
+                                  f"uploaded more than {UPLOAD_KEEP_DAYS} days ago" if has_facts else
+                                  f"an upload interrupted, without its facts, more than {UPLOAD_KEEP_DAYS} days ago",
+                                  said)
+                gone.append((dest.name, folder, copy))
+                self.upload_deleted(ws, dest.name, copy)
+        if workspaces is None:
+            self.uploads_left[dest.name] = left + sum(len(v) for k, v in listed.items()
+                                                      if k.rpartition("/")[2] not in self.settings.workspaces)
         return gone
 
     async def expire_uploads(self) -> list[tuple[str, str, str]]:
-        """expire_in in every destination of the machine (an upload goes only to one of those: the default of now or
-        of before), out of a copy (the hourly sweep of the import areas): the uploads expire off site even when nothing
-        is uploaded any more. A destination that cannot be read is left for the next hour (logged, hidden)."""
+        """expire_in, out of a copy (the hourly sweep of the import areas), in the destinations of the machine this
+        machine ever copied an upload to (upload_copied_to): the uploads expire off site even when nothing is uploaded
+        any more. Not while a job holds or waits for LOCK (copies_busy): the next hour. A destination whose uploads
+        folder is empty is not listed again until an upload goes there; one that cannot be read is left for the next
+        hour (logged, hidden)."""
+        if self.copies_busy():
+            return []
         try:
             found = destinations.load_destinations(self.settings.destinations_file) \
                 if self.settings.destinations_file is not None else {}
@@ -910,14 +1011,19 @@ class OffsiteQueue:
             _logger.warning("the uploads off site: %s", exc)
             return []
         gone = []
-        for dest in found.values():
-            if dest.workspace:
+        for name in sorted(self.upload_places):
+            dest = found.get(name)
+            if dest is None or dest.workspace:
                 continue
             try:
                 gone += await self.expire_in(None, dest)
             except JobFailed as exc:
                 _logger.warning("the uploads off site in %s not expired: %s", dest.name,
                                 destinations.hidden(str(exc), dest))
+                continue
+            if not self.uploads_left.get(name):
+                self.upload_places.discard(name)
+                self._keep_upload_places()
         return gone
 
     # --- where each backup is (places, UX-016 §7) ---------------------------------------------------------------
@@ -1050,21 +1156,23 @@ class OffsiteQueue:
             text = str(exc)
             for dest in dests.values():
                 text = destinations.hidden(text, dest, self.said(instance, dest))
-            raise JobFailed(text) from None
+            raise type(exc)(text) from None
 
     async def _delete_copies(self, job: Job, instance, backup: str, dests: dict, deleted: Callable[[str], None],
                              shown: Callable) -> list[str]:
         folder = destinations.instance_folder(instance)
         found = []
         for name, dest in dests.items():
-            copy = copies_in((await list_all(dest)).get(folder, {}), self.facts_since(instance)).get(backup)
+            # an upload's: only this machine's uploads folder is listed
+            listed = await (list_under(dest, instance.server) if is_upload(instance) else list_all(dest))
+            copy = copies_in(listed.get(folder, {}), self.facts_since(instance)).get(backup)
             if copy is not None:
                 found.append((name, dest, copy))
         others = [shown(dest) for name, dest, copy in found
                   if not self.mine(await self.owner(dest, folder, copy["copy"], copy["facts"]))]
         if others:
-            raise JobFailed(f"The copy of {backup} in {', '.join(others)} is not of this machine (another machine's, "
-                            "or this machine's id cannot be read): nothing deleted off site")
+            raise NotThisMachine(f"The copy of {backup} in {', '.join(others)} is not of this machine (another "
+                                 "machine's, or this machine's id cannot be read): nothing deleted off site")
         gone = []
         for name, dest, copy in found:
             job.log(f"--- delete {copy['copy']} on {shown(dest)}")
