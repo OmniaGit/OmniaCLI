@@ -143,18 +143,20 @@ def columns(cr, table):
 
 def neutralize(name):
     with closing(odoo.sql_db.db_connect(name).cursor()) as cr:
+        # psycopg2's own cursor on Odoo's connection: Odoo's would log every skipped statement as an ERROR
+        raw = cr._cnx.cursor()
         for label, sql in STATEMENTS:
-            cr.execute("SAVEPOINT omniacli_neutralize")
+            raw.execute("SAVEPOINT omniacli_neutralize")
             try:
-                cr.execute(sql)
+                raw.execute(sql)
             except Exception as exc:  # psycopg2's, of this image's version
-                cr.execute("ROLLBACK TO SAVEPOINT omniacli_neutralize")
+                raw.execute("ROLLBACK TO SAVEPOINT omniacli_neutralize")
                 if getattr(exc, "pgcode", None) in MISSING:
                     say("not in this database: %s" % label)
                     continue
                 raise
-            cr.execute("RELEASE SAVEPOINT omniacli_neutralize")
-            say("%s: %d rows" % (label, cr.rowcount))
+            raw.execute("RELEASE SAVEPOINT omniacli_neutralize")
+            say("%s: %d rows" % (label, raw.rowcount))
         known = columns(cr, "ir_mail_server")
         values = [(k, v) for k, v in sorted(DUMMY_SERVER.items()) if k in known]
         cr.execute("INSERT INTO ir_mail_server (%s) VALUES (%s)" % (", ".join(k for k, _ in values),
