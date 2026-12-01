@@ -7,7 +7,6 @@ those versions lack (odoo db, odoo neutralize, a Python for click-odoo-update)
 done another way or refused with why."""
 
 import ast
-import json
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,7 @@ import yaml
 from omniacli import composehelper, i18n, machinedb, stacktemplates, workspaceops
 
 from .test_app import AUTH, client  # noqa: F401 - the client fixture
-from .test_docker import _server, helper, job  # noqa: F401 - the helper fixture
+from .test_docker import _server, helper  # noqa: F401 - the helper fixture
 from .test_stacktemplates import REPO_TEMPLATES
 from .test_workspaces import space_of, workspaces  # noqa: F401 - the workspaces fixture
 
