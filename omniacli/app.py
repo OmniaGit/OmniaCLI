@@ -157,8 +157,8 @@ from .config import (
     server_to_dict,
 )
 from .jobs import FINISHED, INTERRUPTED, STARTED as JOBS_STARTED, SUCCESS, Job, JobFailed, JobManager, filter_jobs
-from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, needs_vector, restore_fetched,
-                         vector_refusal)
+from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, copy_params, needs_vector,
+                         restore_fetched, vector_refusal)
 from .pullcrypto import PullerCryptoError, new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .monitor import FILE as MONITOR_FILE, Monitor
@@ -1780,7 +1780,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                             lambda key: monitor.view(key),
                                             # defined further down, with the workspaces' code
                                             {"upload": lambda *a, **k: upload_ticket(*a, **k),
-                                             "restore": lambda *a, **k: restore_new(*a, **k)},
+                                             "restore": lambda *a, **k: restore_new(*a, **k),
+                                             # a database into the production of an instance of a workspace
+                                             "into": lambda *a, **k: restore_into_production(*a, **k)},
                                             # what MCP shares with the REST API (README, REST API): the same rules
                                             # and the same code of the pages, defined further down
                                             {"guard": guard, "by_hand": lambda inst: manual_only(inst),
@@ -1788,6 +1790,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "staging": lambda *a, **k: api_hooks["staging"](*a, **k),
                                              "deploys": lambda *a, **k: mcp_deploys(*a, **k),
                                              "deploy_back": lambda *a, **k: api_hooks["deploy_back"](*a, **k),
+                                             # production copied to test, the branch of a repository of test:
+                                             # the pages' code (the server page's action, the Update dialog's)
+                                             "copy_to_test": lambda *a, **k: copy_production_to_test(*a, **k),
+                                             "test_branch": lambda *a, **k: switch_test_branch(*a, **k),
                                              # the handover and the move (AD-008 §9 step 10): the pages' code
                                              "machine": lambda *a, **k: api_hooks["machine"](*a, **k),
                                              # the protection of this panel (AD-017 slice 7): the pages' code
@@ -4636,42 +4642,31 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             part.unlink(missing_ok=True)
         return {"file": name}
 
-    @app.post("/servers/{server}/{role}/restore")
-    async def action_restore(request: Request, server: str, role: str, user: Principal = Depends(admin)):
-        """Restore a zip of the instance's backups (made here or uploaded)
-        into it, with the choices its plugin asks; or a SQL dump uploaded,
-        for a plugin with restores_sql."""
-        instance = _restorable(get_instance(server, role))
-        if user.kind != "user":
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may restore a backup")
-        raw, _ = await posted_params(request)
-        name = str(raw.get("backup") or "").strip()
+    def restore_refusal(instance: Instance, name: str, path: Path, scoped: bool) -> tuple[bool, str | None, int]:
+        """«Restore a backup»'s checks of path (a backup zip, a full archive or a SQL dump named name) before
+        anything is touched, for the pages, MCP's restore_into_production and the REST API alike: (whether it
+        is a full archive, why it cannot be restored or None, the status of that refusal). scoped: an admin of a
+        workspace, who restores a backup zip only."""
         if not sqldump.RESTORE_NAME.fullmatch(name):
-            return refuse(f"{name!r} is not the name of a backup zip or SQL dump")
-        # an admin of the workspace: a backup zip of the instance's, its
-        # database typed whatever the role, and a backup of it made first
-        backup_first = user.scoped
-        if backup_first and sqldump.is_dump_name(name):
-            return refuse("A SQL dump is restored by the administrators of the machine: choose a backup zip")
+            return False, f"{name!r} is not the name of a backup zip or SQL dump", 400
+        if scoped and sqldump.is_dump_name(name):
+            return False, "A SQL dump is restored by the administrators of the machine: choose a backup zip", 400
         if sqldump.is_dump_name(name) and not instance.plugin.restores_sql:
-            return refuse(f"{instance.plugin.label} does not restore a SQL dump: a backup zip is asked")
-        path = backup_folder(instance) / name
+            return False, f"{instance.plugin.label} does not restore a SQL dump: a backup zip is asked", 400
         if not path.is_file():
-            return refuse(f"No backup {name} of {instance.key}", status.HTTP_404_NOT_FOUND)
+            return False, f"No backup {name} of {instance.key}", status.HTTP_404_NOT_FOUND
         # a full archive: its Odoo backup is what is restored
         archive = instancearchive.read_manifest(path) is not None
         problem = None if archive else instance.plugin.backup_problem(path)
-        if problem:
-            return refuse(problem)
-        if instance.role == "production" or backup_first:
-            # the database it replaces, typed
-            expected = str(instance.plugin.describe(instance).get("database") or instance.key)
-            if str(raw.get("confirm") or "").strip() != expected:
-                return refuse(f"Type {expected} to replace the production database")
-        try:
-            options = {f.key: _field_value(f, raw.get(f.key)) for f in instance.plugin.restore_fields()}
-        except ActionRefused as exc:
-            return refuse(str(exc))
+        return archive, problem, 400
+
+    def submit_restore(instance: Instance, path: Path, archive: bool, options: dict, backup_first: bool,
+                       source: str):
+        """The job of «Restore a backup»: path restored into instance with the choices of its plugin (options), a
+        backup of it made first when backup_first (an admin of a workspace: what is replaced can be restored
+        again)."""
+        name = path.name
+
         async def restore(job):
             if backup_first:
                 # what is replaced can be restored again: a backup of now, kept
@@ -4687,8 +4682,75 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             with instancearchive.backup_of(path) as inner:
                 await restore_fetched(job, instance, inner, options)
 
-        job = jobs.submit(f"Restore {name} into {instance.key}", [instance.key], f"manual: {user}", restore)
+        return jobs.submit(f"Restore {name} into {instance.key}", [instance.key], source, restore)
+
+    @app.post("/servers/{server}/{role}/restore")
+    async def action_restore(request: Request, server: str, role: str, user: Principal = Depends(admin)):
+        """Restore a zip of the instance's backups (made here or uploaded)
+        into it, with the choices its plugin asks; or a SQL dump uploaded,
+        for a plugin with restores_sql."""
+        instance = _restorable(get_instance(server, role))
+        if user.kind != "user":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may restore a backup")
+        raw, _ = await posted_params(request)
+        name = str(raw.get("backup") or "").strip()
+        # an admin of the workspace: a backup zip of the instance's, its
+        # database typed whatever the role, and a backup of it made first
+        backup_first = user.scoped
+        archive, problem, code = restore_refusal(instance, name, backup_folder(instance) / name, backup_first)
+        if problem:
+            return refuse(problem, code)
+        path = backup_folder(instance) / name
+        if instance.role == "production" or backup_first:
+            # the database it replaces, typed
+            expected = str(instance.plugin.describe(instance).get("database") or instance.key)
+            if str(raw.get("confirm") or "").strip() != expected:
+                return refuse(f"Type {expected} to replace the production database")
+        try:
+            options = {f.key: _field_value(f, raw.get(f.key)) for f in instance.plugin.restore_fields()}
+        except ActionRefused as exc:
+            return refuse(str(exc))
+        job = submit_restore(instance, path, archive, options, backup_first, f"manual: {user}")
         return {"job": job.id}
+
+    def restore_into_production(inst: Instance, file: str, backup_of: str, scoped: bool, source: str):
+        """MCP's restore_into_production and POST /api/v1/instances/{server}/production/restore: a database of
+        the workspace's import area (upload_backup put it there) or a backup of a server of the workspace
+        (backup_of: <server> or <server>/test) restored into the production of an instance of the workspace, as
+        «Restore a backup» does it (restore_refusal, submit_restore), always neutralized; a workspace's token
+        gets a backup of the production first, as its admins on the pages. Who may (an admin's token, confirm =
+        the server's name, never a CI's) is checked by the caller. The job; ActionRefused: why not."""
+        if not inst.plugin.has_restore:
+            raise ActionRefused(f"{inst.key} cannot restore a backup")
+        ws_name = settings.workspace_of(inst.server)
+        if not ws_name or ws_name not in settings.workspaces:
+            raise ActionRefused(f"{inst.server} is not an instance of a workspace: it has no import area "
+                                "(restore a backup of its own from the Backups tab)")
+        ws = settings.workspaces[ws_name]
+        file = str(file or "").strip()
+        if not sqldump.RESTORE_NAME.fullmatch(file):
+            raise ActionRefused("file: the name upload_backup answered, or a backup of list_backups with backup_of")
+        backup_of = str(backup_of or "").strip()
+        if backup_of:
+            server, _, from_role = backup_of.partition("/")
+            if server not in ws.servers or server not in settings.servers or (from_role or "production") not in ROLES:
+                raise ActionRefused(f"backup_of: a server of workspace {ws.name} (and /test for its test)")
+            path = settings.backup_dir / server / (from_role or "production") / file
+            where = f"the backups of {backup_of}"
+        else:
+            path = imports_folder(ws.name) / file
+            where = f"the import area of workspace {ws.name}: upload it with upload_backup"
+        if not path.is_file():
+            raise ActionRefused(f"No file {file} in {where}")
+        archive, problem, _ = restore_refusal(inst, file, path, scoped)
+        if problem:
+            raise ActionRefused(problem)
+        # the choices of the dialog as it opens, neutralized whatever they say: a copy of an outside production
+        # never runs its scheduled actions nor sends its mail here
+        options = {f.key: f.default for f in inst.plugin.restore_fields()}
+        if "neutralize" in options:
+            options["neutralize"] = True
+        return submit_restore(inst, path, archive, options, scoped, source)
 
     @app.post("/api/servers/{server}/{role}/archive")
     async def action_archive(server: str, role: str, payload: dict = Body(default={}),
@@ -10197,6 +10259,75 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             branch["compare"] = workspaceops.compare_url(data["url"], data["commit"], branch["commit"])
         return data
 
+    async def checkout_branch(job, name: str, inst: Instance, repo, branch: str) -> Instance:
+        """A repository of one instance on the last commit of branch (its own: a pull; another: fetched, checked
+        out and kept in the servers file for that role only, the copy taken back to its branch when the file is
+        not written): the Update dialog's, and MCP's switch_test_branch. The instance as it is then."""
+        previous = repo.branch
+        await workspaceops.update_repository(job, repo, branch)
+        if branch == previous:
+            return inst
+        try:
+            done = await set_repositories(name, {inst.role: [
+                {**row, "branch": branch} if row["name"] == repo.name else row
+                for row in repository_rows(inst.repositories)]})
+        except BaseException:
+            # the servers file still names the old branch: the copy goes back to it
+            await ops.run(job, repo.git("checkout", previous), cwd=repo.path, check=False)
+            raise
+        job.log(f"{repo.name} follows {branch} now")
+        return getattr(done, inst.role)
+
+    def switch_test_branch(name: str, repository: str, branch: str, source: str):
+        """MCP's switch_test_branch and POST /api/v1/instances/{server}/test/repositories/{repository}/branch:
+        a repository of the test of an instance of a workspace fetched and checked out on another branch (the
+        branch for test of «Add a repository»), kept in the servers file for test only; its Odoo is not
+        restarted nor updated: update_test does it next. Production's branch and commit never change: a test
+        whose repository is production's own folder is refused. The job; ActionRefused: why not."""
+        srv = settings.servers.get(name)
+        if srv is None or not settings.workspace_of(name):
+            raise ActionRefused(f"{name} is not an instance of a workspace")
+        test = srv.test
+        if test is None:
+            raise ActionRefused(f"{name} has no test")
+        repo = test.repository(str(repository or ""))
+        if repo is None:
+            raise ActionRefused(f"{test.key} has no repository {repository}")
+        branch = str(branch or "").strip()
+        try:
+            workspaceops.check_branch(branch)
+        except JobFailed as exc:
+            raise ActionRefused(str(exc)) from None
+        mine = repo.path.resolve()
+        if srv.production is not None and any(r.path.resolve() == mine for r in srv.production.repositories):
+            raise ActionRefused(f"{repo.name} of {test.key} is production's own folder ({name}/production uses it "
+                                "too): switching it would move production's code")
+
+        async def action(job):
+            await checkout_branch(job, name, test, repo, branch)
+            job.result = {"server": name, "repository": repo.name, "branch": branch,
+                          "next": f"update_test on {name} (POST /api/v1/instances/{name}/test/pull): the changed "
+                                  "modules updated and test restarted on the new code"}
+
+        return jobs.submit(f"Switch {repo.name} of {test.key} to {branch}", [test.key], source, action)
+
+    def copy_production_to_test(srv, filestore: str, source: str):
+        """MCP's copy_production_to_test and POST /api/v1/instances/{server}/test/copy-production: the action
+        «Copy production to test» of the server's type, its prepare and its run as the server page's button runs
+        them (run_action), with the filestore of its dialog (plugin_api.copy_params). Production is backed up,
+        never stopped nor restored. The job; ActionRefused: why not."""
+        plugin = plugins.registry().get(srv.type)
+        found = next((a for a in (plugin.actions() if plugin else ()) if a.id == "copy-production"
+                      and a.scope == "server" and a.applies_to(srv)), None)
+        if found is None:
+            raise ActionRefused(f"{srv.name} has no Copy production to test (a production and a test of a type that "
+                                "copies)")
+        params = copy_params(filestore)
+        if found.prepare is not None:
+            params = found.prepare(srv, params)
+        return jobs.submit(found.title_of(srv, params), [i.key for i in srv.instances.values()], source,
+                           lambda job: found.run(job, srv, params))
+
     @app.post("/api/workspaces/{workspace}/repositories/update", dependencies=[Depends(developer)])
     async def repository_update(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
         """A repository of an instance on the last commit of the branch
@@ -10214,23 +10345,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(str(exc))
 
         async def action(job):
-            previous = repo.branch
             await ops.backup_before_update(job, inst, backup_folder(inst))
 
             async def move():
-                await workspaceops.update_repository(job, repo, branch)
-                current = inst
-                if branch != previous:
-                    try:
-                        done = await set_repositories(name, {inst.role: [
-                            {**row, "branch": branch} if row["name"] == repo.name else row
-                            for row in repository_rows(inst.repositories)]})
-                    except BaseException:
-                        # the servers file still names the old branch: the copy goes back to it
-                        await ops.run(job, repo.git("checkout", previous), cwd=repo.path, check=False)
-                        raise
-                    current = getattr(done, inst.role)
-                    job.log(f"{repo.name} follows {branch} now")
+                current = await checkout_branch(job, name, inst, repo, branch)
                 await current.plugin.after_pull(job, current)
 
             # its Odoo stopped before the code moves (stop_serving), started after
@@ -34676,6 +34794,73 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if isinstance(found, JSONResponse):
                 raise api_refusal(found)
             return api_accepted(request, jobs.get(found["job"]), server=found["server"])
+        return await api_once(request, me, idempotency_key, run)
+
+    # --- a local copy of an outside production (MCP's restore_into_production, copy_production_to_test,
+    # switch_test_branch): the pages' code, started by the token
+
+    def api_started(request: Request, start) -> dict:
+        try:
+            job = start()
+        except ActionRefused as exc:
+            raise ApiError(400, "refused", str(exc)) from None
+        return api_accepted(request, job)
+
+    @api_router.post(P + "/instances/{server}/production/restore", status_code=202, response_model=apiv1.Accepted,
+                     summary="Restore a database into a production",
+                     description="«Restore a backup» of the Backups tab on the production of an instance of a "
+                                 "workspace, always neutralized: its database is dropped and replaced by a file of "
+                                 "the workspace's import area (MCP's upload_backup) or a backup of a server of the "
+                                 "workspace (backup_of). A job. The production level, confirm = the server's name, "
+                                 "never a CI token; a workspace's token gets a backup of the production first.")
+    async def api_restore_into(request: Request, server: str = PathParam(description="The server's name"),
+                               body: Optional[apiv1.RestoreIntoBody] = None,
+                               idempotency_key: Optional[str] = IDEMPOTENCY_HEADER, me: Principal = Depends(api_token)):
+        inst = api_instance(me, server, "production")
+        body = body or apiv1.RestoreIntoBody()
+
+        async def run():
+            api_production(me, inst, "A restore", body.confirm)
+            if not me.can("admin"):
+                raise ApiError(403, "production_level_required", f"A restore into the production of {server} needs "
+                                                                 f"a token with the role admin; this one is {me.role}")
+            return api_started(request, lambda: restore_into_production(inst, body.file, body.backup_of, me.scoped,
+                                                                        f"api: {me}"))
+        return await api_once(request, me, idempotency_key, run)
+
+    @api_router.post(P + "/instances/{server}/test/copy-production", status_code=202, response_model=apiv1.Accepted,
+                     summary="Copy production to test",
+                     description="The server page's Copy production to test: a new backup of production loaded into "
+                                 "the test database, neutralized, the changed modules updated, test started. A job. "
+                                 "Production is only read: the write level (developer), no confirm.")
+    async def api_copy_to_test(request: Request, server: str = PathParam(description="The server's name"),
+                               body: Optional[apiv1.CopyToTestBody] = None,
+                               idempotency_key: Optional[str] = IDEMPOTENCY_HEADER, me: Principal = Depends(api_token)):
+        api_instance(me, server, "test")
+        body = body or apiv1.CopyToTestBody()
+
+        async def run():
+            return api_started(request, lambda: copy_production_to_test(settings.servers[server], body.filestore,
+                                                                        f"api: {me}"))
+        return await api_once(request, me, idempotency_key, run)
+
+    @api_router.post(P + "/instances/{server}/test/repositories/{repository}/branch", status_code=202,
+                     response_model=apiv1.Accepted, summary="Switch the branch of a repository of test",
+                     description="A repository of the test of an instance of a workspace fetched and checked out on "
+                                 "another branch, kept for test only; then POST .../test/pull updates the changed "
+                                 "modules and restarts test. Production's branch never changes. A job; the write "
+                                 "level (developer).")
+    async def api_test_branch(request: Request, server: str = PathParam(description="The server's name"),
+                              repository: str = PathParam(description="The repository's name in the instance"),
+                              body: Optional[apiv1.BranchBody] = None,
+                              idempotency_key: Optional[str] = IDEMPOTENCY_HEADER, me: Principal = Depends(api_token)):
+        inst = api_instance(me, server, "test")
+        if inst.repository(repository) is None:
+            raise ApiError(404, "not_found", f"No repository {repository} in {inst.key}")
+        body = body or apiv1.BranchBody()
+
+        async def run():
+            return api_started(request, lambda: switch_test_branch(server, repository, body.branch, f"api: {me}"))
         return await api_once(request, me, idempotency_key, run)
 
     # --- the handover of a workspace and the move of an instance (AD-008 §9 step 10, UX-014 A13 and B6): the

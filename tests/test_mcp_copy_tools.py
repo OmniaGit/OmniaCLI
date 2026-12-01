@@ -14,7 +14,7 @@ import pytest
 
 pytest.importorskip("mcp")  # the SDK needs Python 3.10
 
-from omniacli import mcp_server  # noqa: E402
+from omniacli import plugin_api  # noqa: E402
 from omniacli.config import Restart, Workspace  # noqa: E402
 from omniacli.docker import DockerPlugin  # noqa: E402
 from omniacli.odoo import OdooPlugin  # noqa: E402
@@ -140,7 +140,8 @@ async def test_copy_production_to_test_by_mcp(workspaces, client, env):  # noqa:
     assert done_[0].startswith("backup -c ") and " --no-filestore DB_production " in done_[0]
     assert done_[1] == "stop odoo-test" and " DB_test " in done_[2] and done_[-1] == "start odoo-test"
     # production is read (its backup), never stopped, restored or restarted
-    assert not any("odoo-production" in c or (c.startswith("restore") and "DB_production" in c) for c in done_)
+    assert not any("odoo-production" in c for c in done_)
+    assert all(" DB_test " in c for c in done_ if c.startswith("restore"))
     env["calls"].unlink()
     answer = await call(client, "copy_production_to_test", server_name="srv", filestore="copy", wait_seconds=30)
     assert answer["status"] == "success" and answer["title"].endswith("(new backup)"), answer
@@ -168,13 +169,13 @@ def test_the_filestore_choice_reaches_both_types(env):
     odoo_action = next(a for a in OdooPlugin().actions() if a.id == "copy-production")
     expect = {"share": (True, False), "copy": (False, False), "none": (False, True)}
     for mode, (share, no_filestore) in expect.items():
-        params = odoo_action.prepare(srv, mcp_server.copy_params(mode))
+        params = odoo_action.prepare(srv, plugin_api.copy_params(mode))
         assert (params["share_filestore"], params["no_filestore"], params["backup"]) == (share, no_filestore, "")
     compose = {r: dataclasses.replace(i, restart=Restart("compose", f"/srv/{r}")) for r, i in srv.instances.items()}
     docker_action = next(a for a in DockerPlugin().actions() if a.id == "copy-production")
     for mode in expect:
         assert docker_action.prepare(dataclasses.replace(srv, instances=compose),
-                                     mcp_server.copy_params(mode)) == {"filestore": mode}
+                                     plugin_api.copy_params(mode)) == {"filestore": mode}
 
 
 # --- 3. the branch of a repository of test -------------------------------------------------------------------

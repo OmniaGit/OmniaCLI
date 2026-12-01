@@ -200,6 +200,7 @@ ROUTES = {
         ("POST", "/api/workspaces/{workspace}/repositories/branches"),
         ("POST", "/api/workspaces/{workspace}/repositories/update"),
         ("POST", "/api/v1/instances/{server}/{role}/pull"), ("GET", "/api/v1/instances/{server}/{role}/deploys"),
+        ("POST", "/api/v1/instances/{server}/test/repositories/{repository}/branch"),
         ("POST", "/api/v1/instances/{server}/{role}/deploys/{deploy_id}/back"))},
     **{(m, p): "backup" for m, p in (
         ("POST", "/servers/{server}/{role}/backup"), ("GET", "/api/servers/{server}/{role}/backup/estimate"),
@@ -223,6 +224,8 @@ ROUTES = {
     **{(m, p): "restore" for m, p in (
         ("POST", "/servers/{server}/{role}/restore"),
         ("POST", "/api/servers/{server}/pitr/restore"), ("PUT", "/api/uploads/{ticket}"),
+        # a database of the import area into an instance's production, as MCP's restore_into_production
+        ("POST", "/api/v1/instances/{server}/production/restore"),
         # a database uploaded from the Backups page into the workspace's import area, as upload_backup's
         ("GET", "/api/workspaces/{workspace}/imports/upload"), ("POST", "/api/workspaces/{workspace}/imports/upload"),
         ("POST", "/api/workspaces/{workspace}/imports/delete"))},
@@ -230,7 +233,9 @@ ROUTES = {
         ("GET", "/api/servers/{server}/stagings"), ("GET", "/api/servers/{server}/stagings/new"),
         ("GET", "/api/servers/{server}/stagings/elsewhere"), ("POST", "/api/servers/{server}/stagings"),
         ("POST", "/api/servers/{server}/stagings/refresh"), ("POST", "/api/servers/{server}/stagings/from-backup"),
-        ("POST", "/api/v1/instances/{server}/stagings"))},
+        ("POST", "/api/v1/instances/{server}/stagings"),
+        # production copied to test (MCP's copy_production_to_test): a copy of it, as a staging
+        ("POST", "/api/v1/instances/{server}/test/copy-production"))},
     **{(m, p): "modules" for m, p in (
         ("POST", "/api/workspaces/{workspace}/credentials/save"), ("POST", "/api/workspaces/{workspace}/credentials/delete"),
         ("POST", "/api/workspaces/{workspace}/credentials/github/save"),
@@ -286,7 +291,10 @@ TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page":
          "instance_destination": "backup", "set_instance_destination": "backup",
          "pitr_status": "backup", "set_pitr_days": "backup", "pitr_enable": "backup", "pitr_disable": "backup",
          "create_staging": "stagings",
-         "upload_backup": "restore", "restore_new_instance": "restore"}
+         "upload_backup": "restore", "restore_new_instance": "restore", "restore_into_production": "restore",
+         # production copied to test: a neutralized copy of it beside it, as a staging is (a developer's, MCP and the
+         # REST API; the server page's button is an admin's, RESTORING_ACTIONS); a branch of test: its code
+         "copy_production_to_test": "stagings", "switch_test_branch": "code"}
 
 
 # the MCP tools that make something in the workspace as a whole (a new instance): not for a token limited to
