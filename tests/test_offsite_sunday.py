@@ -16,7 +16,7 @@ import shutil
 
 import pytest
 
-from omniacli import backupcheck, destinations, notify, offsite, offsitefacts, pullcrypto, schedules
+from omniacli import backupcheck, destinations, notify, offsite, offsitefacts, offsitestopped, pullcrypto, schedules
 
 from .test_app import AUTH, POST, client, wait_job  # noqa: F401 - the client fixture
 from .test_destinations import rclone  # noqa: F401 - the rclone fixture
@@ -304,3 +304,14 @@ async def test_a_workspace_never_reads_the_machines_destination(workspaces, clie
         assert NAME not in raw and "copies/odoo" not in raw and SECRET not in raw, raw[:300]
     rows = json.loads(raws[2])
     assert any(p.get("tried") for r in rows for p in r["places"]["offsite"])
+
+
+def test_a_setting_inside_the_name_of_the_destination_keeps_its_name():
+    """lab4: the SFTP user «vault» of the destination «s8-vault» made an error say «s8-s8-vault», then «s8-a destination
+    of the server» to a workspace: the name of the destination stays whole, every place and setting becomes it."""
+    dest = destinations.parse_destination("s8-vault", {
+        "kind": "sftp", "path": "copies", "settings": {"host": "172.30.0.38", "user": "vault", "pass": SECRET},
+        "key": pullcrypto.new_key()})
+    text = "x.ocpf does not decrypt with the key of s8-vault; sftp://vault@172.30.0.38/copies/x"
+    said = offsitestopped.hidden(text, dest)
+    assert said == "x.ocpf does not decrypt with the key of s8-vault; sftp://s8-vault@s8-vault/s8-vault/x", said

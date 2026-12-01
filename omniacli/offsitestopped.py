@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -161,10 +162,11 @@ def hidden(text: str, dest: destinations.Destination) -> str:
     # its folder too when it has no «/» (places leaves a one-word folder out; here it names where the copies are)
     words = destinations.places(dest) | {str(v) for v in dest.settings.values() if len(str(v)) >= 3} | \
         ({dest.path} if len(dest.path) >= 3 else set())
-    words.discard(dest.name)
-    for word in sorted(words, key=len, reverse=True):
-        text = text.replace(word, dest.name)
-    return text
+    # one pass, the longest first and the name among them: a setting inside the name («vault» of «s8-vault») leaves
+    # the name whole (lab4, slice 8: one replace after the other said «s8-s8-vault»)
+    words.add(dest.name)
+    found = re.compile("|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)))
+    return found.sub(dest.name, text)
 
 
 async def _read_small(dest: destinations.Destination, folder: str, name: str, most: int) -> bytes | None:
