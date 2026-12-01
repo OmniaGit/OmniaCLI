@@ -210,6 +210,7 @@
     offTitle: {{ _("{name} · {kind} · copied on {date} · encrypted") | tojson }},
     offTitleNoDate: {{ _("{name} · {kind} · encrypted") | tojson }},
     offHiddenTitle: {{ _("Off site, in a destination of the server, encrypted") | tojson }},
+    offTried: {{ _("restore tried from this copy on {date}") | tojson }},
     offCopying: {{ _("{name} …") | tojson }}, offCopyingHidden: {{ _("Off site …") | tojson }},
     offCopyingTitle: {{ _("Copy in progress: opens its job") | tojson }},
     offUnknownTitle: {{ _("The destination is being read: the copy was made on {date}") | tojson }},
@@ -430,7 +431,9 @@
     }
     const title = !name ? T.offHiddenTitle : p.copied ? fill(T.offTitle, {name, kind: p.label, date: whenText(p.copied)})
       : fill(T.offTitleNoDate, {name, kind: p.label});
-    return el("span", {class: "bk-place off", title}, name || T.offHidden, omniaIcon("check"));
+    // the restore of the first Sunday tried from this copy (AD-016 §16.7)
+    const tried = p.tried ? " · " + fill(T.offTried, {date: dateOnly(p.tried)}) : "";
+    return el("span", {class: "bk-place off", title: title + tried}, name || T.offHidden, omniaIcon("check"));
   }
   function whereCell(r) {
     const places = r.places;

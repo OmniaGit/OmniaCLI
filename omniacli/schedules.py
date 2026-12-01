@@ -49,6 +49,38 @@ DESTINATION_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 # the rotation of a backup step: the newest backup of each of the last
 # so many days, weeks and months
 DEFAULT_ROTATION = {"daily": 7, "weekly": 4, "monthly": 12}
+# the test clock (UX-016 criterion 12): a date YYYY-MM-DD in this variable is the day the runs take for theirs, to try
+# the first Sunday of the month on demand; nothing else of OmniaCLI reads it
+TEST_TODAY = "OMNIACLI_TEST_TODAY"
+
+
+def test_clock() -> str:
+    """The day the test clock says (YYYY-MM-DD), "" when it is not set or not a date."""
+    try:
+        return datetime.date.fromisoformat(os.environ.get(TEST_TODAY, "")).isoformat()
+    except ValueError:
+        return ""
+
+
+def today() -> datetime.date:
+    """The day of a run: the test clock's when it says one, else today's."""
+    clock = test_clock()
+    return datetime.date.fromisoformat(clock) if clock else datetime.date.today()
+
+
+def test_clock_warning() -> bool:
+    """At the start: a warning in the service's log while the test clock is set (the review of 06f5dc1); whether it
+    is."""
+    clock = test_clock()
+    if clock:
+        _logger.warning("the test clock %s=%s is set: every schedule's run takes that day for its own", TEST_TODAY,
+                        clock)
+    return bool(clock)
+
+
+def first_of_month(day: datetime.date, weekday: int) -> bool:
+    """Whether day is the first of its month on weekday (the first Sunday, AD-016 §16.7)."""
+    return day.weekday() == weekday and day.day <= 7
 
 
 @dataclass
@@ -492,6 +524,15 @@ class ScheduleHistory:
             if own == SUCCESS and entry.get("copy_status") not in (None, SUCCESS, INTERRUPTED):
                 status, message = FAILED, (f"Off-site copy failed: {entry['copy_error']}" if entry.get("copy_error")
                                            else "Off-site copy failed")
+            # the restore try of the first Sunday, a job of its own after the copy (AD-016 §16.7): its failure is the
+            # run's, as when the run tried the file itself
+            trial = jobs.get(entry.get("trial") or "")
+            if trial is not None and trial.status in FINISHED:
+                entry["trial_status"], entry["trial_error"] = trial.status, trial.error or ""
+                entry["trial_copy"] = bool(isinstance(trial.result, dict) and trial.result.get("offsite_try_from"))
+            if status == SUCCESS and entry.get("trial_status") == FAILED:
+                what = "Restore try from the off-site copy failed" if entry.get("trial_copy") else "Restore try failed"
+                status, message = FAILED, f"{what}: {entry['trial_error']}" if entry.get("trial_error") else what
             found = {"own_status": own, "own_message": own_message, "status": status, "message": message,
                      "offsite": status != own}
             if any(entry.get(k) != v for k, v in found.items()):
@@ -521,6 +562,31 @@ class ScheduleHistory:
             for entry in runs:
                 if entry.get("job") == job_id and not entry.get("copy"):
                     entry["copy"] = copy_id
+                    self._save()
+                    return
+
+    def from_copy(self, job_id: str, day: str) -> None:
+        """The run of job_id asked the try of the first Sunday (day) from the copy."""
+        for runs in self.data.values():
+            for entry in runs:
+                if entry.get("job") == job_id:
+                    entry["from_copy"] = day
+                    self._save()
+                    return
+
+    def from_copy_on(self, name: str, day: str) -> bool:
+        """Whether a run of the schedule name asked the try from the copy on day."""
+        return any(entry.get("from_copy") == day for entry in self.data.get(name, []))
+
+    def tried(self, job_id: str, trial_id: str) -> None:
+        """The restore try from the off-site copy of the backup a run's job made (the first Sunday): the run's row
+        takes its outcome; a try made again (interrupted by a restart) replaces it."""
+        for runs in self.data.values():
+            for entry in runs:
+                if entry.get("job") == job_id:
+                    entry["trial"] = trial_id
+                    for key in ("trial_status", "trial_error", "trial_copy"):
+                        entry.pop(key, None)
                     self._save()
                     return
 
@@ -556,6 +622,9 @@ class Scheduler:
         self.history = history
         # manual_only(instance): a production, updated by hand only (app.py); none by default
         self.manual_only = lambda instance: False
+        # from_copy(job, instance, backup) -> how the run names the destination whose copy of backup the restore try of
+        # the first Sunday reads, after the copy (offsite.OffsiteQueue.sunday); "": none, the file here is tried
+        self.from_copy = lambda job, instance, made: ""
         # the puller connections (consumer.Consumers): a copy from a puller
         self.consumers = consumers
         self.schedules: dict[str, Schedule] = {}
@@ -567,6 +636,7 @@ class Scheduler:
         self.schedules = load_schedules(self.settings.schedules_file)
 
     def start(self) -> None:
+        test_clock_warning()
         self._task = asyncio.get_running_loop().create_task(self._loop())
 
     async def stop(self) -> None:
@@ -657,14 +727,26 @@ class Scheduler:
 
     async def run(self, job: Job, schedule: Schedule, instance) -> None:
         folder = self.settings.backup_dir / instance.server / instance.role
+        if test_clock():
+            job.log(f"--- test clock: {test_clock()}")
         if schedule.backup:
             made = await scheduled_backup(job, instance, folder, schedule.backup)
             step = schedule.backup
             # its off-site copy is a job of its own (offsite.py, AD-016 §16.2), started at the end of this one: the
             # instance is not held while it copies, and the Git pull of this schedule does not wait for it
-            if step.verify_weekday is not None and datetime.date.today().weekday() == step.verify_weekday \
+            day = today()
+            if step.verify_weekday is not None and day.weekday() == step.verify_weekday \
                     and instance.plugin.has_verify:
-                await backupcheck.verify(job, instance, made)
+                # the first one of the month the try is from the copy off site, by a job of its own after the copy
+                # came (AD-016 §16.7); without a copy to make, on the file here as the other weeks
+                # once a day: a crontab that fires several times that Sunday tries the file here the other times
+                said = self.from_copy(job, instance, made) if first_of_month(day, step.verify_weekday) and \
+                    not self.history.from_copy_on(schedule.name, day.isoformat()) else ""
+                if said:
+                    self.history.from_copy(job.id, day.isoformat())
+                    job.log(f"--- Restore try from the copy in {said}: after its copy")
+                else:
+                    await backupcheck.verify(job, instance, made)
         stopped = deploys.paused(deploys.folder_of(self.settings), instance.key) if schedule.pull else None
         if schedule.pull and self.manual_only(instance):
             stopped = {"by": "", "at": ""}

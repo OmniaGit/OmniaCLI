@@ -446,7 +446,12 @@ async def test_the_primary_waits_for_a_running_job(modules, client, env):
     async def wait(job):
         await release.wait()
     job = client.app.state.jobs.submit("hold", ["acme-main/production"], "test", wait)
-    await asyncio.sleep(0.05)
+    # running (its instance held) before the page is read: a fixed 50 ms was not always enough on a loaded machine
+    for _ in range(200):
+        if job.status == "running":
+            break
+        await asyncio.sleep(0.05)
+    assert job.status == "running", job.status
     try:
         page = (await client.get("/servers/acme-main", headers=post_as("mario"))).text
         button = re.search(r'<span title="([^"]+)">\s*<button type="button" class="primary" id="mods-open"[^>]*>', page)

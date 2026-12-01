@@ -499,10 +499,11 @@ async def at_lowest(fn, *args):
 
 
 async def rclone(dest: Destination, *args: str, job: Job | None = None, timeout: float = LIST_TIMEOUT,
-                 low: bool = False) -> str:
+                 low: bool = False, redact: Callable[[str], str] | None = None) -> str:
     """An rclone command on the destination: its output; JobFailed with
     rclone's last lines when it fails. With a job, the output in its log.
-    low: at the lowest CPU and disk priority (an off-site copy)."""
+    low: at the lowest CPU and disk priority (an off-site copy). redact: what
+    the job's log says of each line (ops.run)."""
     if rclone_path() is None:
         raise JobFailed("rclone is not installed on this machine (apt install rclone)")
     with tempfile.TemporaryDirectory(prefix="omniacli-rclone-") as tmp:
@@ -510,7 +511,7 @@ async def rclone(dest: Destination, *args: str, job: Job | None = None, timeout:
         cmd = [*(low_priority() if low else []), RCLONE, *args]
         if job is not None:
             before = len(job.lines)
-            code = await ops.run(job, cmd, env=env, timeout=timeout, check=False)
+            code = await ops.run(job, cmd, env=env, timeout=timeout, check=False, redact=redact)
             if code:
                 # what rclone said last (its errors), without the time of the line
                 said = [line.split(" ", 1)[-1] for line in job.lines[before + 1:] if line.strip()][-2:]
@@ -602,23 +603,27 @@ def said_to(settings, instance, dest: Destination) -> str:
 
 
 def _hidden(text: str, dest: Destination, said: str) -> str:
-    for word in sorted(places(dest), key=len, reverse=True):
-        text = text.replace(word, said)
-    return text
+    """text with every place and setting of dest said as said (hidden, the whole set of words)."""
+    return hidden(text, dest, said)
+
+
+# what stands for a word of a destination while the others are replaced: no word holds it
+_SENTINEL = "\x00"
 
 
 def hidden(text: str, dest: Destination, said: str = "") -> str:
     """What rclone said with the destination named in place of where it is: its host, bucket, folder and every
     setting's value (an S3 access key's id among them) become said, or the destination's name when said is "" (the
-    review of b0922e3, offsitestopped.hidden)."""
+    review of b0922e3, offsitestopped.hidden). The words, its name among them, are replaced the longest first into a
+    sentinel, then the sentinel into the name: a setting inside the name («vault» of «s8-vault», lab4 slice 8) or a
+    host that holds a setting leaves no part of either (the review of 06f5dc1)."""
     # its folder too when it has no «/» (places leaves a one-word folder out; here it names where the copies are)
     words = places(dest) | {str(v) for v in dest.settings.values() if len(str(v)) >= 3} | \
-        ({dest.path} if len(dest.path) >= 3 else set())
-    if not said:
-        words.discard(dest.name)
+        ({dest.path} if len(dest.path) >= 3 else set()) | {dest.name}
+    text = text.replace(_SENTINEL, "")
     for word in sorted(words, key=len, reverse=True):
-        text = text.replace(word, said or dest.name)
-    return text
+        text = text.replace(word, _SENTINEL)
+    return text.replace(_SENTINEL, said or dest.name)
 
 
 async def upload(job: Job, dest: Destination, backup: Path, folder: str, said: str = "", quiet: bool = False) -> str:
@@ -644,8 +649,11 @@ async def upload(job: Job, dest: Destination, backup: Path, folder: str, said: s
                 await rclone(dest, "copyto", "--retries", "3", "--low-level-retries", "10", str(sealed), target,
                              timeout=COPY_TIMEOUT, low=True)
             else:
+                # a workspace's job (said) never reads where the machine's destination is: rclone's command line
+                # names its folder, its output the host and the user (the review of 06f5dc1)
                 await rclone(dest, "copyto", "--retries", "3", "--low-level-retries", "10", "--stats", "60s",
-                             "--stats-one-line", "-v", str(sealed), target, job=job, timeout=COPY_TIMEOUT, low=True)
+                             "--stats-one-line", "-v", str(sealed), target, job=job, timeout=COPY_TIMEOUT, low=True,
+                             redact=(lambda text: hidden(text, dest, said)) if said else None)
         except JobFailed as exc:
             if quiet:
                 raise JobFailed(hidden(str(exc).replace(target, f"{folder}/{name}"), dest, said)) from None

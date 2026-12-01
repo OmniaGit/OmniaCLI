@@ -937,7 +937,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         folder = settings.backup_dir / inst.server / inst.role
         backups = backups_of(inst, 1)
         checked = backupcheck.load(folder)
-        verified = [{"file": n, **e["verified"]} for n, e in checked.items() if (e or {}).get("verified")]
+        verified = [{"file": n, **backupcheck.public(e["verified"])} for n, e in checked.items() if (e or {}).get("verified")]
         return {
             "server": inst.server, "role": inst.role, "type": inst.type, "state": state,
             "load": series[-1] if series else None, "job_running": jobs.is_busy(inst.key),
