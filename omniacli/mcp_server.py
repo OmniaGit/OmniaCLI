@@ -67,6 +67,11 @@ X on the server Y creating a new neutralized instance"): upload_backup gives
 a URL to PUT the file to (with link=<machine> it is sent on there), then
 restore_new_instance, first with dry_run=true: it tells the modules without
 code, which you report to the user before restoring with dry_run=false.
+To load it again into an instance that exists: restore_into_production
+(admin token, confirm=<server name>, neutralize said: true makes a
+production a neutralized copy). Then, with a developer
+token, copy_production_to_test makes test from it, and switch_test_branch
+puts a repository of test on another branch before update_test.
 With an admin token of the machine (never a CI's, never a workspace's): hand a
 workspace over to its customer's own OmniaCLI (handover_status, then
 prepare_handover with confirm=<workspace>: its code, given once, goes to the
@@ -143,6 +148,10 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               **{t: "developer" for t in ("pitr_status", "set_pitr_days", "pitr_enable", "pitr_disable")},
               "destinations_status": "admin", "set_default_destination": "admin",
               "database_report": "developer", "upload_backup": "admin", "restore_new_instance": "admin",
+              # a database into an instance's production (an admin's, confirm); production copied to test and the
+              # branch of a repository of test (a developer's: they never change production)
+              "restore_into_production": "admin", "copy_production_to_test": "developer",
+              "switch_test_branch": "developer",
               # the handover and the move (AD-008 §9 step 10): the machine's admin tokens, never a CI's
               # (apiguard.machine_refusal)
               "handover_status": "admin", "prepare_handover": "admin", "receive_workspace": "admin",
@@ -179,6 +188,7 @@ CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_b
 WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "restart_instance", "start_instance",
                "stop_instance", "run_action", "verify_backup", "full_archive", "stop_job", "update_production",
                "upload_backup", "restore_new_instance", "create_staging", "deploy_back",
+               "restore_into_production", "copy_production_to_test", "switch_test_branch",
                "prepare_handover", "receive_workspace", "switch_workspace", "move_instance", "move_back",
                "central_backup_configure", "central_backup_new_key", "central_backup_confirm_key", "central_backup_run",
                "agent_relay_publish", "agent_relay_remove", "link_relay", "identity_import", "identity_import_delete",
@@ -1969,7 +1979,8 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             answer = await restores["restore"](caller(ctx), role_of(ctx), scope_of(ctx), workspace=workspace,
                                                file=file, backup_of=backup_of, name=name, neutralize=neutralize,
                                                staging_of=staging_of, dry_run=dry_run,
-                                               add_repositories_=add_repositories, allow_missing=allow_missing)
+                                               add_repositories_=add_repositories, allow_missing=allow_missing,
+                                               reaches=lambda s: sees(ctx, s))
         except ActionRefused as exc:
             raise ToolError(str(exc)) from exc
         job = jobs.get(answer.get("job") or "") if not dry_run else None
@@ -1977,6 +1988,106 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             await _wait(job, wait_seconds)
             answer["job"] = job_dict(ctx, job, tail=30)
         return answer
+
+    # --- a local copy of an outside production: its database restored again, test made from it, a branch tried
+
+    async def started_job(ctx: Context, tool: str, key: str, arguments: dict, start, wait_seconds: int) -> dict:
+        """A tool whose job the pages' code starts (start(): the job, ActionRefused: why not), with its
+        idempotency_key."""
+        async def run():
+            try:
+                job = start()
+            except ActionRefused as exc:
+                raise ToolError(str(exc)) from exc
+            await _wait(job, wait_seconds)
+            return job_dict(ctx, job, tail=30)
+        return await once(ctx, tool, key, arguments, run)
+
+    @server.tool()
+    async def restore_into_production(server_name: str, file: str, ctx: Context, backup_of: str = "",
+                                      confirm: str = "", neutralize: bool | None = None, wait_seconds: int = 0,
+                                      idempotency_key: str = "") -> dict:
+        """(admin token) Restore a database into the production of an existing
+        instance of a workspace, as «Restore a backup» of its Backups tab does,
+        after a backup of what it replaces: its database is dropped. file: the
+        name upload_backup answered (the workspace's import area; a backup zip,
+        never a SQL dump), or with backup_of=<server> (or <server>/test) a
+        backup of a server of the same workspace (list_backups).
+        confirm=<server name>; never a CI token. neutralize (no scheduled
+        actions, no outgoing mail): required on a production, and true makes
+        it a neutralized copy; true by default on a staging or a copy. A token
+        of neutralized copies only restores into a staging or a copy, never a
+        production, and always neutralized. The answer is a job (get_job).
+        Example: upload_backup(name="acme.zip", size=..., workspace="acme"),
+        PUT it, then restore_into_production(server_name="acme-prod",
+        file="acme.zip", confirm="acme-prod", neutralize=true)."""
+        inst = acting(ctx, "restore_into_production", server_name, "production", confirm)
+        if ci_of(ctx):
+            raise ToolError(f"production_by_hand: A CI token never restores a database: {server_name}'s production, "
+                            "a staging's included")
+        if restores is None or "into" not in restores:
+            raise ToolError("This OmniaCLI restores no database through MCP")
+        who = as_principal(ctx)
+        only = apiguard.neutralize_required(settings, who)
+        if only and by_hand(inst):
+            access_log.record("action", "token", who.name, "", "refused, neutralized copies only: "
+                              f"restore_into_production into the production {server_name}", status=403)
+            raise ToolError(f"neutralized_only: The token {who.name} makes neutralized copies only: {server_name} is "
+                            "a production, never its own; a staging or a neutralized copy is")
+        if neutralize is None:
+            if by_hand(inst):
+                raise ToolError(f"neutralize: say true or false: the database of the production {server_name} is "
+                                "replaced, and neutralized it becomes a neutralized copy")
+            neutralize = True
+        need_neutralized(ctx, neutralize, "restore_into_production")
+        return await started_job(ctx, "restore_into_production", idempotency_key,
+                                 {"server_name": server_name, "file": file, "backup_of": backup_of,
+                                  "neutralize": neutralize},
+                                 lambda: restores["into"](inst, file, backup_of, source_of(ctx), neutralize, only,
+                                                          lambda s: sees(ctx, s)), wait_seconds)
+
+    @server.tool()
+    async def copy_production_to_test(server_name: str, ctx: Context, filestore: str = "share",
+                                      wait_seconds: int = 0, idempotency_key: str = "") -> dict:
+        """(developer token) Copy production to test, as the server page's
+        button: a new backup of production loaded into the test database,
+        neutralized, the changed modules updated, test started. Production is
+        only read (its backup): never stopped nor changed, so no confirm.
+        filestore: share (hard links to production's, the default), copy (a
+        copy of production's) or none (test without attachments). The answer
+        is a job (get_job)."""
+        need(ctx, "copy_production_to_test")
+        instance(server_name, "test", ctx)
+        if ci_of(ctx):
+            raise ToolError("A CI token never copies production to test: it replaces test's database with "
+                            "production's data")
+        if api.get("copy_to_test") is None:
+            raise ToolError("This OmniaCLI copies no production through MCP")
+        srv = settings.servers[server_name]
+        return await started_job(ctx, "copy_production_to_test", idempotency_key,
+                                 {"server_name": server_name, "filestore": filestore},
+                                 lambda: api["copy_to_test"](srv, filestore, source_of(ctx), role_of(ctx)),
+                                 wait_seconds)
+
+    @server.tool()
+    async def switch_test_branch(server_name: str, repository: str, branch: str, ctx: Context,
+                                 wait_seconds: int = 0, idempotency_key: str = "") -> dict:
+        """(developer token) Put a repository of the test of an instance of a
+        workspace on another branch (the branch for test of «Add a
+        repository»): fetched and checked out, kept for test only, as the
+        Update dialog does it (test stopped or restarted around it, what its
+        type does after a pull); update_test after it when more is needed.
+        Production's branch never changes. repository: its name, as
+        server_status lists it. The answer is a job (get_job); its result
+        says what to call next."""
+        need(ctx, "switch_test_branch")
+        instance(server_name, "test", ctx)
+        if api.get("test_branch") is None:
+            raise ToolError("This OmniaCLI switches no branch through MCP")
+        return await started_job(ctx, "switch_test_branch", idempotency_key,
+                                 {"server_name": server_name, "repository": repository, "branch": branch},
+                                 lambda: api["test_branch"](server_name, repository, branch, source_of(ctx)),
+                                 wait_seconds)
 
     server.streamable_http_app(
         streamable_http_path="/mcp", stateless_http=True, json_response=True,

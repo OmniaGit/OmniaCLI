@@ -208,6 +208,21 @@ class ActionRefused(Exception):
 
 Text = Union[str, Callable[..., str]]
 
+# the filestore of test in a copy of production (the action "copy-production", MCP's copy_production_to_test): the
+# choices of the Docker type's dialog, shared with production (hard links), a copy of production's, none
+COPY_FILESTORE_MODES = ("share", "copy", "none")
+
+
+def copy_params(filestore: str) -> dict:
+    """The parameters of the action "copy-production" for a filestore of COPY_FILESTORE_MODES, as every type of
+    the core reads them: Docker's filestore, the Odoo (venv) type's share_filestore and no_filestore (a new
+    backup of production). ActionRefused for another value."""
+    mode = str(filestore or "").strip()
+    if mode not in COPY_FILESTORE_MODES:
+        raise ActionRefused(f"filestore: share, copy or none, not {mode!r}")
+    return {"filestore": mode, "share_filestore": mode == "share", "no_filestore": mode == "none", "backup": ""}
+
+
 
 @dataclass
 class Action:

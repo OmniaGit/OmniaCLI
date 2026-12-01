@@ -9,7 +9,7 @@ with MCP are in apiguard.py."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -48,6 +48,10 @@ V1_WORKSPACE_TOOLS = {
     ("GET", "/api/v1/instances/{server}/{role}/deploys"): ("list_deploys",),
     ("POST", "/api/v1/instances/{server}/{role}/deploys/{deploy_id}/back"): ("deploy_back",),
     ("POST", "/api/v1/instances/{server}/stagings"): ("create_staging",),
+    # a local copy of an outside production: its database restored again, test made from it, a branch tried on test
+    ("POST", "/api/v1/instances/{server}/production/restore"): ("restore_into_production",),
+    ("POST", "/api/v1/instances/{server}/test/copy-production"): ("copy_production_to_test",),
+    ("POST", "/api/v1/instances/{server}/test/repositories/{repository}/branch"): ("switch_test_branch",),
     # where an instance's backups go off site (AD-016 §16.1): the default of the server or a destination it may use
     ("GET", "/api/v1/instances/{server}/{role}/destination"): ("instance_destination",),
     ("POST", "/api/v1/instances/{server}/{role}/destination"): ("set_instance_destination",),
@@ -298,6 +302,29 @@ class DeployBackBody(_Model):
 
 class StagingBody(_Model):
     pass
+
+
+class RestoreIntoBody(_Model):
+    file: str = Field("", description="The database to restore: the file name upload_backup answered (the "
+                                      "workspace's import area), or with backup_of a backup of that server")
+    backup_of: str = Field("", description="Empty: the import area; <server> or <server>/test: a backup of that "
+                                           "server of the same workspace, as its list of backups names it")
+    confirm: Optional[str] = Field(None, description="The server's name, given once the token's owner agreed to "
+                                                     "replace its production's database")
+    neutralize: Optional[bool] = Field(None, description="No scheduled actions, no outgoing mail. Required on a "
+                                                         "production (true makes it a neutralized copy); on a staging "
+                                                         "or a copy true by default. False is refused to a token of "
+                                                         "neutralized copies only (neutralized_only)")
+
+
+class CopyToTestBody(_Model):
+    filestore: Literal["share", "copy", "none"] = Field(
+        "share", description="The filestore of test: share (hard links to production's), copy (a copy of "
+                             "production's) or none (test without attachments)")
+
+
+class BranchBody(_Model):
+    branch: str = Field("", description="The branch of the repository's remote test follows from now")
 
 
 class ConfirmBody(_Model):
