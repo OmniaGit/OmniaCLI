@@ -2449,20 +2449,66 @@ the top of the workspace's disk is `0750`, for root and OmniaCLI's group.
 #### The Odoo versions offered
 
 **New instance** (the version only) offers the Odoo of every template
-`odoo-<major>` of the machine, newest first: **Odoo 20, 19, 18, 17 and 16**,
-the official images `odoo:<major>.0` of Docker Hub, each in three templates
+`odoo-<major>` of the machine, newest first: **Odoo 20, 19, 18, 17, 16, 15, 14, 13 and 12**,
+the official images `odoo:<major>.0` of Docker Hub, each in templates
 alike (`odoo-<major>` with a PostgreSQL of its own, `odoo-<major>-machine` on
 the machine's cluster, `odoo-<major>-remote` on a database of another
 machine), with the same parameters (workers, the limits, the SMTP server, the
-debug log), the same compose rules and the same staging's mail service. Every
-one runs on **PostgreSQL 17**, the machine's cluster's: the `pg_dump` of each
-image dumps it (17.6 in `odoo:16.0`, 18.6 in `odoo:17.0`, 19.0 in
+debug log), the same compose rules and the same staging's mail service. From
+16 every one runs on **PostgreSQL 17**, the machine's cluster's: the `pg_dump`
+of each image dumps it (17.6 in `odoo:16.0`, 18.6 in `odoo:17.0`, 19.0 in
 `odoo:18.0`–`odoo:20.0`, read on the images of 22/11/2026) and would refuse a
 newer server; Odoo 20 needs 16 at least (`MIN_PG_VERSION`), 16 and 17 set no
 minimum. On a database of another machine that server may not be newer than
 the image's `pg_dump` either: 17 for Odoo 16, 18 for Odoo 17, 19 for 18-20.
 `odoo:16.0` and `odoo:17.0` run Odoo as uid 101 (the templates give it the
 filestore and `/tmp`), the newer ones as uid 100.
+
+**Odoo 12 to 15** (`odoo-12`, `odoo-13`, `odoo-14`, `odoo-15`, each with its
+`-remote`; `odoo-15-machine`), measured on Docker Hub's images on 01/12/2026,
+which Odoo no longer updates:
+
+| Image | Built | Debian | Python | `pg_dump` | PostgreSQL of the template |
+|---|---|---|---|---|---|
+| `odoo:12.0` | 2021-10-06 | 9 stretch | 3.5.3 | 13.4 | 13 (`postgres:13`) |
+| `odoo:13.0` | 2022-10-06 | 10 buster | 3.7.3 | 14.5 | 14 (`postgres:14`) |
+| `odoo:14.0` | 2023-11-06 | 10 buster | 3.7.3 | 16.0 | 16 (`postgres:16`) |
+| `odoo:15.0` | 2024-09-24 | 11 bullseye | 3.9.2 | 17.0 | 17, also on the machine's cluster |
+
+The PostgreSQL of each is the newest its image's `pg_dump` dumps; none of
+these Odoo sets a minimum. PostgreSQL 13 has had no support since November
+2025 and 14 since November 2026, and the images allow no newer one. 12, 13
+and 14 have no template on the machine's cluster (PostgreSQL 17, which their
+`pg_dump` refuses): **Of the machine** is off for them in the dialog, with why.
+On a database of another machine that server may not be newer than 13, 14,
+16 and 17. Each runs Odoo as uid 101.
+
+Their command line has neither `odoo db` (dump, load) nor `odoo neutralize`
+(Odoo 16 and later): the root helper asks the image its Odoo (`odoo
+--version`) before a backup, a restore, a check of a backup or a
+neutralization, and for 12 to 15 runs `omniacli/odoo/legacy_db.py` with the
+image's `python3` (3.5 in `odoo:12.0`: no f-string in it, nor in the other
+scripts run in a container, `tests/test_old_odoo.py` reads them): Odoo's own
+`dump_db` and `restore_db` (the zip of its database manager, `dump.sql`,
+`filestore/`, `manifest.json`: the same as `odoo db dump`'s, so a backup goes
+both ways with an Odoo 16 or later tool of the same version), the restore as
+a copy (a new `database.uuid`) after the database and its filestore are
+dropped, refused before anything is dropped for a file that is no zip; and
+the neutralization of Odoo 16's `data/neutralize.sql` written for the tables
+of 12 to 15 (crons off but the autovacuum, mail servers off and the server
+`invalid:1025` added, `database.is_neutralized`, incoming mail, payment
+acquirers, delivery carriers, OAuth, IAP, calendars, reCAPTCHA, websites),
+each statement in a savepoint, one whose table or column the database has
+not skipped and said in the job. `pg_dump` 16.0 of `odoo:14.0` refuses the
+null device Odoo 12 to 14 give it (*could not open stdout for appending*: the
+database manager's backup of that image fails by itself): `legacy_db.py`
+runs Odoo's `pg_dump` and `psql` with a writable one, their errors in the job.
+Proved on the four images (a database with `mail`, the `it_IT` language,
+then every action of the panel, 01/12/2026): creation, start, the monitor's
+probe and the log's times, setup, **Log in as…**, the Extended options,
+backup, restore neutralized, check of a backup, neutralization, the update
+of named modules and of the module list, install, the monitor's mail and
+space, the database report.
 
 What an older Odoo does not do, said where it is asked:
 
@@ -2490,16 +2536,39 @@ What an older Odoo does not do, said where it is asked:
   has **Of the machine** off in the dialog, with why in its title, and the
   creation on the cluster is refused.
 
-Not offered, measured on Docker Hub's images on 22/11/2026: **Odoo 14 and
-15** (`odoo:14.0` built 2023-11-06, `odoo:15.0` 2024-09-24, amd64 only, no
-longer updated) have neither `odoo db` (dump and load) nor `odoo neutralize`
-in their command line: the backup, the restore and the stagings of a
-compose instance run those, and a staging that cannot be neutralized would
-send the production's mail and run its crons. Log in as needs Odoo 16
-(`odoo/login_session.py`). `odoo:14.0` also carries `pg_dump` 16.0, which
-refuses the cluster's PostgreSQL 17, and Python 3.7. **Odoo 12 and 13**
-images stopped in 2021 and 2022. Such an instance stays reachable as a venv
-(type `odoo`, a venv of Odoo 10 or later, adopted as it is).
+What Odoo 12 to 15 do another way, or not:
+
+- **Log in as…**: `odoo/login_session.py` writes the session in the werkzeug
+  store of `odoo.http.root` (no `get_default_session` before 16; `sudo(user)`
+  in 12, which has no `with_user`);
+- **the update of the changed modules**: the tools with click 8.1.8 and what
+  click and manifestoo-core ask before Python 3.8 and 3.9
+  (`omniacli-tools/py37`, `packaging/debian/requirements/tools-py37.txt`) for
+  `odoo:13.0` and `odoo:14.0`, `py39` for `odoo:15.0`. **Odoo 12** (Python
+  3.5) cannot run `click-odoo-update` at all: after a pull or a restore the
+  job says *the changed modules are not updated by themselves; update them by
+  name* and goes on; the update of named modules, the install and the module
+  list work;
+- **the monitor**: the access lines are werkzeug's with Odoo's times, as from
+  16 (read on the four images); `/web/health` exists from 15, the monitor's
+  probe is `/web/login`, on every one; the mail's failures are classed by
+  their reason where `mail_mail` has no `failure_type` (12 to 14). **The
+  profiler** of the monitor is off before 16, said on the page: 12 to 14 have
+  no `ir_profile`, 15 one without `sql_count`, the count of the queries the
+  list reads (Odoo 15's own profiler, in its debug menu, works);
+- **mailboxes** of a staging: none before 17 (no alias domain), its outgoing
+  mail caught as on 16;
+- **Copy production to test** copies the filestore (no `--no-filestore`
+  before 19), as on 16-18;
+- with `workers` above 0 their live notifications go to `/longpolling`, which
+  the workspaces' nginx does not send to the gevent port (it sends
+  `/websocket`, Odoo 16 and later): keep `workers = 0` (the default) or add
+  the location by hand.
+
+Before 12 a compose instance is refused (its checks say *needs Odoo 12*, the
+root helper refuses its backup and restore); such an instance stays
+reachable as a venv (type `odoo`, a venv of Odoo 10 or later, adopted as it
+is).
 
 The root helper, `omniacli workspace-helper disk|drop|limits|create|remove|web|owncert|firewall|template-install|conf|space|portal`
 (`workspacehelper.py`; `portal`: the customers' portal, OmniaCLI's own panel
@@ -5676,7 +5745,7 @@ kept next to it (`.pid`).
 ## Odoo in Docker Compose (type `docker`)
 
 A server of type **Odoo (Docker Compose)** (`omniacli/docker`, built in) is
-an Odoo 16 or later (the first image with `odoo db` and `odoo neutralize`)
+an Odoo 12 or later (`odoo db` and `odoo neutralize` from 16, `omniacli/odoo/legacy_db.py` for 12 to 15)
 that runs in a compose project: a
 [DockerOdooPLM](https://github.com/OmniaGit/DockerOdooPLM) stack or the
 official `odoo` image alike. Its restart type is `compose`, the service the
@@ -5701,7 +5770,7 @@ servers:
 
 | What | How |
 |---|---|
-| Checks | Odoo 16 or later (`odoo --version`), the HTTP port docker publishes, OmniaCLI's tools, the two services; the core's checks of the project and of the sudoers line |
+| Checks | Odoo 12 or later (`odoo --version`), the HTTP port docker publishes, OmniaCLI's tools, the two services; the core's checks of the project and of the sudoers line |
 | Git pull + restart | the repositories fetched while Odoo serves; when something moves, the Odoo service stopped (`stop-service`, the database kept), pull, the Python packages, `click-odoo-update` of the changed modules (the tools mounted into a container of its own; an image whose Python is older than 3.10 finds click 8.1.8 first, in `omniacli-tools/py39`), start; an instance of a workspace shows its users a maintenance page meanwhile (503, `Retry-After`, *What users see during a normal update*). Nothing new: pull, update, restart, as before. A failure starts Odoo again on the code it has then. Back to this deploy and a repository's branch changed (a workspace's instance) do the same |
 | Update without stopping | an instance of a workspace only, switched on: a second Odoo on the new code, nginx switched to it, the instance's restarted behind it (*Update without stopping*, under Stagings, deploy on push, monitoring); the others restart as before |
 | Update modules | the changed modules, or those named (`odoo -u … --stop-after-init`), and a restart if asked |
@@ -6092,7 +6161,7 @@ Odoo: the support's way into a customer's instance, and the way into a
 copy of production (the copies keep the users' passwords: setting them all
 to `admin` is now off by default). A test is a developer's, a production an
 admin's, of a user who logs in here (not a token nor a link). Odoo 16 and
-later, native (click-odoo in its venv) or in Docker Compose (the helper's
+later native (click-odoo in its venv), Odoo 12 and later in Docker Compose (the helper's
 `login`).
 
 1. The dialog lists the instance's active users (internal and portal),
