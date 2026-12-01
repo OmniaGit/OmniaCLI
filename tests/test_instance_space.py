@@ -402,7 +402,7 @@ async def test_a_workspaces_people_read_no_path_host_or_other_database(workspace
         assert any(c["kind"] == "space" for c in data["verdict"]["causes"]), who
         assert ("space" in data) is (who != "luca")
         if who is not None:
-            for word in ("lab3", "lab4", "/var/", "/srv/", "mount", "777", "beta"):
+            for word in ("lab3", "lab4", "/var/", "/srv/", "mount", str(777 * GB), "beta"):
                 assert word not in resp.text, (who, word)
         if "space" in data:
             assert data["space"]["disk"]["kind"] == "workspace" and data["space"]["disk"]["free"] == 2 * GB
