@@ -2570,6 +2570,25 @@ root helper refuses its backup and restore); such an instance stays
 reachable as a venv (type `odoo`, a venv of Odoo 10 or later, adopted as it
 is).
 
+**OpenERP 6.1** is staged, not offered: `templates-staged/openerp-6.1`
+(not installed by the package) holds its template and the `Dockerfile` of
+its image, there being no official one: Debian 9 from archive.debian.org,
+Python 2.7.13, OpenERP 6.1-20140804 from nightly.odoo.com checked by its
+SHA-256, psycopg2 2.6.2, the client 14.5 of PostgreSQL's archive (the newest
+for Debian 9: the template runs PostgreSQL 14), one change to OpenERP (its
+many2many tables were made `WITH OIDS`, which PostgreSQL 12 and later
+refuse), uid 101. `db61.sh` beside it creates a database, makes and loads a
+zip as Odoo's (`dump.sql`, `manifest.json`, no filestore: 6.1 keeps the
+attachments in the database) and neutralizes (crons off, every mail server
+sent to `invalid:1025`). Proved on 01/12/2026 with docker on the project the
+template makes: the image built, a database with `base` and `mail` and
+`it_IT`, the web client (`/web/webclient/home`), admin's login, backup,
+restore neutralized, a file that is no zip refused, start again. The panel
+cannot build an image (a template is three files, `compose.yaml` may not
+`build`) nor drive 6.1, whose command line has no `odoo shell`, no `-d`
+that creates a database, and no `/web/login`: what is missing is the
+decision of where its image is built and the switches of each feature.
+
 The root helper, `omniacli workspace-helper disk|drop|limits|create|remove|web|owncert|firewall|template-install|conf|space|portal`
 (`workspacehelper.py`; `portal`: the customers' portal, OmniaCLI's own panel
 on a name of the machine for the users of the workspaces, set in Options:

@@ -241,3 +241,27 @@ def test_the_failures_of_the_mail_are_counted_without_failure_type():
     sql = composehelper.mail_query(0)
     assert "failure_type IN" not in sql.replace("(to_jsonb(mail_mail) ->> 'failure_type') IN", "")
     assert "(to_jsonb(mail_mail) ->> 'failure_type') = 'mail_smtp'" in sql
+
+
+STAGED = Path(__file__).parent.parent / "templates-staged" / "openerp-6.1"
+
+
+def test_openerp_61_is_staged_not_offered():
+    """OpenERP 6.1 has no official image: its template is built from a Dockerfile, which the panel cannot build
+    yet (a template is three files, compose.yaml may not build). It is kept beside the templates, never installed
+    by the package nor offered, until that is decided (Carlo, 01/12/2026)."""
+    assert not (REPO_TEMPLATES / "openerp-6.1").exists()
+    build = (Path(__file__).parent.parent / "packaging" / "debian" / "build_deb.sh").read_text()
+    assert '"$SRC"/templates/*/' in build and "templates-staged" not in build
+    template = stacktemplates.load_template(STAGED)
+    assert template.name == "openerp-6.1" and template.postgres == "14" and template.own_database
+    assert yaml.safe_load(template.compose)["services"]["db"]["image"] == "postgres:14"
+    assert template.addons_path == ["/opt/openerp/openerp/addons"]
+    docker = (STAGED / "Dockerfile").read_text()
+    # the source pinned by its checksum, the client of the template's PostgreSQL, the one change to OpenERP
+    assert "ARG OPENERP_SHA256=d7ca0b701f50827a260c2156f25d029b319c3392f35a578e07573941a8f3de29" in docker
+    assert "sha256sum -c -" in docker and "ARG PG_MAJOR=14" in docker and "python-psycopg2=2.6.2-1" in docker
+    assert "sed -i 's/) WITH OIDS/) WITHOUT OIDS/'" in docker and "useradd -u 101 -g 101" in docker
+    db61 = (STAGED / "db61.sh").read_text()
+    assert "UPDATE ir_cron SET active = false;" in db61 and "'invalid', 1025" in db61
+    assert 'ON_ERROR_STOP=1 -d "$db" -f "$work/dump.sql"' in db61 and "not a zip: nothing loaded" in db61
