@@ -117,6 +117,9 @@ async def test_the_first_sunday_tries_from_the_copy(client, env, rclone, tried, 
     assert trial["instances"] == ["srv/production"] and trial["title"].startswith("Restore try of scheduled_")
     assert _said(trial, f"--- Try from the copy in {NAME}")
     assert any("its SHA-256 is the one of the backup made here" in line for line in trial["lines"])
+    # the try makes no backup: the backup of its run, made the same second, is not its own (no copy named, lab4)
+    assert not [line for line in trial["lines"] if "Off-site copy:" in line], trial["lines"]
+    assert not trial["result"].get("offsite_jobs")
     [made] = [p for p in _folder(settings).iterdir() if p.suffix == ".zip"]
     # verify_backup got the copy brought here, not the file here; its folder is gone
     assert len(tried) == 1 and tried[0] != made and tried[0].name == made.name

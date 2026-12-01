@@ -472,6 +472,9 @@ class OffsiteQueue:
     async def end(self, job: Job) -> None:
         """A job on a production ended: the backups it made go to the queue (its log says which job copies them),
         or, with no destination, its warning; then the copies of that production still to do."""
+        if is_try(job):
+            # a try from a copy makes no backup: the backup of its run, made in the same second, is not its own
+            return
         since = job.started or job.created
         staging = destinations.staging_servers(self.settings)
         for key in job.instances:
@@ -1109,6 +1112,11 @@ def _gb(size: int) -> str:
 
 def is_copy(job: Job) -> bool:
     return isinstance(job.result, dict) and bool(job.result.get("offsite_copy"))
+
+
+def is_try(job: Job) -> bool:
+    """The restore try of the first Sunday (OffsiteQueue.start_try)."""
+    return isinstance(job.result, dict) and bool(job.result.get("offsite_try_of"))
 
 
 def warned_for_none_only(job: Job) -> bool:
