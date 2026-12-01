@@ -49,27 +49,82 @@ STATEMENTS = [
      "ON CONFLICT (key) DO UPDATE SET value = true"),
     ("the templates' own mail servers", "UPDATE mail_template SET mail_server_id = NULL"),
     ("incoming mail servers off", "UPDATE fetchmail_server SET active = false"),
+    # payment: the state (13 to 15, and 16's payment_provider), the environment and the publication (12, which
+    # has no state); every provider's keys are emptied by PAYMENT_KEYS below
     ("payment acquirers off (13 to 15)",
      "UPDATE payment_acquirer SET state = 'disabled' WHERE state NOT IN ('test', 'disabled')"),
     ("payment acquirers in test (12)", "UPDATE payment_acquirer SET environment = 'test'"),
+    ("payment acquirers off the website (12)", "UPDATE payment_acquirer SET website_published = false"),
     ("payment providers off",
      "UPDATE payment_provider SET state = 'disabled' WHERE state NOT IN ('test', 'disabled')"),
     ("delivery carriers in test", "UPDATE delivery_carrier SET prod_environment = false"),
     ("external delivery carriers off",
      "UPDATE delivery_carrier SET active = false WHERE delivery_type NOT IN ('fixed', 'base_on_rule')"),
+    ("Mondial Relay in test", "UPDATE delivery_carrier SET mondialrelay_brand = 'BDTEST  '"),
     ("OAuth providers off", "UPDATE auth_oauth_provider SET enabled = false"),
     ("IAP accounts off", "UPDATE iap_account SET account_token = REGEXP_REPLACE(account_token, '(\\+.*)?$', '+disabled')"),
+    # the EDI: the proxy of account_edi_proxy_client (14 and 15, l10n_it_edi_sdicoop's too) in demo, the
+    # companies' own connections
+    ("EDI proxy in demo",
+     "INSERT INTO ir_config_parameter (key, value) VALUES ('account_edi_proxy_client.demo', true) "
+     "ON CONFLICT (key) DO UPDATE SET value = true"),
+    ("Spanish SII in test", "UPDATE res_company SET l10n_es_edi_test_env = true"),
+    ("Indian EDI off",
+     "UPDATE res_company SET l10n_in_edi_production_env = false, l10n_in_edi_username = NULL, "
+     "l10n_in_edi_password = NULL, l10n_in_edi_token = NULL, l10n_in_edi_token_validity = NULL"),
+    ("Indian e-way bill off",
+     "UPDATE res_company SET l10n_in_edi_ewaybill_username = NULL, l10n_in_edi_ewaybill_password = NULL, "
+     "l10n_in_edi_ewaybill_auth_validity = NULL"),
+    ("Egyptian ETA off", "UPDATE res_company SET l10n_eg_production_env = false, l10n_eg_client_secret = 'dummy'"),
+    ("Kenyan control unit off", "UPDATE res_company SET l10n_ke_cu_proxy_address = ''"),
+    ("Saudi EDI in sandbox", "UPDATE res_company SET l10n_sa_api_mode = 'sandbox'"),
+    # the calendars: their tokens, and their synchronization stopped where the column is (a statement each, so
+    # that one missing column does not keep the tokens)
     ("Google Calendar tokens (users)",
      "UPDATE res_users SET google_calendar_rtoken = NULL, google_calendar_token = NULL"),
+    ("Google Calendar stopped (users)", "UPDATE res_users SET google_synchronization_stopped = true"),
     ("Google Calendar tokens", "UPDATE google_calendar_credentials SET calendar_rtoken = NULL, calendar_token = NULL"),
+    ("Google Calendar stopped", "UPDATE google_calendar_credentials SET synchronization_stopped = true"),
     ("Microsoft Calendar tokens", "UPDATE res_users SET microsoft_calendar_token = NULL, microsoft_calendar_rtoken = NULL"),
+    ("Microsoft Calendar stopped", "UPDATE res_users SET microsoft_synchronization_stopped = true"),
     ("reCAPTCHA keys",
      "UPDATE ir_config_parameter SET value = '' WHERE key IN ('recaptcha_public_key', 'recaptcha_private_key')"),
+    ("Jitsi server of the events", "DELETE FROM ir_config_parameter WHERE key = 'website_jitsi.jitsi_server_domain'"),
     ("websites without their domain", "UPDATE website SET domain = NULL"),
     ("websites without CDN", "UPDATE website SET cdn_activated = false"),
     ("websites closed to robots", "UPDATE website SET robots_txt = E'User-agent: *\\nDisallow: /'"),
+    ("websites without Google Places", "UPDATE website SET google_places_api_key = 'dummy'"),
     ("Adyen of the point of sale in test", "UPDATE pos_payment_method SET adyen_test_mode = true"),
 ]
+# Odoo 16's neutralize.sql left out, and why: web.neutralize_banner and website.neutralize_ribbon are views of
+# 16 (12 to 15 have none to switch on); account_peppol is a module of 16 and later (it would set the EDI proxy's
+# demo to 'test', none of 12 to 15 has it)
+#
+# every key of a payment provider Odoo 16's payment_*/data/neutralize.sql empties, and the same keys of 12 to 15
+# under their own names (odoo:12.0 to 15.0, payment_*/models, 01/12/2026: brq_* of Buckaroo before 15, the skin
+# of Adyen before 15, the API of PayPal in 12): emptied in PAYMENT_TABLES where the column is, a statement each
+PAYMENT_TABLES = ("payment_acquirer", "payment_provider")
+PAYMENT_KEYS = (
+    "stripe_secret_key", "stripe_publishable_key", "stripe_webhook_secret",
+    "adyen_merchant_account", "adyen_api_key", "adyen_hmac_key", "adyen_skin_code", "adyen_skin_hmac_key",
+    "authorize_login", "authorize_transaction_key", "authorize_signature_key", "authorize_client_key",
+    "ogone_pspid", "ogone_userid", "ogone_password", "ogone_shakey_in", "ogone_shakey_out",
+    "paypal_email_account", "paypal_seller_account", "paypal_pdt_token", "paypal_api_username",
+    "paypal_api_password", "paypal_api_access_token",
+    "buckaroo_website_key", "buckaroo_secret_key", "brq_websitekey", "brq_secretkey",
+    "sips_merchant_id", "sips_secret",
+    "payulatam_merchant_id", "payulatam_account_id", "payulatam_api_key",
+    "payumoney_merchant_key", "payumoney_merchant_salt",
+    "alipay_merchant_partner_id", "alipay_md5_signature_key", "alipay_seller_email",
+    "mollie_api_key",
+    "aps_merchant_identifier", "aps_access_code", "aps_sha_request", "aps_sha_response",
+    "asiapay_merchant_id", "asiapay_currency_id", "asiapay_secure_hash_secret", "asiapay_secure_hash_function",
+    "flutterwave_public_key", "flutterwave_secret_key", "flutterwave_webhook_secret",
+    "mercado_pago_access_token",
+    "razorpay_key_id", "razorpay_key_secret", "razorpay_webhook_secret",
+    "worldline_pspid", "worldline_api_key", "worldline_api_secret", "worldline_webhook_key",
+    "worldline_webhook_secret",
+)
 # base/data/neutralize.sql's server: Odoo sends through it, never through a server of odoo.conf
 DUMMY_SERVER = {"name": "neutralization - disable emails", "smtp_host": "invalid", "smtp_port": 1025,
                 "smtp_encryption": "none", "active": True, "smtp_authentication": "login"}
@@ -78,6 +133,12 @@ DUMMY_SERVER = {"name": "neutralization - disable emails", "smtp_host": "invalid
 def say(text):
     sys.stderr.write("legacy_db: %s\n" % text)
     sys.stderr.flush()
+
+
+def fail(text):
+    """Said in the job, then the exit code 1."""
+    say(text)
+    raise SystemExit(1)
 
 
 def database(name):
@@ -141,22 +202,36 @@ def columns(cr, table):
     return {row[0] for row in cr.fetchall()}
 
 
+def statement(raw, label, sql):
+    """One statement in its own savepoint; a table or column the database
+    does not have skipped and said, any other error raised. Its count read
+    before the savepoint is released (a RELEASE has none of its own)."""
+    raw.execute("SAVEPOINT omniacli_neutralize")
+    try:
+        raw.execute(sql)
+    except Exception as exc:  # psycopg2's, of this image's version
+        raw.execute("ROLLBACK TO SAVEPOINT omniacli_neutralize")
+        if getattr(exc, "pgcode", None) in MISSING:
+            say("not in this database: %s" % label)
+            return
+        raise
+    count = raw.rowcount
+    raw.execute("RELEASE SAVEPOINT omniacli_neutralize")
+    say("%s: %d rows" % (label, count))
+
+
 def neutralize(name):
     with closing(odoo.sql_db.db_connect(name).cursor()) as cr:
         # psycopg2's own cursor on Odoo's connection: Odoo's would log every skipped statement as an ERROR
         raw = cr._cnx.cursor()
         for label, sql in STATEMENTS:
-            raw.execute("SAVEPOINT omniacli_neutralize")
-            try:
-                raw.execute(sql)
-            except Exception as exc:  # psycopg2's, of this image's version
-                raw.execute("ROLLBACK TO SAVEPOINT omniacli_neutralize")
-                if getattr(exc, "pgcode", None) in MISSING:
-                    say("not in this database: %s" % label)
-                    continue
-                raise
-            raw.execute("RELEASE SAVEPOINT omniacli_neutralize")
-            say("%s: %d rows" % (label, raw.rowcount))
+            statement(raw, label, sql)
+        for table in PAYMENT_TABLES:
+            known = columns(cr, table)
+            for key in PAYMENT_KEYS:
+                if key in known:
+                    # the names are this script's own (PAYMENT_TABLES, PAYMENT_KEYS), never the database's
+                    statement(raw, "%s.%s emptied" % (table, key), "UPDATE %s SET %s = NULL" % (table, key))
         known = columns(cr, "ir_mail_server")
         values = [(k, v) for k, v in sorted(DUMMY_SERVER.items()) if k in known]
         cr.execute("INSERT INTO ir_mail_server (%s) VALUES (%s)" % (", ".join(k for k, _ in values),
@@ -185,12 +260,21 @@ def main(argv):
         if not zipfile.is_zipfile(argv[2]):
             # as odoo db load: nothing dropped for a file Odoo's restore would take for pg_restore's
             raise SystemExit("legacy_db: not a zipped dump of Odoo: nothing loaded, the database left as it was")
+        with zipfile.ZipFile(argv[2]) as zf:
+            if "dump.sql" not in zf.namelist():
+                fail("the zip has no dump.sql: nothing loaded, the database left as it was")
         drop(name)
         # a copy, as odoo db load: a new database.uuid and database.secret
         service_db.restore_db(name, argv[2], copy=True)
         say("database %s loaded from %s" % (name, os.path.basename(argv[2])))
         if argv[3:]:
-            neutralize(name)
+            try:
+                neutralize(name)
+            except BaseException as exc:
+                # a copy that is not neutralized would send the production's mail and run its crons: never kept
+                say("the neutralization failed (%s: %s)" % (type(exc).__name__, exc))
+                drop(name)
+                fail("not neutralized: the database %s dropped" % name)
     elif action == "neutralize":
         if not exists(name):
             raise SystemExit("legacy_db: no database %s" % name)

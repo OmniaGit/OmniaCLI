@@ -79,8 +79,8 @@ def test_the_edi_and_the_rest_of_odoo_16_are_neutralized():
             "DELETE FROM ir_config_parameter WHERE key = 'website_jitsi.jitsi_server_domain'",
             "UPDATE website SET google_places_api_key = 'dummy'",
             "UPDATE res_users SET google_synchronization_stopped = true",
-            "UPDATE google_calendar_credentials SET calendar_rtoken = NULL, calendar_token = NULL, "
-            "synchronization_stopped = true",
+            "UPDATE google_calendar_credentials SET calendar_rtoken = NULL, calendar_token = NULL",
+            "UPDATE google_calendar_credentials SET synchronization_stopped = true",
             "UPDATE res_users SET microsoft_synchronization_stopped = true"):
         assert wanted in sql, wanted
     # what Odoo 16 has and 12 to 15 do not, said in the script
