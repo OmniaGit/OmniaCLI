@@ -639,19 +639,33 @@ def pip_lines(out: str) -> bytes:
 # its key that says a staging's mail is caught in its project (MAIL_META)
 INSTANCE_FILE = "instance.json"
 MAIL_CAPTURE = "mail_capture"
+# its key that says a neutralized copy (UX-019; workspacehelper.COPY_META)
+COPY_META = "neutralized_copy"
+
+
+def _instance_meta(instance: Instance) -> dict:
+    """The instance.json of a compose production, {} for anything else or when it cannot be read."""
+    if instance.role != "production" or instance.restart.type != "compose":
+        return {}
+    try:
+        meta = json.loads((Path(instance.restart.service).parent / INSTANCE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
 
 
 def catches_mail(instance: Instance) -> bool:
     """The instance is the production of a staging whose mail is caught in its
     compose project (UX-008 §5.3): its Odoo is given the project's mail
     service, and its database is neutralized whatever a restore was asked."""
-    if instance.role != "production" or instance.restart.type != "compose":
-        return False
-    try:
-        meta = json.loads((Path(instance.restart.service).parent / INSTANCE_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(meta, dict) and meta.get(MAIL_CAPTURE) is True
+    return _instance_meta(instance).get(MAIL_CAPTURE) is True
+
+
+def neutralized_copy(instance: Instance) -> bool:
+    """The instance is a neutralized copy (UX-019): restored from a backup,
+    neutralized, no production; its database is neutralized whatever a
+    restore was asked, so the mark and what it says stay true."""
+    return _instance_meta(instance).get(COPY_META) is True
 
 
 def needs_vector(backup: Path) -> bool:

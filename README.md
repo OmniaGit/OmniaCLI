@@ -6472,13 +6472,32 @@ every action on a production asks a token with the role `admin` and
 name typed; its backup asks the role admin and no confirm. A token marked
 **CI** (Settings › Users › API and AI assistants, or a workspace's page:
 *A token of a CI*) never acts on a production, whatever its role: it acts on
-the tests and stagings, makes stagings, reads. A token may be limited to
+the tests and stagings, makes stagings, reads. A token marked **Only
+neutralized copies** (the same dialog, `neutralized_only`) never makes nor
+loads an instance from a backup or a link's copy not neutralized:
+`restore_new_instance`, `restore_offsite_copy` and
+`POST /api/v1/links/{name}/copies/restore` with `neutralize=false` answer
+`403 neutralized_only`, written in the access log; through `call_linked` only an
+absent or `true` `neutralize` passes, no `call_linked` inside it, and the link
+sends `x-omniacli-neutralized-only: 1` so the machine there refuses too. Such
+a token neither receives a workspace (`receive_workspace`,
+`POST /api/v1/handovers/receive`, its switch) nor brings a moved instance back
+(`move_back`, `/api/v1/moves/{server}/back[/complete]`). A token may be limited to
 some **servers** (the same dialog), and a workspace's token reaches its
 workspace only; a token limited to some servers reaches only `/api/v1`, `/mcp`
 and the downloads of its servers' backups. A token is made on those pages,
 shown once and kept as its SHA-256 in the users file
-(`tokens: {name: {token, role, workspace, ci, servers}}`); outside `/api/v1`
-a token only reads, as before.
+(`tokens: {name: {token, role, workspace, ci, servers, neutralized_only}}`);
+outside `/api/v1` a token only reads, as before.
+
+**A neutralized copy** (docs/ux/UX-019): an instance `restore_new_instance`
+makes neutralized is no production. Its kind is `neutralized_copy` (the
+field `kind` of `/api/v1/instances`, of MCP's `list_servers` and `kinds` of
+`read_server`; `production`, `test` and `staging` for the others), its badge
+*Neutralized copy*. It follows a staging's rules (no `confirm`, a CI token
+may act on it, its mail caught, no copy off site, no replica, no recovery at
+a minute) but moves and is handed over; a backup restored into it is always
+neutralized. Its mark is in its `instance.json` (`neutralized_copy`).
 
 **Rate limit**: 600 reads and 60 writes in any 60 seconds per token, MCP's
 calls included (a tool that changes something is a write); past it `429`

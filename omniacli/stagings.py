@@ -7,7 +7,14 @@ production with the copy, its test stopped), so everything an instance has
 works on it, and deleting it is deleting that instance.
 
 What is not in the servers file is kept here, next to it (stagings.json):
-{server: {"parent": server, "created": ISO time, "backup": the zip's name}}."""
+{server: {"parent": server, "created": ISO time, "backup": the zip's name}}.
+
+A neutralized copy (docs/ux/UX-019) is kept here too, with no parent:
+{server: {"kind": NEUTRALIZED_COPY, "created", "backup"}}: restored from a
+backup, neutralized, it is no production, so every rule a staging has here
+(no confirm by name, its mail held, no copy off site, no replica) is its
+own; unlike a staging, nothing remakes it, so it moves and is handed over
+(its mark travels in its instance.json, workspacehelper.COPY_META)."""
 
 from __future__ import annotations
 
@@ -20,6 +27,8 @@ from pathlib import Path
 FILE = "stagings.json"
 # <parent's instance>-stg-<yyyymmdd>, -2, -3 on the same day
 SUFFIX = "-stg-"
+# the kind of a record that is a neutralized copy (no parent)
+NEUTRALIZED_COPY = "neutralized_copy"
 
 
 def load(path: Path) -> dict[str, dict]:
@@ -44,6 +53,18 @@ def instance_name(parent_instance: str, when: datetime.datetime, taken) -> str:
     while name in taken:
         name, number = f"{base}-{number}", number + 1
     return name
+
+
+def is_copy(info) -> bool:
+    """A record of a neutralized copy (UX-019), not of a staging."""
+    return isinstance(info, dict) and info.get("kind") == NEUTRALIZED_COPY
+
+
+def kind_of(info) -> str:
+    """production (no record), staging or neutralized_copy: the kind the pages, the REST API and MCP say."""
+    if not isinstance(info, dict):
+        return "production"
+    return NEUTRALIZED_COPY if is_copy(info) else "staging"
 
 
 def is_staging_name(instance: str) -> bool:

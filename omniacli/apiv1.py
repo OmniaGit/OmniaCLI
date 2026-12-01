@@ -188,6 +188,8 @@ class InstanceRow(BaseModel):
     workspace: Optional[str] = Field(None, description="The workspace it belongs to, null for none")
     staging_of: Optional[str] = Field(None, description="For a staging: the server of the production it is a copy of")
     by_hand: bool = Field(description="A production (not a staging): updated by hand only, see confirm")
+    kind: str = Field("production", description="production, test, staging, or neutralized_copy: restored from a "
+                                                "backup and neutralized, not a production (UX-019)")
     version: Optional[str] = Field(None, description="Its Odoo version, when known")
     url: Optional[str] = Field(None, description="The address it answers on, when it has one")
     repositories: List[Repository] = Field(description="Its repositories with their branches")
