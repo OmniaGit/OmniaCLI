@@ -330,8 +330,9 @@ class BranchBody(_Model):
 
 
 class AddRepositoryBody(_Model):
-    url: str = Field(description="The repository's address: https://host/org/repo.git (no user or token in it: the "
-                                 "git credentials of the host) or git@host:org/repo.git (its deploy key)")
+    url: str = Field(description="The repository's address over https: https://host/org/repo.git (no user or token "
+                                 "in it: the git credentials of the instance or its workspace, none for a public "
+                                 "repository; never the machine's own)")
     branch: str = Field(description="The branch production follows (and test, without test_branch)")
     test_branch: str = Field("", description="Another branch for test; empty: the same as production's")
     name: str = Field("", description="The repository's folder in the instance; empty: the last part of the address")

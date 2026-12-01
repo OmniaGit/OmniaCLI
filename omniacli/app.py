@@ -10094,7 +10094,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return settings.servers[name]
 
     async def add_repositories(job, ws: Workspace, name: str, instance: str, wanted: list[tuple[str, str, dict]],
-                               keep_going: bool = False):
+                               keep_going: bool = False, fenced: bool = False):
         """Repositories (name, url, {role: branch}) cloned into each role of
         the instance with the workspace's git credentials (over ssh: the
         repository's deploy key first), named in their odoo.conf and in the
@@ -10103,7 +10103,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         keep_going (several chosen in + Add a repository), the one that
         cannot be cloned left out, said as a warning of the job (its
         result's left_out: {name: why}), and the others added. The server
-        as it is then (Add a repository, the catalog of modules)."""
+        as it is then (Add a repository, the catalog of modules). fenced (a
+        token's): the instance's or its workspace's own credentials only
+        (gitcredentials.fenced_options), never what the machine holds."""
         server = settings.servers[name]
         roles = [role for role in ROLES if getattr(server, role) is not None]
         current = {role: list(getattr(server, role).repositories) for role in roles}
@@ -10111,7 +10113,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         left: dict[str, str] = {}
         try:
             for repo, url, branches in list(wanted):
-                options = gitcredentials.options_for(settings, name, url)
+                options = (gitcredentials.fenced_options(settings, name) if fenced
+                           else gitcredentials.options_for(settings, name, url))
                 try:
                     for role in roles:
                         cloned[role][repo] = await workspaceops.clone(job, ws, instance, role, repo, url,
@@ -10154,18 +10157,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # production in two minutes)
     ADD_MOST = 30
 
-    # an address over https with a user or a token in it (https://bot:token@host/...): refused without being said back
-    ADDRESS_WITH_USER = re.compile(r"https?://[^/@]*@", re.IGNORECASE)
-
-    def add_repository(name: str, asked: dict, source: str):
+    def add_repository(name: str, asked: dict, source: str, token: bool = False):
         """«Add a repository» of an instance of a workspace, the dialog's and MCP's add_repository (POST
         /api/v1/instances/{server}/repositories): customer's repositories (https with the git credentials of the
         host, or ssh with the repository's deploy key) cloned into production and test, each on its branch (a test
         branch is merged into production's as for every server), named in their odoo.conf, both restarted once at
         the end: their modules can then be installed. One ({url, branch, test_branch, name}) or several
         (repositories: [{url, branch, name}]): of several, one that cannot be cloned is left out and said, the
-        others added. Who may (the dialog's admin, a token's confirm) is the caller's. The job; ActionRefused: why
-        not."""
+        others added. Who may (the dialog's admin, a token's confirm) is the caller's. A token's (token): over https
+        only, with the instance's or its workspace's own credentials or none (a public repository), never the
+        machine's git helper nor its ssh keys, which are kept by address, not by workspace (the review of
+        5a043e9..936c550). The job; ActionRefused: why not."""
         found = settings.workspace_of(name)
         ws = settings.workspaces.get(found) if found else None
         if ws is None or name not in settings.servers or not name.startswith(f"{ws.name}-"):
@@ -10188,8 +10190,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         wanted: list[tuple[str, str, dict]] = []
         for one in several if several is not None else [asked]:
             url = str(one.get("url") or "").strip()
-            if ADDRESS_WITH_USER.match(url):
-                # check_repository says the address back: never one with a token in it
+            if workspaceops.redacted(url) != url:
+                # a user, a password or a token in it, whatever the scheme: never said back
                 raise ActionRefused("The address has a user or a token in it: give it with no user or token in it "
                                     "(https://host/org/repo.git); they are the workspace's git credentials")
             # no name given: the repository's own (…/OCA/web.git → web)
@@ -10201,6 +10203,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     workspaceops.check_repository(repo, url, branch)
             except JobFailed as exc:
                 raise ActionRefused(str(exc)) from None
+            if token and not workspaceops.REPOSITORY_URL.fullmatch(url):
+                raise ActionRefused("A token adds a repository over https only, with the git credentials of the "
+                                    "instance or its workspace: over ssh the keys are the machine's, kept by address "
+                                    "for every workspace (a person adds it from «Add a repository»)")
             if any(r.name == repo for role in roles for r in getattr(server, role).repositories):
                 raise ActionRefused(f"{name} has a repository {repo} already")
             if repo == moduleupload.FOLDER:
@@ -10212,7 +10218,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         names = ", ".join(w[0] for w in wanted)
 
         async def action(job):
-            await add_repositories(job, ws, name, instance, wanted, keep_going=len(wanted) > 1)
+            await add_repositories(job, ws, name, instance, wanted, keep_going=len(wanted) > 1, fenced=token)
             added = [w for w in wanted if w[0] not in job.result.get("left_out", {})]
             job.log(f"{', '.join(w[0] for w in added)} in {name}: install their modules from Modules › + Add modules")
             job.result = {**job.result, "server": name, "repository": added[0][0],
@@ -35108,7 +35114,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise ApiError(403, "forbidden", f"Adding a repository needs a token with the role admin, as «Add a "
                                                  f"repository»; this one is {me.role}")
             asked = {"url": body.url, "branch": body.branch, "test_branch": body.test_branch, "name": body.name}
-            return api_started(request, lambda: add_repository(server, asked, f"api: {me}"))
+            return api_started(request, lambda: add_repository(server, asked, f"api: {me}", token=True))
         return await api_once(request, me, idempotency_key, run)
 
     # --- the handover of a workspace and the move of an instance (AD-008 §9 step 10, UX-014 A13 and B6): the

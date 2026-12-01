@@ -2101,8 +2101,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         """(admin token) Add a repository to an instance of a workspace, as
         «Add a repository»: cloned into its production and its test (test on
         test_branch when given, «another branch for test», else on branch),
-        with the git credentials of the host (url over https with no user or
-        token in it, or git@host:org/repo.git with its deploy key), named in
+        over https only (no user or token in url), with the git credentials
+        of the instance or its workspace, or none for a public repository
+        (never the machine's own nor its ssh keys), named in
         both odoo.conf, both restarted; then install its modules. name: its
         folder (empty: the last part of url). It changes production:
         confirm=<server name> on a production (not on a staging), never a CI
@@ -2118,7 +2119,8 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             raise ToolError("This OmniaCLI adds no repository through MCP")
         asked = {"url": url, "branch": branch, "test_branch": test_branch, "name": name}
         return await started_job(ctx, "add_repository", idempotency_key, {"server_name": server_name, **asked},
-                                 lambda: api["add_repository"](inst.server, asked, source_of(ctx)), wait_seconds)
+                                 lambda: api["add_repository"](inst.server, asked, source_of(ctx), token=True),
+                                 wait_seconds)
 
     server.streamable_http_app(
         streamable_http_path="/mcp", stateless_http=True, json_response=True,
