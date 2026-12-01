@@ -780,6 +780,81 @@ su `b0922e3`):
     la macchina della copia, quella che riceve e il job, con `on_behalf`; su lab4 il collegamento `s6central`,
     `on_behalf` admin, la destinazione e il file.
 
+## Com'è nel codice (fetta 8)
+
+Fetta 8, «La prima domenica», sul ramo `ad016-s8-sunday` da `f8434d3` (fette 1-6 e il monitor in `carlo_dev_2026`).
+
+- **Il giro.** `Scheduler.run` nel giorno della prova (`verify_weekday`) chiede `schedules.first_of_month`: la prima
+  volta di quel giorno nel mese (giorno ≤ 7) e un backup che la coda copierà (`OffsiteQueue.sunday`: la destinazione
+  effettiva, fatto qui, nato dopo il suo `since`, non ancora copiato) non prova il file qui. Scrive nella ricevuta del
+  backup `try_from: {destination, run, job}` e nel log «--- Restore try from the copy in <dest>: after its copy»
+  («Prova di ripristino dalla copia in …: dopo la sua copia»). Senza copia da fare (nessuna destinazione, staging,
+  istanza ferma) prova il file qui come le altre settimane. Le altre domeniche niente cambia.
+- **La prova** è un job suo sull'istanza (`OffsiteQueue.start_try`, «Restore try of <file> from its copy in <dest>»),
+  avviato dal job della copia appena la copia c'è (`try_after`, nel suo log «Restore try from this copy: job …»).
+  Tiene il lock dell'istanza, come la prova delle altre settimane (`verify_backup` usa l'istanza). I passi: i fatti
+  della copia (una copia di un'altra macchina non si prova); lo spazio; «--- Bring the backup from <dest>» («Porta il
+  backup da …») con `offsiterestore.bring` in `<backups>/.offsite-try-<job>` (700); poi `backupcheck.verify` con
+  `kept` = il file qui: lo SHA-256 del decifrato contro la ricevuta del file qui (o contro i fatti, se il file qui non
+  c'è più), poi `verify_backup` come oggi. La cartella si toglie alla fine, qualunque fine.
+- **Lo spazio**: `max(2 × dimensione, dimensione + unpacked) + 1 GB` liberi sul disco dei backup (la copia e il
+  decifrato, poi il decifrato e quello che la prova scompatta). `unpacked` lo dicono i fatti delle copie dalla fetta 6;
+  per una copia più vecchia vale la sua dimensione. Se non basta: avviso, prova sul file qui, job «con avvisi» (una
+  cosa da guardare della mappa e della campanella).
+- **Copia fallita**: la prova non la aspetta. Alla prima copia fallita la prova parte sul file qui, con l'avviso «The
+  copy to <dest> did not come: the try is on the file here»; la copia rifatta dopo dal giro non riapre la prova.
+- **Errore di decifratura o SHA-256 diverso**: il job fallisce; «Se fallisce, avvisa» degli automatici parte una volta
+  dal job della prova (`tell`, «restore try from the off-site copy failed on …»); la riga della pianificazione prende
+  l'esito (`ScheduleHistory.tried`, «Restore try from the off-site copy failed: …»), come per la copia; il job fallito
+  è una cosa da guardare.
+- **L'esito** va nella ricevuta del file qui: `verified` con `from: <dest>`. Pagine, REST e MCP leggono
+  `backupcheck.public`: `from_copy: true`, mai il nome (vincolo 8). La pastiglia di quella copia ha `tried` (il
+  momento) e nel `title` «… · ripristino provato da questa copia il 06/12/2026»; finché il file qui c'è.
+- **Riavvio.** La prova si può rifare (le credenziali sono in `destinations.yaml` di questa macchina): niente
+  `if_interrupted`. Un job interrotto lascia `try_from` nella ricevuta; il giro (`tries_due`, in `scan`) la riavvia, e
+  la riga della pianificazione segue il job nuovo. All'avvio `sweep` toglie le cartelle `.offsite-try-*` rimaste.
+  Fermata da una persona, la prova finisce lì.
+- **L'orologio di prova.** `OMNIACLI_TEST_TODAY=AAAA-MM-GG` nell'ambiente del servizio dà ai giri il loro giorno
+  (`schedules.today`); niente altro lo legge. Serve al criterio 12 «su richiesta»: «Esegui ora» della pianificazione
+  con l'orologio sulla prima domenica.
+- **Nessuna route nuova**: niente in `SENSITIVE_READS`, `capabilities.ROUTES`, REST o MCP. `verified` di
+  `/api/backups`, della scheda, della pianificazione e di MCP (`diagnose_instance`) passa da `backupcheck.public`.
+- **Corretti per strada** (dal lab): `offsitestopped.hidden` sostituiva le parole una dopo l'altra, e l'utente SFTP
+  `vault` dentro il nome `s8-vault` dava «s8-s8-vault» (e a un workspace «s8-a destination of the server»): ora una
+  passata sola, la più lunga prima, il nome fra le parole. La fine di un job di prova non è più presa per la fine di un
+  job che ha fatto un backup (il backup del giro, nato nello stesso secondo, finiva nel suo log come «Off-site copy:
+  job …»). In italiano l'errore di decifratura, «--- notified» e «--- not notified».
+- **Prova.** `tests/test_offsite_sunday.py` (13 test; su `f8434d3` non passa nessuno: `schedules.TEST_TODAY` non c'è;
+  quelli di `hidden`, della fine del job e dell'italiano rossi sui commit prima della loro correzione).
+- **Il lab (01/12/2026)**, col codice del ramo su lab4 (lab3 non toccato). Un SFTP usa e getta (`s8-sftp`,
+  172.30.0.38 sulla rete `omnia-lab`) è `s8-vault`, predefinita di lab4; `acme-odoo` (Odoo 19 vero, workspace
+  `acme`) con i backup automatici, la prova e «Se fallisce, avvisa» (senza SMTP). Orologio di prova con un drop-in di
+  systemd. Playwright come admin di lab4, «Esegui ora» dalla pagina Pianificazioni, 1440 e 390 px (schermate in
+  `scratchpad/ad016s8/`):
+  - **Prima domenica** (06/12/2026): il giro in 2,2-3,5 s, nel log «Prova di ripristino dalla copia in una
+    destinazione del server: dopo la sua copia» e nessuna prova del file qui; la copia, poi il job della prova: «Prova
+    dalla copia in una destinazione del server», «Porta il backup da …», 773.624 byte decifrati, «il suo SHA-256 è
+    quello del backup fatto qui», ripristino provato (27 moduli), 6-7 s. Il nome è «una destinazione del server»
+    perché `acme-odoo` è di un workspace e `s8-vault` della macchina (vincolo 8). La pastiglia `s8-vault` della
+    pagina Backup e della scheda Backup: `title` «s8-vault · SFTP · copiata il 01/12/2026 01:24 · cifrata · ripristino
+    provato da questa copia il 01/12/2026». Riga della pianificazione «riuscito». Cartelle `.offsite-try-*` dopo: 0.
+    `scrollWidth` 390 al telefono (job e scheda).
+  - **Seconda domenica** (13/12/2026): la prova del file qui dentro il giro, nessun job della prova, la pastiglia
+    senza «ripristino provato».
+  - **Un byte cambiato** nella copia sull'SFTP dopo la copia e prima della prova (la prova in attesa del lock
+    dell'istanza, tenuto da una prova a mano di un backup più vecchio): il job della prova «fallito» con «… non si
+    decifra con la chiave di una destinazione del server: un'altra chiave, o la copia è danneggiata»; una sola riga
+    «--- non avvisati: nessun server SMTP…» (un tentativo); la riga della pianificazione «failed» con «Restore try from
+    the off-site copy failed: …»; il job fra le cose da guardare (`job_failed`).
+  - **Per valore** (la password di `s8-vault`): 0 file di lab4 fuori da `destinations.yaml`, 0 righe del journal;
+    0 job con l'indirizzo dell'SFTP o `vault@`.
+- **Resta da guardare.**
+  - Il job della **copia** (fetta 2) scrive nel log la riga di rclone con `omniacli:copies/acme-odoo/…`: la cartella
+    della destinazione della macchina arriva così alle persone del workspace (vincolo 8). Non è di questa fetta.
+  - Una prova fallita per mese è una cosa da guardare a sé: in lab tre prove fallite di fila sono tre voci (titoli
+    diversi, uno per file).
+  - Il caso «poco spazio» e la copia fallita sono provati nei test, non nel lab.
+
 ## 11. Alternative scartate
 
 - **B. Il centrale fa le copie.** Ogni notte 16 GB passerebbero dal VPS, e senza centrale niente andrebbe fuori sede, contro AD-017 17.4 e AD-018 18.7.1.
