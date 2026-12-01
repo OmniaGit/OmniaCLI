@@ -265,3 +265,12 @@ def test_openerp_61_is_staged_not_offered():
     db61 = (STAGED / "db61.sh").read_text()
     assert "UPDATE ir_cron SET active = false;" in db61 and "'invalid', 1025" in db61
     assert 'ON_ERROR_STOP=1 -d "$db" -f "$work/dump.sql"' in db61 and "not a zip: nothing loaded" in db61
+
+
+def test_a_password_never_starts_with_a_dash(monkeypatch):
+    """The official images' entrypoint gives the database's password to wait-for-psql.py as --db_password
+    <password>: one that starts with - is read as an option and the Odoo service never starts (lab5, 01/12/2026:
+    a staging of Odoo 14 failed so; token_urlsafe starts with - once in 64)."""
+    given = iter(["-starts-with-a-dash", "_fine-one"])
+    monkeypatch.setattr(stacktemplates.secrets, "token_urlsafe", lambda n: next(given))
+    assert stacktemplates.new_password() == "_fine-one"

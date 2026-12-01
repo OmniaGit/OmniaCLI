@@ -631,7 +631,12 @@ def conf_text(template: Template, database: str, admin_password: str, customer_r
 
 
 def new_password() -> str:
-    return secrets.token_urlsafe(24)
+    """A password of .env and odoo.conf; never one that starts with -: the official images' entrypoint gives
+    it to wait-for-psql.py as --db_password <password>, which reads it as an option (lab5, 01/12/2026)."""
+    while True:
+        found = secrets.token_urlsafe(24)
+        if not found.startswith("-"):
+            return found
 
 
 def version_key(version: str) -> tuple:
