@@ -2493,13 +2493,20 @@ scripts run in a container, `tests/test_old_odoo.py` reads them): Odoo's own
 `filestore/`, `manifest.json`: the same as `odoo db dump`'s, so a backup goes
 both ways with an Odoo 16 or later tool of the same version), the restore as
 a copy (a new `database.uuid`) after the database and its filestore are
-dropped, refused before anything is dropped for a file that is no zip; and
-the neutralization of Odoo 16's `data/neutralize.sql` written for the tables
-of 12 to 15 (crons off but the autovacuum, mail servers off and the server
-`invalid:1025` added, `database.is_neutralized`, incoming mail, payment
-acquirers, delivery carriers, OAuth, IAP, calendars, reCAPTCHA, websites),
-each statement in a savepoint, one whose table or column the database has
-not skipped and said in the job. `pg_dump` 16.0 of `odoo:14.0` refuses the
+dropped, refused before anything is dropped for a file that is no zip or
+has no `dump.sql`; and the neutralization of every one of Odoo 16's
+`*/data/neutralize.sql` written for the tables of 12 to 15 (crons off but the
+autovacuum, mail servers off and the server `invalid:1025` added,
+`database.is_neutralized`, incoming mail, the payment acquirers off, every
+provider's keys emptied, under 16's names and 12-15's own, and in 12 off the
+website, delivery carriers, OAuth, IAP, the EDI's proxy in demo and the
+companies' Spanish, Indian, Egyptian, Kenyan and Saudi connections, the
+calendars, reCAPTCHA, Jitsi, websites), each statement in its own savepoint,
+one whose table or column the database has not skipped and said in the job.
+Left out, as 12 to 15 have none of it: the banner and ribbon views of 16 and
+`account_peppol`. A load whose neutralization fails drops the copy and fails:
+a copy that is not neutralized is never kept (Stripe's keys emptied in a
+staging of an Odoo 15 on lab5, 01/12/2026, production's kept). `pg_dump` 16.0 of `odoo:14.0` refuses the
 null device Odoo 12 to 14 give it (*could not open stdout for appending*: the
 database manager's backup of that image fails by itself): `legacy_db.py`
 runs Odoo's `pg_dump` and `psql` with a writable one, their errors in the job.
@@ -2547,12 +2554,16 @@ What Odoo 12 to 15 do another way, or not:
   `odoo:13.0` and `odoo:14.0`, `py39` for `odoo:15.0`. **Odoo 12** (Python
   3.5) cannot run `click-odoo-update` at all: after a pull or a restore the
   job says *the changed modules are not updated by themselves; update them by
-  name* and goes on; the update of named modules, the install and the module
-  list work;
+  name* and goes on; the update without stopping ends with its own code
+  (`OLD_PYTHON_EXIT`) and switches nothing, the job saying to update the code
+  with the normal update and the modules by name; the update of named
+  modules, the install and the module list work;
 - **the monitor**: the access lines are werkzeug's with Odoo's times, as from
   16 (read on the four images); `/web/health` exists from 15, the monitor's
   probe is `/web/login`, on every one; the mail's failures are classed by
-  their reason where `mail_mail` has no `failure_type` (12 to 14). **The
+  their reason where `mail_mail` has no `failure_type` (12 to 14: the same
+  query with NULL in its place, which `pg-mail` asks only when PostgreSQL says
+  the column is not there; 15 to 20 read the query of before). **The
   profiler** of the monitor is off before 16, said on the page: 12 to 14 have
   no `ir_profile`, 15 one without `sql_count`, the count of the queries the
   list reads (Odoo 15's own profiler, in its debug menu, works);
