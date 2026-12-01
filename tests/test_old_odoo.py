@@ -237,9 +237,9 @@ def test_odoo_15_profiler_is_off_with_why():
 
 def test_the_failures_of_the_mail_are_counted_without_failure_type():
     """mail_mail has failure_type from Odoo 15: odoo:12.0 to 14.0 have failure_reason only (01/12/2026)."""
-    sql = composehelper.mail_query(0)
-    assert "failure_type IN" not in sql.replace("(to_jsonb(mail_mail) ->> 'failure_type') IN", "")
-    assert "(to_jsonb(mail_mail) ->> 'failure_type') = 'mail_smtp'" in sql
+    sql = composehelper.mail_query(0, legacy=True)
+    assert "failure_type" not in sql and "NULL::varchar = 'mail_smtp'" in sql
+    assert "failure_type = 'mail_smtp'" in composehelper.mail_query(0)
 
 
 STAGED = Path(__file__).parent.parent / "templates-staged" / "openerp-6.1"

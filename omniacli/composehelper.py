@@ -333,21 +333,23 @@ MAIL_FROM_ID = re.compile(r"[0-9]{1,18}")
 MAIL_CLASSES = ("smtp_auth", "smtp_connect", "smtp_refused", "recipient", "sender", "spam", "other")
 MAIL_BOUND = ("(SELECT coalesce(max(o.id), 0) FROM (SELECT id FROM mail_message "
               "WHERE create_date < (now() AT TIME ZONE 'UTC') - interval '2 days' ORDER BY id DESC LIMIT 1) o)")
-# mail_mail has failure_type from Odoo 15 (odoo:12.0 to 14.0 have failure_reason only, 01/12/2026): read from the
-# row as JSON, it is NULL where the column is not, and the reason's words decide
-FAILURE_TYPE = "(to_jsonb(mail_mail) ->> 'failure_type')"
-MAIL_CLASS = (f"CASE WHEN {FAILURE_TYPE} IN ('mail_email_invalid', 'mail_email_missing', 'mail_bl', 'mail_optout', "
-              "'mail_dup') THEN 'recipient' "
-              f"WHEN {FAILURE_TYPE} IN ('mail_from_invalid', 'mail_from_missing') THEN 'sender' "
-              f"WHEN {FAILURE_TYPE} = 'mail_spam' THEN 'spam' "
-              # Odoo 19 leaves failure_type empty on the mail when the connection to the server fails (it sets it on
-              # the notifications only; lab4, 28/11/2026): the reason's words decide
-              "WHEN failure_reason ~* '(\\m53[0-8]\\M|authenticat|password|credential|username)' THEN 'smtp_auth' "
-              "WHEN failure_reason ~* '(SMTPRecipientsRefused|SMTPSenderRefused|SMTPDataError|relay)' "
-              "THEN 'smtp_refused' "
-              f"WHEN {FAILURE_TYPE} = 'mail_smtp' OR failure_reason ~*'(connect|refused|timed? ?out|name or service"
-              "|name resolution|unreachable|no route|certificate|ssl|tls|disconnected)' THEN 'smtp_connect' "
-              "WHEN failure_reason ~* '(\\m[45][0-9][0-9]\\M)' THEN 'smtp_refused' ELSE 'other' END")
+# mail_mail has failure_type from Odoo 15 (odoo:12.0 to 14.0 have failure_reason only, 01/12/2026): their count
+# is the same query with NULL in its place (mail_query(legacy=True)), asked by the helper's pg-mail only when
+# PostgreSQL says the column is not there; Odoo 15 to 20 read the column as before
+MAIL_CLASS_OF = ("CASE WHEN {ft} IN ('mail_email_invalid', 'mail_email_missing', 'mail_bl', 'mail_optout', "
+                 "'mail_dup') THEN 'recipient' "
+                 "WHEN {ft} IN ('mail_from_invalid', 'mail_from_missing') THEN 'sender' "
+                 "WHEN {ft} = 'mail_spam' THEN 'spam' "
+                 # Odoo 19 leaves failure_type empty on the mail when the connection to the server fails (it sets it
+                 # on the notifications only; lab4, 28/11/2026): the reason's words decide
+                 "WHEN failure_reason ~* '(\\m53[0-8]\\M|authenticat|password|credential|username)' THEN 'smtp_auth' "
+                 "WHEN failure_reason ~* '(SMTPRecipientsRefused|SMTPSenderRefused|SMTPDataError|relay)' "
+                 "THEN 'smtp_refused' "
+                 "WHEN {ft} = 'mail_smtp' OR failure_reason ~* '(connect|refused|timed? ?out|name or service"
+                 "|name resolution|unreachable|no route|certificate|ssl|tls|disconnected)' THEN 'smtp_connect' "
+                 "WHEN failure_reason ~* '(\\m[45][0-9][0-9]\\M)' THEN 'smtp_refused' ELSE 'other' END")
+MAIL_CLASS = MAIL_CLASS_OF.format(ft="failure_type")
+MAIL_CLASS_LEGACY = MAIL_CLASS_OF.format(ft="NULL::varchar")
 MAIL_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; "
               "WITH lo AS (SELECT {bound}::bigint AS v) SELECT json_build_object("
               "'version', (SELECT latest_version FROM ir_module_module WHERE name = 'base' LIMIT 1), "
@@ -359,7 +361,7 @@ MAIL_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s';
               "FROM mail_message m WHERE m.id > (SELECT v FROM lo) AND m.message_type = 'email' GROUP BY 1) r), "
               "'failed_now', (SELECT count(*) FROM mail_mail WHERE state = 'exception'), "
               "'failed', (SELECT coalesce(json_agg(json_build_array(f.t, f.c, f.n) ORDER BY f.t, f.c), '[]') FROM ("
-              "SELECT floor(extract(epoch FROM write_date) / 300)::bigint * 300 AS t, " + MAIL_CLASS + " AS c, "
+              "SELECT floor(extract(epoch FROM write_date) / 300)::bigint * 300 AS t, {mail_class} AS c, "
               "count(*) AS n FROM mail_mail WHERE state = 'exception' "
               "AND write_date >= (now() AT TIME ZONE 'UTC') - interval '2 days' GROUP BY 1, 2) f))::jsonb")
 
@@ -378,9 +380,11 @@ SPACE_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'
                "FROM ir_attachment WHERE store_fname IS NOT NULL GROUP BY store_fname) g) f")
 
 
-def mail_query(from_id: int) -> str:
-    """MAIL_QUERY from the id from_id (0: the bound found by the primary key): a number, never the caller's text."""
-    return MAIL_QUERY.format(bound=str(int(from_id)) if int(from_id) > 0 else MAIL_BOUND)
+def mail_query(from_id: int, legacy: bool = False) -> str:
+    """MAIL_QUERY from the id from_id (0: the bound found by the primary key): a number, never the caller's text;
+    legacy: of a mail_mail without failure_type (Odoo 12 to 14)."""
+    return MAIL_QUERY.format(bound=str(int(from_id)) if int(from_id) > 0 else MAIL_BOUND,
+                             mail_class=MAIL_CLASS_LEGACY if legacy else MAIL_CLASS)
 
 
 # Odoo's profiler driven from the monitor (AD-019, «Dettaglio di una pagina e profilazione»), Odoo 15 and later: its
@@ -678,7 +682,12 @@ SCRIPTS = {
     # a query of the database stopped: its backend ended
     # the mail's counts of the monitor (MAIL_QUERY): quiet, the JSON line only; a database that does not answer
     # stops it in 5 s (a remote one, every round)
-    "pg-mail": 'PGCONNECT_TIMEOUT=5 exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$2"',
+    # $2 the query of Odoo 15 and later, $3 the same without failure_type (Odoo 12 to 14), asked only when
+    # PostgreSQL says that column is not there; any other error said, the exit code 1
+    "pg-mail": 'export PGCONNECT_TIMEOUT=5; out="$(psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" '
+               '-d "$1" -c "$2" 2>&1)" && { printf "%s\\n" "$out"; exit 0; }; case "$out" in *failure_type*) '
+               'exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$3";; '
+               '*) printf "%s\\n" "$out" >&2; exit 1;; esac',
     # the space's sizes of the monitor (SPACE_QUERY), the same way
     "pg-space": 'PGCONNECT_TIMEOUT=5 exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$2"',
     "pg-terminate": 'exec psql -X -At -U "${POSTGRES_USER:-postgres}" -d "$1" '
@@ -737,10 +746,10 @@ SCRIPTS = {
 MACHINE_ODOO = "odoo"
 for _name in ("pg-modules", "psql", "pg-report", "pg-terminate", "pg-mail", "pg-space"):
     SCRIPTS["machine-" + _name] = ODOO_DB + SCRIPTS[_name].replace(' -U "${POSTGRES_USER:-postgres}"', "")
-# Odoo's profiler of the monitor: as pg-mail, quiet, the JSON line only, a database that does not answer in 5 s stops it
+# Odoo's profiler of the monitor: as pg-space (pg-mail's of before), quiet, the JSON line only, a database that does not answer in 5 s stops it
 for _name in ("pg-profiles", "pg-profiling"):
-    SCRIPTS[_name] = SCRIPTS["pg-mail"]
-    SCRIPTS["machine-" + _name] = SCRIPTS["machine-pg-mail"]
+    SCRIPTS[_name] = SCRIPTS["pg-space"]
+    SCRIPTS["machine-" + _name] = SCRIPTS["machine-pg-space"]
 WITH_ARGUMENTS += ("pg-profiles", "pg-profiling")
 # the actions where Odoo drops and creates its database (CREATEDB, in them only)
 CREATES_DATABASE = ("load", "verify")
@@ -1239,7 +1248,8 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         if len(args) != 3 or not MAIL_FROM_ID.fullmatch(args[2]):
             raise HelperError("usage: pg-mail <service> <database> <from id, a number>")
         name, prefix, options = db_target(project, args[0])
-        return [_script(name, prefix + "pg-mail", _database(args[1]), mail_query(int(args[2])), options=options)]
+        return [_script(name, prefix + "pg-mail", _database(args[1]), mail_query(int(args[2])),
+                        mail_query(int(args[2]), legacy=True), options=options)]
     if action == "pg-space":
         # pg-space <database service> <database>: the fixed query above, nothing of the caller's
         if len(args) != 2:
