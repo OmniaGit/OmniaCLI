@@ -893,7 +893,8 @@ Fetta 8, «La prima domenica», sul ramo `ad016-s8-sunday` da `f8434d3` (fette 1
   istanza ferma) prova il file qui come le altre settimane. Le altre domeniche niente cambia.
 - **La prova** è un job suo sull'istanza (`OffsiteQueue.start_try`, «Restore try of <file> from its copy in <dest>»),
   avviato dal job della copia appena la copia c'è (`try_after`, nel suo log «Restore try from this copy: job …»).
-  Tiene il lock dell'istanza, come la prova delle altre settimane (`verify_backup` usa l'istanza). I passi: i fatti
+  Tiene `TRY_LOCK` (uno scarico alla volta sulla macchina) e il lock dell'istanza solo intorno a `backupcheck.verify`
+  (dopo la revisione di `06f5dc1`: prima lo teneva per tutto lo scarico). I passi: i fatti
   della copia (una copia di un'altra macchina non si prova); lo spazio; «--- Bring the backup from <dest>» («Porta il
   backup da …») con `offsiterestore.bring` in `<backups>/.offsite-try-<job>` (700); poi `backupcheck.verify` con
   `kept` = il file qui: lo SHA-256 del decifrato contro la ricevuta del file qui (o contro i fatti, se il file qui non
@@ -949,9 +950,25 @@ Fetta 8, «La prima domenica», sul ramo `ad016-s8-sunday` da `f8434d3` (fette 1
     the off-site copy failed: …»; il job fra le cose da guardare (`job_failed`).
   - **Per valore** (la password di `s8-vault`): 0 file di lab4 fuori da `destinations.yaml`, 0 righe del journal;
     0 job con l'indirizzo dell'SFTP o `vault@`.
+- **Dopo la revisione di `06f5dc1`** (`tests/test_offsite_sunday_review.py`, 8 test, e 3 in più in
+  `test_offsite_sunday.py`, rossi prima della correzione):
+  - **La copia di un workspace verso la destinazione della macchina** (fetta 2) non nomina più dove sta: `ops.run`
+    prende `redact`, applicato alla riga `$` e a ogni riga che rclone stampa; `destinations.rclone` lo passa;
+    `upload` lo dà quando il job dice la destinazione come «una destinazione del server». Cartella, host, utente e
+    ogni impostazione diventano quel nome, anche nell'errore.
+  - **Una funzione sola**, `destinations.hidden` (con la fetta 7): le parole, il nome fra loro, dalla più lunga in un
+    segnaposto, poi il segnaposto nel nome. Nessun pezzo resta di un host che contiene un'impostazione.
+  - **La prova tiene l'istanza solo per il ripristino**: schedule, aggiornamenti e consegne non aspettano uno scarico.
+  - **Una richiesta non resta appesa**: senza la copia dopo `TRY_WAIT` (24 ore), o se la destinazione chiesta non è
+    più quella dell'istanza e niente la copia lì, il giro prova il file qui con l'avviso.
+  - **Fermata o rifiutata prima di cominciare** (`try_ended`, un ascoltatore della fine dei job): la richiesta se ne
+    va; una rifiutata (istanza ferma per uno spostamento) scrive il fallimento nella ricevuta e avvisa.
+  - **Ogni errore** dello scarico (anche `OSError`) è un fallimento scritto e detto, senza dove sta la destinazione.
+  - **L'orologio di prova** si dice: un avviso nel log del servizio all'avvio, una riga «--- test clock: …» in ogni
+    giro.
+  - **Una prova dalla copia al giorno**: se la pianificazione scatta più volte la prima domenica, dalla seconda prova
+    il file qui (`ScheduleHistory.from_copy`).
 - **Resta da guardare.**
-  - Il job della **copia** (fetta 2) scrive nel log la riga di rclone con `omniacli:copies/acme-odoo/…`: la cartella
-    della destinazione della macchina arriva così alle persone del workspace (vincolo 8). Non è di questa fetta.
   - Una prova fallita per mese è una cosa da guardare a sé: in lab tre prove fallite di fila sono tre voci (titoli
     diversi, uno per file).
   - Il caso «poco spazio» e la copia fallita sono provati nei test, non nel lab.

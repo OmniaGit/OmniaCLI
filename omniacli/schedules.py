@@ -54,12 +54,28 @@ DEFAULT_ROTATION = {"daily": 7, "weekly": 4, "monthly": 12}
 TEST_TODAY = "OMNIACLI_TEST_TODAY"
 
 
+def test_clock() -> str:
+    """The day the test clock says (YYYY-MM-DD), "" when it is not set or not a date."""
+    try:
+        return datetime.date.fromisoformat(os.environ.get(TEST_TODAY, "")).isoformat()
+    except ValueError:
+        return ""
+
+
 def today() -> datetime.date:
     """The day of a run: the test clock's when it says one, else today's."""
-    try:
-        return datetime.date.fromisoformat(os.environ.get(TEST_TODAY, ""))
-    except ValueError:
-        return datetime.date.today()
+    clock = test_clock()
+    return datetime.date.fromisoformat(clock) if clock else datetime.date.today()
+
+
+def test_clock_warning() -> bool:
+    """At the start: a warning in the service's log while the test clock is set (the review of 06f5dc1); whether it
+    is."""
+    clock = test_clock()
+    if clock:
+        _logger.warning("the test clock %s=%s is set: every schedule's run takes that day for its own", TEST_TODAY,
+                        clock)
+    return bool(clock)
 
 
 def first_of_month(day: datetime.date, weekday: int) -> bool:
@@ -549,6 +565,19 @@ class ScheduleHistory:
                     self._save()
                     return
 
+    def from_copy(self, job_id: str, day: str) -> None:
+        """The run of job_id asked the try of the first Sunday (day) from the copy."""
+        for runs in self.data.values():
+            for entry in runs:
+                if entry.get("job") == job_id:
+                    entry["from_copy"] = day
+                    self._save()
+                    return
+
+    def from_copy_on(self, name: str, day: str) -> bool:
+        """Whether a run of the schedule name asked the try from the copy on day."""
+        return any(entry.get("from_copy") == day for entry in self.data.get(name, []))
+
     def tried(self, job_id: str, trial_id: str) -> None:
         """The restore try from the off-site copy of the backup a run's job made (the first Sunday): the run's row
         takes its outcome; a try made again (interrupted by a restart) replaces it."""
@@ -607,6 +636,7 @@ class Scheduler:
         self.schedules = load_schedules(self.settings.schedules_file)
 
     def start(self) -> None:
+        test_clock_warning()
         self._task = asyncio.get_running_loop().create_task(self._loop())
 
     async def stop(self) -> None:
@@ -697,6 +727,8 @@ class Scheduler:
 
     async def run(self, job: Job, schedule: Schedule, instance) -> None:
         folder = self.settings.backup_dir / instance.server / instance.role
+        if test_clock():
+            job.log(f"--- test clock: {test_clock()}")
         if schedule.backup:
             made = await scheduled_backup(job, instance, folder, schedule.backup)
             step = schedule.backup
@@ -707,8 +739,11 @@ class Scheduler:
                     and instance.plugin.has_verify:
                 # the first one of the month the try is from the copy off site, by a job of its own after the copy
                 # came (AD-016 §16.7); without a copy to make, on the file here as the other weeks
-                said = self.from_copy(job, instance, made) if first_of_month(day, step.verify_weekday) else ""
+                # once a day: a crontab that fires several times that Sunday tries the file here the other times
+                said = self.from_copy(job, instance, made) if first_of_month(day, step.verify_weekday) and \
+                    not self.history.from_copy_on(schedule.name, day.isoformat()) else ""
                 if said:
+                    self.history.from_copy(job.id, day.isoformat())
                     job.log(f"--- Restore try from the copy in {said}: after its copy")
                 else:
                     await backupcheck.verify(job, instance, made)

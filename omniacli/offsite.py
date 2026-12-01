@@ -34,6 +34,7 @@ encrypted, to its instance's destination (destinations.effective) by a job of it
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import hashlib
 import json
@@ -49,7 +50,7 @@ from typing import Callable
 from . import backupcheck, destinations, instancearchive, offsitefacts, offsiterestore, ops
 from .schedules import SCHEDULED_PREFIX, rotation_kept
 from .config import ConfigError
-from .jobs import Job, JobFailed, JobManager
+from .jobs import FAILED, Job, JobFailed, JobManager
 from .uploads import NAME as UPLOAD_NAME
 
 _logger = logging.getLogger(__name__)
@@ -72,8 +73,12 @@ SOURCE = "off-site queue"
 # the restore try of the first Sunday (AD-016 §16.7): the folder 700 on the disk of the backups its copy is brought
 # into, <backups>/.offsite-try-<job>, deleted at its end and, left by a stop of OmniaCLI, at the start (sweep)
 TRY_PREFIX = ".offsite-try-"
-# in a backup's receipt: the try from its copy asked by the run that made it, {destination, run, job}, until it ends
+# in a backup's receipt: the try from its copy asked by the run that made it, {destination, run, job, at}, until it ends
 TRY_KEY = "try_from"
+# the lock of the tries: one for the machine (one download at a time); the instance is held only for the restore
+TRY_LOCK = "_offsite_try"
+# how long an ask waits for its copy: then the try is on the file here (the review of 06f5dc1)
+TRY_WAIT = 24 * 3600
 # the kinds of backup, by the start of their name (schedules.SCHEDULED_PREFIX, ops.PRE_UPDATE_PREFIX)
 AUTOMATIC, PRE_UPDATE, BY_HAND = "automatic", "pre-update", "by hand"
 
@@ -498,6 +503,12 @@ class OffsiteQueue:
         self.tried = tried or (lambda run_id, trial_id: None)
         # (folder, file) of the tries from a copy queued or running, and their job: never twice
         self._trying: dict[tuple[str, str], str] = {}
+        # each try's job: (instance, backup path, the destination asked, whether from the copy); and the tries whose
+        # action began (one that ends before has its failure written and told by its end, try_ended)
+        self._tries: dict[str, tuple] = {}
+        self._acted: set[str] = set()
+        self._telling: set[asyncio.Task] = set()
+        jobs.listeners.append(self.try_ended)
         self.jobs = jobs
         self.instance_of = instance_of
         self.rotation = rotation or (lambda instance: (7, 4, 12))
@@ -954,7 +965,8 @@ class OffsiteQueue:
         entry = data.get(made.name)
         if not isinstance(entry, dict):
             return ""
-        entry[TRY_KEY] = {"destination": eff.destination.name, "run": job.id, "job": ""}
+        entry[TRY_KEY] = {"destination": eff.destination.name, "run": job.id, "job": "",
+                          "at": datetime.datetime.now().isoformat(timespec="seconds")}
         backupcheck.save(folder, data)
         return destinations.said_to(self.settings, instance, eff.destination) or eff.destination.name
 
@@ -981,6 +993,14 @@ class OffsiteQueue:
         except ConfigError:
             return None
 
+    def _said(self, instance, name: str) -> str:
+        """How the try's job names the destination name: said_to, or its name; a destination gone is «of the server»
+        to a workspace's instance (it may have been the machine's)."""
+        dest = self._destination(name)
+        if dest is not None:
+            return destinations.said_to(self.settings, instance, dest) or name
+        return destinations.OF_THE_SERVER if self.settings.workspace_of(instance.server) else name
+
     def try_after(self, instance, path: Path, dest_name: str) -> Job | None:
         """The copy of path to dest_name came, or failed: the try its run asked started, from the copy when it came,
         else on the file here; None when none was asked of that copy or it is under way."""
@@ -989,50 +1009,62 @@ class OffsiteQueue:
         if asked is None or asked["destination"] != dest_name or (str(folder), path.name) in self._trying:
             return None
         mark = receipt(folder, path.name, dest_name)
-        return self.start_try(instance, path, asked, bool(mark.get("copied")) and not mark.get("error"))
+        copied = bool(mark.get("copied")) and not mark.get("error")
+        why = "" if copied else \
+            f"The copy to {self._said(instance, dest_name)} did not come: the try is on the file here (its job says why)"
+        return self.start_try(instance, path, asked, why)
 
-    def tries_due(self, instance) -> list[Job]:
-        """The tries asked and not ended whose copy came or failed (OmniaCLI stopped before they ended): started."""
+    def tries_due(self, instance, now: datetime.datetime | None = None) -> list[Job]:
+        """The tries asked and not ended (OmniaCLI stopped before they ended), started: from the copy when it came,
+        on the file here when it failed, when the asked destination is no longer the instance's and nothing copies
+        there, or after TRY_WAIT without the copy (the review of 06f5dc1: an ask never stays)."""
         folder = self.folder(instance)
+        now = now or datetime.datetime.now()
+        effective = None
         started = []
         for name, entry in made_here(folder).items():
             asked = entry.get(TRY_KEY)
             if not isinstance(asked, dict) or not asked.get("destination") or (str(folder), name) in self._trying \
                     or (str(folder), name, asked["destination"]) in self._queued:
                 continue
-            mark = (entry.get("offsite") or {}).get(asked["destination"]) or {}
+            dest_name = asked["destination"]
+            mark = (entry.get("offsite") or {}).get(dest_name) or {}
+            said = self._said(instance, dest_name)
             if mark.get("copied") or mark.get("error"):
-                started.append(self.start_try(instance, folder / name, dict(asked),
-                                              bool(mark.get("copied")) and not mark.get("error")))
+                copied = bool(mark.get("copied")) and not mark.get("error")
+                why = "" if copied else f"The copy to {said} did not come: the try is on the file here (its job says why)"
+            else:
+                if effective is None:
+                    effective = destinations.effective(self.settings, instance)
+                try:
+                    waited = (now - datetime.datetime.fromisoformat(str(asked.get("at") or ""))).total_seconds()
+                except ValueError:
+                    waited = 0
+                if effective.destination is None or effective.destination.name != dest_name:
+                    why = f"{said} is no longer the destination of {instance.key}: the try is on the file here"
+                elif waited > TRY_WAIT:
+                    why = (f"The copy to {said} did not come within {TRY_WAIT // 3600} hours: the try is on the file "
+                           "here")
+                else:
+                    continue
+            started.append(self.start_try(instance, folder / name, dict(asked), why))
         return started
 
-    def start_try(self, instance, path: Path, asked: dict, copied: bool) -> Job:
-        """The job of the try, on the instance (verify_backup uses it, as the try of the other weeks): from the copy
-        when copied, else on the file here with a warning. The ask ends with the job, whatever its end, but a stop of
-        OmniaCLI: the round takes it again."""
+    def start_try(self, instance, path: Path, asked: dict, why: str) -> Job:
+        """The job of the try: from the copy when why is "", else on the file here with why as its warning. It holds
+        TRY_LOCK (one download at a time on the machine), and its instance only for the restore (verify_backup uses it,
+        as the try of the other weeks): schedules, updates and deploys never wait for a download (the review of
+        06f5dc1). The ask ends with the job, whatever its end, but a stop of OmniaCLI (try_ended)."""
         folder, name = path.parent, asked["destination"]
-        key = (str(folder), path.name)
-        dest = self._destination(name)
-        workspace = self.settings.workspace_of(instance.server)
-        said = (destinations.said_to(self.settings, instance, dest) if dest is not None
-                else destinations.OF_THE_SERVER if workspace else "") or name
-        why = "" if copied else f"The copy to {said} did not come: the try is on the file here (its job says why)"
+        said = self._said(instance, name)
 
         async def action(job: Job) -> None:
-            ended = True
-            try:
-                await self.try_copy(job, instance, path, name, said, why)
-            except asyncio.CancelledError:
-                # stopped by a person: the try ended; by a stop of OmniaCLI: the round takes it again
-                ended = bool(self.jobs.stopping(job.id))
-                raise
-            finally:
-                self._trying.pop(key, None)
-                if ended:
-                    self._set_try(folder, path.name, None)
+            self._acted.add(job.id)
+            await self.try_copy(job, instance, path, name, said, why)
         title = f"Restore try of {path.name}" + ("" if why else f" from its copy in {said}")
-        job = self.jobs.submit(title, [instance.key], SOURCE, action)
-        self._trying[key] = job.id
+        job = self.jobs.submit(title, [instance.key], SOURCE, action, locks=[TRY_LOCK])
+        self._trying[(str(folder), path.name)] = job.id
+        self._tries[job.id] = (instance, path, asked, not why)
         job.result["offsite_try_of"] = path.name
         if not why:
             job.result["offsite_try_from"] = True
@@ -1041,11 +1073,56 @@ class OffsiteQueue:
             self.tried(str(asked["run"]), job.id)
         return job
 
+    def try_ended(self, job: Job) -> None:
+        """A listener of the jobs' end: a try ended, whatever its end (stopped or refused before its action began
+        too): its ask taken away; one that failed before its action began has its failure written and told, as one
+        that failed in it (the review of 06f5dc1)."""
+        found = self._tries.pop(job.id, None)
+        if found is None:
+            return
+        instance, path, asked, from_copy = found
+        key = (str(path.parent), path.name)
+        if self._trying.get(key) == job.id:
+            self._trying.pop(key)
+        acted = job.id in self._acted
+        self._acted.discard(job.id)
+        self._set_try(path.parent, path.name, None)
+        if job.status == FAILED and not acted:
+            task = asyncio.get_running_loop().create_task(
+                self._try_failed(job, instance, path, asked["destination"] if from_copy else "", job.error or "failed"))
+            self._telling.add(task)
+            task.add_done_callback(self._telling.discard)
+
+    async def _try_failed(self, job: Job, instance, path: Path, origin: str, error: str) -> None:
+        """A try that failed: written in the receipt of the backup here, and the automatic backups' «If it fails,
+        tell» told (the run's own one, as when the run tried the file itself)."""
+        result = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "ok": False, "detail": error[:500]}
+        if origin:
+            result["from"] = origin
+        backupcheck.tried(path, result)
+        if self.tell is not None:
+            what = "restore try from the off-site copy failed" if origin else "restore try failed"
+            line = await self.tell(instance, f"{what} on {instance.key}", f"{error}\n\nJob {job.id}: {job.title}")
+            if line:
+                job.log(line)
+
+    @contextlib.asynccontextmanager
+    async def _holding(self, job: Job, instance):
+        """The instance held for the restore of a try, as any job on it would hold it; refused when it is frozen."""
+        lock = self.jobs.lock(instance.key)
+        if lock.locked():
+            job.log("Waiting for another job on the same instance to finish")
+        async with lock:
+            frozen = self.jobs.frozen(instance.key)
+            if frozen:
+                raise JobFailed(frozen)
+            yield
+
     async def try_copy(self, job: Job, instance, path: Path, name: str, said: str, why: str) -> None:
         """The try: from the copy in name (brought into a folder 700 on the disk of the backups, decrypted, its SHA-256
         against the receipt of the file here, then verify_backup, the folder deleted); on the file here when why says
-        why not, or when the disk has not the room. A failure is written in the receipt and tells the automatic
-        backups' «If it fails, tell» (the run's own one, as when the run tried the file itself)."""
+        why not, or when the disk has not the room. Any failure, of any kind, is written in the receipt and told
+        (_try_failed), with nothing of where the destination is."""
         origin = ""
         try:
             if not why:
@@ -1059,19 +1136,18 @@ class OffsiteQueue:
             job.log(f"--- Try of the file here: {path.name}")
             if not path.is_file():
                 raise JobFailed(f"{path.name} is no longer in the backups of {instance.key}: nothing to try")
-            await backupcheck.verify(job, instance, path)
-        except JobFailed as exc:
-            result = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "ok": False,
-                      "detail": str(exc)[:500]}
-            if origin:
-                result["from"] = origin
-            backupcheck.tried(path, result)
-            if self.tell is not None:
-                what = "restore try from the off-site copy failed" if origin else "restore try failed"
-                line = await self.tell(instance, f"{what} on {instance.key}", f"{exc}\n\nJob {job.id}: {job.title}")
-                if line:
-                    job.log(line)
+            async with self._holding(job, instance):
+                await backupcheck.verify(job, instance, path)
+        except asyncio.CancelledError:
             raise
+        except Exception as exc:  # noqa: BLE001 - every failure is written and told, then the job's
+            failure = exc if isinstance(exc, JobFailed) else JobFailed(self._hidden(name, said, f"{type(exc).__name__}: {exc}"))
+            await self._try_failed(job, instance, path, origin, str(failure))
+            raise failure from None
+
+    def _hidden(self, name: str, said: str, text: str) -> str:
+        dest = self._destination(name)
+        return destinations.hidden(text, dest, said) if dest is not None else text
 
     async def _from_copy(self, job: Job, instance, path: Path, name: str, said: str) -> bool:
         """The try from the copy; False when the disk of the backups has not the room for it (a warning: the caller
@@ -1090,8 +1166,9 @@ class OffsiteQueue:
         copy = path.name + destinations.SUFFIX
         try:
             facts = await offsitefacts.read(dest, remote_folder, copy)
-        except JobFailed as exc:
-            raise JobFailed(hidden(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001 - said without where the destination is, as a failure
+            raise JobFailed(hidden(str(exc) if isinstance(exc, JobFailed) else f"{type(exc).__name__}: {exc}")) \
+                from None
         if facts is None:
             raise JobFailed(f"{copy} is not in {said} with its facts: no whole copy to try")
         if not self.mine(str(facts.get("machine") or "")):
@@ -1115,10 +1192,15 @@ class OffsiteQueue:
             job.log(f"--- Bring the backup from {said}")
             try:
                 got = await offsiterestore.bring(dest, remote_folder, copy, here)
-            except JobFailed as exc:
-                raise JobFailed(hidden(str(exc))) from None
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - said without where the destination is, as a failure
+                raise JobFailed(hidden(str(exc) if isinstance(exc, JobFailed) else f"{type(exc).__name__}: {exc}")) \
+                    from None
             job.log(f"{got.name}: {got.stat().st_size} bytes, decrypted")
-            await backupcheck.verify(job, instance, got, kept=path, origin=name, expected=str(facts.get("sha256") or ""))
+            async with self._holding(job, instance):
+                await backupcheck.verify(job, instance, got, kept=path, origin=name,
+                                         expected=str(facts.get("sha256") or ""))
         finally:
             await asyncio.to_thread(shutil.rmtree, here, True)
         return True
