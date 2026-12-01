@@ -297,12 +297,14 @@ async def test_a_workspace_never_reads_the_machines_destination(workspaces, clie
     run, copy, trial = await _night(client, FIRST_SUNDAY, monkeypatch)
     assert trial["status"] == "success", trial["lines"]
     assert _said(trial, f"--- Try from the copy in {destinations.OF_THE_SERVER}")
-    raws = [(await client.get(f"/api/jobs/{j}", headers=basic("mario"))).text for j in (run["id"], trial["id"])]
+    # the run, its copy (the review of 06f5dc1: rclone's command line named the folder) and the try
+    raws = [(await client.get(f"/api/jobs/{j}", headers=basic("mario"))).text
+            for j in (run["id"], copy["id"], trial["id"])]
     raws.append((await client.get("/api/servers/srv/production/backups?offsite=1&wait=1", headers=basic("mario"))).text)
     raws.append((await client.get("/api/backups?wait=1", headers=basic("mario"))).text)
     for raw in raws:
         assert NAME not in raw and "copies/odoo" not in raw and SECRET not in raw, raw[:300]
-    rows = json.loads(raws[2])
+    rows = json.loads(raws[3])
     assert any(p.get("tried") for r in rows for p in r["places"]["offsite"])
 
 
@@ -335,3 +337,43 @@ def test_the_words_of_the_try_in_italian():
                     "Not enough space on the disk of the backups to try the copy: 2.0 GB needed, 1.0 GB free: the try is "
                     "on the file here"):
         assert i18n.tr("it", english) != english, english
+
+
+def _chatty(rclone, fail=False):  # noqa: F811
+    """The fake rclone says, as a real one does, the host, the user and the folder of the destination on a copy
+    (and fails it when fail)."""
+    script = rclone["root"].parent / "bin" / "rclone"
+    script.write_text(script.read_text().replace(
+        'if args[0] == "obscure":',
+        'if args[0] == "copyto" and any(a.startswith("omniacli:") for a in args[1:]):\n'
+        '    there = [a for a in args[1:] if a.startswith("omniacli:")][0]\n'
+        '    print("INFO  : sftp://" + env.get("RCLONE_CONFIG_OMNIACLI_USER", "") + "@"\n'
+        '          + env.get("RCLONE_CONFIG_OMNIACLI_HOST", "") + " " + there)\n'
+        + ('    print("ERROR : " + env.get("RCLONE_CONFIG_OMNIACLI_HOST", "") + ": connection refused"); sys.exit(1)\n'
+           if fail else '')
+        + 'if args[0] == "obscure":', 1))
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_the_copy_job_never_names_where_the_machines_destination_is(workspaces, client, env, rclone,  # noqa: F811
+                                                                          fail):
+    """The review of 06f5dc1 (slice 2): the job of the copy of a workspace's backup to the machine's destination
+    logged rclone's command line (the folder) and its output (the host, the user); every line said as «a destination
+    of the server», failed or not."""
+    settings = env["settings"]
+    user = "vaultkeeper"
+    dest = destinations.parse_destination(NAME, {
+        "kind": "sftp", "path": "copies/odoo", "settings": {"host": str(rclone["root"]), "user": user, "pass": SECRET},
+        "key": pullcrypto.new_key()})
+    _default(settings, dest)
+    _chatty(rclone, fail)
+    resp = await client.post("/servers/srv/production/backup", headers=POST, data={})
+    assert resp.status_code in (200, 303), resp.text
+    made = next(j for j in client.app.state.jobs.recent(20) if j.title.startswith("Backup") and "srv/production" in j.instances)
+    done = await wait_job(client, made.id)
+    copy = await wait_job(client, done["result"]["offsite_jobs"][0])
+    assert copy["status"] == ("failed" if fail else "success"), copy["lines"]
+    assert any(destinations.OF_THE_SERVER in line for line in copy["lines"] if "sftp://" in line), copy["lines"]
+    raw = (await client.get(f"/api/jobs/{copy['id']}", headers=basic("mario"))).text
+    for word in (NAME, "copies/odoo", user, str(rclone["root"]), SECRET):
+        assert word not in raw, (word, raw[:600])

@@ -127,12 +127,16 @@ async def run(
     env: dict | None = None,
     stdin=None,
     stdout=None,
+    redact: Callable[[str], str] | None = None,
 ) -> int:
     """Run a command, streaming its output into the job log. stdin: an open
     file it reads; stdout: an open file for its output, and then only its
-    errors reach the log."""
+    errors reach the log. redact: what the log says of each line, the command's
+    and every one it prints (an off-site copy of a workspace's backup to the
+    machine's destination: where that is never reaches the workspace's people)."""
+    said = redact or (lambda text: text)
     shown, cwd = cwd, _cwd(cmd, cwd)
-    job.log(f"$ {shlex.join(str(c) for c in cmd)}" + (f"   (in {shown})" if shown else ""))
+    job.log(said(f"$ {shlex.join(str(c) for c in cmd)}" + (f"   (in {shown})" if shown else "")))
     try:
         proc = await asyncio.create_subprocess_exec(
             *[str(c) for c in cmd],
@@ -151,7 +155,7 @@ async def run(
 
     async def stream() -> int:
         async for raw in output:
-            job.log(raw.decode(errors="replace").rstrip("\n"))
+            job.log(said(raw.decode(errors="replace").rstrip("\n")))
         return await proc.wait()
 
     try:
