@@ -7,6 +7,7 @@ function for the page, the REST API and MCP, and the workspace's people never
 reading the machine's shared PostgreSQL."""
 
 import json
+import os
 import re
 import time
 from collections import deque
@@ -527,9 +528,24 @@ def test_the_pruning_never_takes_a_folder_a_write_has_just_made(tmp_path):
     role = tmp_path / "srv" / "production"
     with im._WRITING:  # a write between its mkdir and its file
         role.mkdir(parents=True)
+        os.utime(role, (time.time() - 2 * 86400,) * 2)
         pruning = threading.Thread(target=history.prune_all)
         pruning.start()
         pruning.join(0.3)
         assert role.is_dir()
     pruning.join(5)
     assert not pruning.is_alive() and not role.exists()
+
+
+def test_the_pruning_keeps_a_folder_made_today(tmp_path):
+    """The log's cursor, the space, the mail and the profiler write their files in a role's folder without the
+    history's lock (instancelog.save_cursor, instancespace._write, instancemail.save, instanceprofile.save): an empty
+    folder made in the last day is one of theirs about to be written, and stays; an older empty one goes, and a
+    folder that changes meanwhile never stops the others."""
+    history = InstanceHistory(tmp_path)
+    fresh, old = tmp_path / "new" / "production", tmp_path / "gone" / "production"
+    fresh.mkdir(parents=True)
+    old.mkdir(parents=True)
+    os.utime(old, (time.time() - 2 * 86400,) * 2)
+    history.prune_all()
+    assert fresh.is_dir() and not old.exists() and not old.parent.exists()

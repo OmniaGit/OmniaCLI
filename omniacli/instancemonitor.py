@@ -288,17 +288,28 @@ class InstanceHistory:
                     roles = [p for p in server.iterdir() if p.is_dir()]
                 except OSError:
                     continue
+                emptied = False
                 for role in roles:
                     try:
                         self.prune(f"{server.name}/{role.name}", now)
                     except ValueError:
                         continue
-                    # a role whose days all went: its folder goes too
-                    if not any(role.iterdir()):
-                        role.rmdir()
-                        self._last.pop(f"{server.name}/{role.name}", None)
-                if not any(server.iterdir()):
-                    server.rmdir()
+                    # a role whose days all went: its folder goes too, unless it was made in the last day (the log's
+                    # cursor, the space, the mail and the profiler write there without this lock: an empty folder of
+                    # today is one of theirs about to be written); a folder that changes meanwhile stops no other
+                    try:
+                        if not any(role.iterdir()) and role.stat().st_mtime < (now or time.time()) - 86400:
+                            role.rmdir()
+                            emptied = True
+                            self._last.pop(f"{server.name}/{role.name}", None)
+                    except OSError:
+                        continue
+                try:
+                    # its last role taken just now, or empty and of before today
+                    if not any(server.iterdir()) and (emptied or server.stat().st_mtime < (now or time.time()) - 86400):
+                        server.rmdir()
+                except OSError:
+                    continue
 
     def renamed(self, old: str | None, new: str | None) -> None:
         """The history follows its server: renamed old → new it moves, deleted (new None) it goes; a server made
