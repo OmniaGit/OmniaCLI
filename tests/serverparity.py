@@ -7,11 +7,13 @@ and what the person may press must be the same: the whole <main>, its buttons, t
 the switches of its scripts. Used by tests/test_central_pages.py for the roles and the scopes of AD-014;
 OMNIACLI_PARITY=1 turns it on for every test of the suite (tests/conftest.py)."""
 
+import datetime
 import json
 import re
+import types
 
 from omniacli import app as app_module
-from omniacli import centralpages, clock
+from omniacli import centralpages, clock, jobs
 
 # names of secrets a model of a page never carries (AD-017 §8.1)
 SECRETS = ("admin_passwd", "db_password", "token", "secret", "password")
@@ -67,6 +69,18 @@ class Twice:
         monkeypatch.setattr(app_module._TEMPLATES, "TemplateResponse", self)
 
     def __call__(self, request, name, context=None, **kw):
+        # a running job's duration is read at each drawing (jobs.Job.duration, to now): both drawings of a page read
+        # one now, or a second passing between the model and the page tells them apart («0 s» and «1 s»)
+        frozen = datetime.datetime.now()
+        saved = jobs.datetime
+        jobs.datetime = types.SimpleNamespace(datetime=type("Frozen", (datetime.datetime,), {
+            "now": classmethod(lambda cls, tz=None: frozen if tz is None else frozen.astimezone(tz))}))
+        try:
+            return self.draw(request, name, context, **kw)
+        finally:
+            jobs.datetime = saved
+
+    def draw(self, request, name, context=None, **kw):
         if name == "moved_away.html" and not isinstance((context or {}).get("server"), centralpages.Fields):
             # the page of a move (class D): drawn the same from its small model (what /api/pages/server answers)
             text = json.dumps(centralpages.plain(context))
