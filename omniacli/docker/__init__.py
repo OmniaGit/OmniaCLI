@@ -66,6 +66,7 @@ from ..plugin_api import (
     backup_into,
     capture,
     catches_mail,
+    compose_containers,
     instance_off,
     login_answer,
     pip_lines,
@@ -97,6 +98,10 @@ OPENERP_MAJOR = 6
 # the tags of the images built on the machine (stacktemplates.IMAGE_PREFIX): no registry has them
 LOCAL_IMAGES = "omniacli-local/"
 HELPER_TIMEOUT = 120
+# the state of a service without a container, and the states of one that serves nothing (a load-only restore
+# neutralized stops it for any other: running, restarting, paused, unknown)
+ABSENT = "absent"
+NOT_SERVING = ("exited", "created", ABSENT)
 # what the database knows, asked while a dialog waits
 MODULES_TIMEOUT = 15
 # a dump or a load of a big database
@@ -683,10 +688,21 @@ class DockerPlugin(ServicePlugin):
         # of) the copy in between; also when only the database is loaded, its Odoo service alone is stopped for
         # it, and started again after, when it ran
         service = opts.odoo_service
-        paused = load_only and neutralize and await self._service_runs(instance, service)
+        state = await self._service_state(instance, service) if load_only and neutralize else ABSENT
+        # closed when it cannot tell (None): stopped all the same; a crash loop (restarting) too
+        paused = state not in NOT_SERVING
+        started_again = state in ("running", "restarting")
         if paused:
-            job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; {service} "
-                    "stopped during the load when neutralized, started again after")
+            if started_again:
+                job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; {service} "
+                        "stopped during the load when neutralized, started again after")
+            elif state is None:
+                job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; its state "
+                        f"could not be read: {service} stopped during the load when neutralized, not started again "
+                        "after (start it if it ran)")
+            else:
+                job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; {service} "
+                        f"({state}) stopped during the load when neutralized, not started again after")
             await _helper(job, instance, "stop-service", service, timeout=HELPER_TIMEOUT)
         elif load_only:
             job.log(f"--- only the database is loaded: {instance.key} is not stopped, updated or restarted")
@@ -707,7 +723,7 @@ class DockerPlugin(ServicePlugin):
                 job.log(f"{instance.key}" + ("" if load_only else " is left stopped")
                         + ": its database may be missing or half restored")
             raise
-        if paused:
+        if paused and started_again:
             try:
                 await _helper(job, instance, "start-service", service, timeout=HELPER_TIMEOUT)
             except JobFailed as exc:
@@ -719,19 +735,19 @@ class DockerPlugin(ServicePlugin):
             return
         await start(job, instance)
 
-    async def _service_runs(self, instance: Instance, service: str) -> bool:
-        """Whether the container of the project's service runs (compose-helper state)."""
+    async def _service_state(self, instance: Instance, service: str) -> str | None:
+        """The State docker gives the container of the project's service (running, restarting, exited...;
+        ABSENT when it has none), read by compose-helper state as ops.compose_containers reads it (both formats
+        of docker compose); None when it cannot be read."""
         code, out = await capture(instance.restart.command("state"), timeout=HELPER_TIMEOUT)
-        if code:
-            raise JobFailed(f"the state of {instance.key} cannot be read: {out.strip()[-300:]}")
-        for line in out.splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue  # a warning of docker compose
-            if isinstance(row, dict) and row.get("Service") == service and row.get("State") == "running":
-                return True
-        return False
+        containers = None if code else compose_containers(out)
+        if containers is None:
+            return None
+        states = [str(c.get("State") or "") for c in containers if c.get("Service") == service]
+        if not states:
+            return ABSENT
+        # more than one container of it (scaled): the one that serves most
+        return next((s for s in ("running", "restarting") if s in states), states[0])
 
     # --- the pages ---------------------------------------------------------
 

@@ -70,6 +70,8 @@ backup_before_update = _ops.backup_before_update
 start = _ops.start
 stop = _ops.stop
 service_state = _ops.service_state
+# the containers of compose-helper state (docker compose ps -a --format json, both of its formats); None: unread
+compose_containers = _ops.compose_containers
 # a plain SQL dump of pg_dump, for a plugin with restores_sql: whether a
 # backup's name is one, and why a file is not one (None: it is)
 is_sql_dump = _sqldump.is_dump_name
@@ -78,7 +80,7 @@ sql_dump_problem = _sqldump.problem
 __all__ = [
     "PLUGIN_API", "ENTRY_POINT_GROUP", "ServicePlugin", "Check", "ERROR", "WARNING",
     "ConfigError", "Instance", "Repository", "Server", "Job", "JobFailed",
-    "run", "capture", "as_user", "backup_into", "backup_before_update", "restart", "start", "stop", "service_state", "base_env", "system_user",
+    "run", "capture", "as_user", "backup_into", "backup_before_update", "restart", "start", "stop", "service_state", "compose_containers", "base_env", "system_user",
     "ROLES", "SERVER_NAME", "USER_NAME", "Field", "FormButton", "Action", "ActionRefused", "Host",
     "Discovered", "COMPOSE_TOOLS", "login_answer", "UPDATE_TOOLTIP",
     "is_sql_dump", "sql_dump_problem",

@@ -485,11 +485,10 @@ async def service_state(instance: Instance) -> str | None:
     return props.get("ActiveState") or None
 
 
-def compose_state(ps_json: str) -> str | None:
-    """From docker compose ps -a --format json (one object per line; an
-    array before Compose 2.21), among the warnings docker compose may write
-    with it: active when every container runs, inactive when none does or
-    there is none, partial otherwise; None when it cannot be read."""
+def compose_containers(ps_json: str) -> list[dict] | None:
+    """The containers of docker compose ps -a --format json (one object per
+    line; an array before Compose 2.21), among the warnings docker compose
+    may write with it; None when it cannot be read."""
     containers = []
     try:
         for line in ps_json.splitlines():
@@ -498,9 +497,19 @@ def compose_state(ps_json: str) -> str | None:
                 containers += json.loads(line)
             elif line.startswith("{"):
                 containers.append(json.loads(line))
-        running = [c.get("State") == "running" for c in containers]
-    except (ValueError, AttributeError):
+    except ValueError:
         return None
+    return containers if all(isinstance(c, dict) for c in containers) else None
+
+
+def compose_state(ps_json: str) -> str | None:
+    """From docker compose ps -a --format json (compose_containers): active
+    when every container runs, inactive when none does or there is none,
+    partial otherwise; None when it cannot be read."""
+    containers = compose_containers(ps_json)
+    if containers is None:
+        return None
+    running = [c.get("State") == "running" for c in containers]
     if running and all(running):
         return "active"
     return "partial" if any(running) else "inactive"
