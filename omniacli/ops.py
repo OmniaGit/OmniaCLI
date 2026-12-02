@@ -82,6 +82,13 @@ def _program(cmd: list) -> str:
             args = args[2:] if args[0] == "-u" else args[1:]
     if not args:
         return "sudo"
+    if Path(args[0]).name == "env":
+        # a fenced git command (config.git_command): env, its -u NAME and NAME=value, then git
+        args = args[1:]
+        while args and (args[0] == "-u" or "=" in args[0]):
+            args = args[2:] if args[0] == "-u" else args[1:]
+        if not args:
+            return "env"
     name = Path(args[0]).name
     if name == "omniacli":
         # a root helper: its action too ("omniacli compose-helper next-start"), not only "omniacli"; the compose

@@ -352,7 +352,7 @@ async def test_a_token_clones_with_its_own_credentials_only(instance, client, en
     for options in seen:
         text = " ".join(options)
         assert options[:2] == ("-c", "credential.helper=") and "credential.helper=store --file=" in text, options
-        assert "protocol.ssh.allow=never" in text and "core.sshCommand" not in text and "insteadOf" not in text
+        assert "protocol.allow=never" in text and "core.sshCommand" not in text and "insteadOf" not in text
     # no credentials of its own: none at all, never the machine's
     gitcredentials.save(settings.credentials_file, {})
     seen.clear()
@@ -405,7 +405,7 @@ async def test_a_token_never_clones_with_the_machines_git_credentials(instance, 
 # --- the re-review of b9f1333..decf3ac ------------------------------------------------------------------------
 
 
-def test_a_fenced_repository_and_its_git_commands():
+def test_a_fenced_repository_and_its_git_commands(env):
     """A repository a token added keeps its fence in the servers file, and every git command on it runs without the
     machine's git configuration (global, system, HOME, askpass) and with https only (no git://, http://, ssh)."""
     from pathlib import Path
@@ -427,11 +427,9 @@ def test_a_fenced_repository_and_its_git_commands():
         assert f"-c {option}" in text, argv
     assert Repository("custom", Path("/x"), "17.0").git("fetch") == ["git", "fetch"]
     # kept in the servers file; an ordinary row as it was
-    data = {"type": "odoo", "status": "active", "production": {
-        "database": "db", "http_port": 8069, "restart": {"type": "systemd", "service": "odoo"},
-        "repositories": [{"name": "custom", "path": "/x", "branch": "17.0", "fenced": True},
-                         {"name": "other", "path": "/y", "branch": "17.0"}]}}
-    server = parse_servers({"s": data}, None)["s"]
+    data = server_to_dict(env["settings"].servers["srv"])
+    data["production"]["repositories"][0]["fenced"] = True
+    server = parse_servers({"srv": data}, env["settings"].logs_dir)["srv"]
     assert [r.fenced for r in server.production.repositories] == [True, False]
     rows = server_to_dict(server)["production"]["repositories"]
     assert rows[0].get("fenced") is True and "fenced" not in rows[1]

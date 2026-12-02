@@ -50,6 +50,8 @@ from urllib.parse import quote
 
 import yaml
 
+from .config import GIT_FENCE
+
 HOST = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?")
 USERNAME = re.compile(r"[^\s:@/]{1,200}")
 TOKEN = re.compile(r"\S{1,1000}")
@@ -359,16 +361,17 @@ def options_for(settings, server: str, url: str | None = None) -> tuple[str, ...
     return _options(settings, server, creds, store, url)
 
 
-# what a token's clone switches off first: the machine's own git helpers (its user's ~/.git-credentials, a system
-# helper) and every way to ssh (the machine's git key and the deploy keys are kept by address, for every workspace;
-# a submodule over ssh included)
-FENCE = ("-c", "credential.helper=", "-c", "protocol.ssh.allow=never", "-c", "protocol.ext.allow=never")
+def _fenced(creds: dict, store: Path | None) -> tuple[str, ...]:
+    """config.GIT_FENCE, then the store of the server's own credentials when it has any."""
+    return (*GIT_FENCE, *(git_options(store, creds, rewrite=False) if creds and store is not None else ()))
 
 
 def fenced_options(settings, server: str) -> tuple[str, ...]:
-    """The git options of a clone a token asks: the instance's or its workspace's own credentials only (their
-    store), or none at all (a public repository); never what the machine holds for other customers (options_for
-    falls back to the machine's git and adds the machine's keys)."""
+    """The git options of a repository a token added, its clone and every later command (config.Repository.fenced):
+    the instance's or its workspace's own credentials only (their store), or none at all (a public repository);
+    never what the machine holds for other customers (options_for falls back to the machine's git and adds the
+    machine's keys, kept by address for every workspace). config.git_command runs them without the machine's git
+    configuration."""
     creds = {}
     if settings.credentials_file is not None:
         try:
@@ -376,14 +379,15 @@ def fenced_options(settings, server: str) -> tuple[str, ...]:
         except CredentialError:
             creds = {}
     store = write_store(store_dir(settings.credentials_file), server, creds) if creds else None
-    return (*FENCE, *(git_options(store, creds, rewrite=False) if store is not None else ()))
+    return _fenced(creds, store)
 
 
 def bind(settings) -> None:
     """Every repository of every server gets the git options of its server's
     credentials (none: the machine's git) and of its address (its keys over
     ssh, read from its .git/config); the store files of servers that have
-    none any more are removed."""
+    none any more are removed. A fenced repository (a token's) its own
+    credentials only (fenced_options)."""
     if settings.credentials_file is None:
         return
     try:
@@ -400,7 +404,8 @@ def bind(settings) -> None:
             kept.add(store.name)
         for inst in (server.production, server.test):
             for repo in (inst.repositories if inst is not None else []):
-                repo.git_options = _options(settings, name, creds, store, remote_url(repo.path, repo.remote))
+                repo.git_options = (_fenced(creds, store) if repo.fenced
+                                    else _options(settings, name, creds, store, remote_url(repo.path, repo.remote)))
     if folder.is_dir():
         for stale in folder.glob("server-*.store"):
             if stale.name not in kept:

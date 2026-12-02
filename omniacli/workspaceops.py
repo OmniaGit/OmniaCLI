@@ -452,14 +452,20 @@ CLONE_TIMEOUT = 1800
 
 def redacted(url: str) -> str:
     """An address as it can be said back: what is before its last @ (a user, a password, a token, whatever the
-    scheme) replaced by …, but the git@ of ssh (git@host:org/repo.git, ssh://git@host/...)."""
+    scheme) replaced by …, but the git@ of ssh (git@host:org/repo.git, ssh://git@host/...); a query or a fragment
+    (?access_token=…) cut to …; an address with %-escapes (a user or a token escaped) said by its scheme only."""
     scheme, sep, rest = url.partition("://")
     prefix = scheme + sep if sep else ""
     rest = rest if sep else url
+    if "%" in rest:
+        return f"{prefix}…"
+    cut = min((i for i in (rest.find("?"), rest.find("#")) if i >= 0), default=-1)
+    tail = "…" if cut >= 0 else ""
+    rest = rest[:cut] if cut >= 0 else rest
     user, at, after = rest.rpartition("@")
-    if not at or user == "git":
-        return url
-    return f"{prefix}…@{after}"
+    if at and user != "git":
+        rest = f"…@{after}"
+    return f"{prefix}{rest}{tail}"
 
 
 def check_repository(name: str, url: str, branch: str) -> None:
@@ -605,8 +611,9 @@ async def clone(job: Job, ws: Workspace, instance: str, role: str, name: str, ur
     job.log(f"--- clone {url} ({branch}) into {target}")
     first = len(job.lines)
     try:
-        await run(job, ["git", *git_options, "clone", "--branch", branch, "--recurse-submodules", "--", url,
-                        str(target)], timeout=CLONE_TIMEOUT)
+        # fenced options (a token's, gitcredentials.fenced_options): without the machine's git configuration
+        await run(job, [*config.git_command(git_options), "clone", "--branch", branch, "--recurse-submodules", "--",
+                        url, str(target)], timeout=CLONE_TIMEOUT)
     except JobFailed:
         if target.exists():
             _remove_tree(target)

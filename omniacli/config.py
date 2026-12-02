@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -71,10 +72,43 @@ class Repository:
     # the -c options of the server's git credentials (gitcredentials.bind),
     # given to every git command on it; not saved
     git_options: tuple = field(default=(), compare=False, repr=False)
+    # added by a token (add_repository): every git command on it fenced from what the machine holds (git_fenced)
+    fenced: bool = False
 
     def git(self, *args: str) -> list[str]:
-        """A git command on this repository, with its server's credentials."""
-        return ["git", *self.git_options, *args]
+        """A git command on this repository, with its server's credentials; a fenced one's with its own only."""
+        if not self.fenced:
+            return ["git", *self.git_options, *args]
+        options = tuple(self.git_options)
+        return [*git_command((*GIT_FENCE, *options) if options[:len(GIT_FENCE)] != GIT_FENCE else options), *args]
+
+
+# the -c options a fenced git command starts with (a repository a token added, its clone included): none of the
+# machine's credential helpers, https only (no ssh with the machine's keys, no git:// nor http://, a submodule's
+# included); a local path only when named on the command itself (protocol.file.allow=user: never a submodule's)
+GIT_FENCE = ("-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+             "-c", "protocol.file.allow=user")
+# what a fenced git command takes from its environment: nothing of the machine's git configuration nor its askpass
+_FENCE_UNSET = ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_COUNT", "XDG_CONFIG_HOME")
+_fence_home: list[Path] = []
+
+
+def fence_home() -> Path:
+    """An empty folder of this process, the HOME of a fenced git command (no ~/.gitconfig, ~/.netrc, ~/.ssh)."""
+    if not _fence_home or not _fence_home[0].is_dir() or any(_fence_home[0].iterdir()):
+        _fence_home[:] = [Path(tempfile.mkdtemp(prefix="omniacli-git-fence-"))]
+    return _fence_home[0]
+
+
+def git_command(options: tuple) -> list[str]:
+    """git with options; options that start with GIT_FENCE: run under env without the machine's git configuration
+    (global, system), with an empty HOME, without its askpass."""
+    if tuple(options[:len(GIT_FENCE)]) != GIT_FENCE:
+        return ["git", *options]
+    unset = [a for name in _FENCE_UNSET for a in ("-u", name)]
+    return ["env", *unset, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", f"HOME={fence_home()}",
+            "git", *options]
 
 
 @dataclass
@@ -588,6 +622,7 @@ def _parse_instance(server: str, role: str, data: dict, logs_dir: Path | None, p
                 path=Path(_require(repo, "path", rwhere)),
                 branch=str(_require(repo, "branch", rwhere)),
                 remote=str(repo.get("remote", "origin")),
+                fenced=repo.get("fenced") is True,
             )
         )
     names = [r.name for r in repositories]
@@ -801,7 +836,8 @@ def instance_to_dict(instance: Instance) -> dict:
         },
         "auto_update": {"enabled": auto.enabled, "interval_minutes": auto.interval_minutes},
         "repositories": [
-            {"name": r.name, "path": str(r.path), "remote": r.remote, "branch": r.branch}
+            {"name": r.name, "path": str(r.path), "remote": r.remote, "branch": r.branch,
+             **({"fenced": True} if r.fenced else {})}
             for r in instance.repositories
         ],
     }

@@ -8399,8 +8399,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if repo is None:
                 job.log(f"--- [{theirs.name}] not in {server}: cloned as in {parent}")
                 url = await ops.git(theirs, "remote", "get-url", theirs.remote)
+                # a token's repository (fenced) stays fenced in the staging
+                options = (gitcredentials.fenced_options(settings, server) if theirs.fenced
+                           else gitcredentials.options_for(settings, server, url))
                 path = await workspaceops.clone(job, ws, instance, "production", theirs.name, url, theirs.branch,
-                                                gitcredentials.options_for(settings, server, url))
+                                                options)
                 repo = dataclasses.replace(theirs, path=path, remote="origin")
                 added.append(theirs.name)
             job.log(f"--- [{repo.name}] to {commit[:10]} of {parent} ({theirs.branch})")
@@ -8411,7 +8414,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             await ops.run(job, repo.git("fetch", str(theirs.path), "+HEAD:refs/omniacli/production"), cwd=repo.path)
             await ops.run(job, repo.git("checkout", "--force", "-B", theirs.branch, commit), cwd=repo.path)
             await ops.update_submodules(job, dataclasses.replace(repo, branch=theirs.branch))
-            rows.append({"name": repo.name, "path": str(repo.path), "branch": theirs.branch, "remote": repo.remote})
+            rows.append({"name": repo.name, "path": str(repo.path), "branch": theirs.branch, "remote": repo.remote,
+                         **({"fenced": True} if theirs.fenced or repo.fenced else {})})
         gone = [r for name, r in mine.items() if name not in {t.name for t in prod.repositories}]
         # the modules uploaded as a .zip, as the production has them
         copy_uploads(job, parent, server)
@@ -10076,7 +10080,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return name, name[len(prefix):]
 
     def repository_rows(repos) -> list[dict]:
-        return [{"name": r.name, "path": str(r.path), "branch": r.branch, "remote": r.remote} for r in repos]
+        # a token's repository keeps its fence (config.Repository.fenced)
+        return [{"name": r.name, "path": str(r.path), "branch": r.branch, "remote": r.remote,
+                 **({"fenced": True} if r.fenced else {})} for r in repos]
 
     async def set_repositories(name: str, repositories: dict[str, list[dict]]):
         """The repositories of the roles in the servers file; the server as it is then."""
@@ -10136,7 +10142,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await workspaceops.write_conf(job, ws, instance, role,
                                               [*(r.name for r in current[role]), *(w[0] for w in wanted)])
             done = await set_repositories(name, {role: [*repository_rows(current[role]), *(
-                {"name": repo, "path": str(cloned[role][repo]), "branch": branches[role], "remote": "origin"}
+                {"name": repo, "path": str(cloned[role][repo]), "branch": branches[role], "remote": "origin",
+                 # a token's: every later git command on it fenced too (pull, fetch, submodules, a branch switch)
+                 **({"fenced": True} if fenced else {})}
                 for repo, _, branches in wanted)] for role in roles})
         except BaseException:
             for role in roles:
@@ -10192,8 +10200,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             url = str(one.get("url") or "").strip()
             if workspaceops.redacted(url) != url:
                 # a user, a password or a token in it, whatever the scheme: never said back
-                raise ActionRefused("The address has a user or a token in it: give it with no user or token in it "
-                                    "(https://host/org/repo.git); they are the workspace's git credentials")
+                raise ActionRefused("The address has a user, a token, a query or %-escapes in it: give it with no "
+                                    "user or token in it (https://host/org/repo.git); they are the workspace's git "
+                                    "credentials")
             # no name given: the repository's own (…/OCA/web.git → web)
             repo = str(one.get("name") or "").strip() or re.split(r"[/:]", url.rstrip("/"))[-1].removesuffix(".git")
             given = str(one.get("branch") or one.get("production_branch") or "").strip()
