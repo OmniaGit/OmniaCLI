@@ -237,6 +237,7 @@ def heads(env) -> dict:
             for r, i in srv.instances.items()}
 
 
+@pytest.mark.usefixtures("local_remotes")
 async def test_switch_test_branch_by_mcp(workspaces, client, env, tmp_path):  # noqa: F811
     sha = feature_branch(env, tmp_path)
     before = heads(env)
@@ -266,6 +267,7 @@ async def test_switch_test_branch_by_mcp(workspaces, client, env, tmp_path):  # 
     assert sum(e["detail"] == "tools/call switch_test_branch" for e in client.app.state.access_log.recent()) >= 4
 
 
+@pytest.mark.usefixtures("local_remotes")
 async def test_switch_test_branch_by_rest(workspaces, client, env, tmp_path):  # noqa: F811
     sha = feature_branch(env, tmp_path)
     before = heads(env)
@@ -411,6 +413,7 @@ async def test_copy_production_to_test_the_action_role_and_ci(workspaces, client
     assert calls(env) == []
 
 
+@pytest.mark.usefixtures("local_remotes")
 async def test_switch_test_branch_stops_and_starts_test(workspaces, client, env, tmp_path):  # noqa: F811
     """As the Update dialog (ops.while_stopped): the code moved, its modules updated, test restarted (a type that
     stops serving: stopped before, started after); production never."""
@@ -440,6 +443,7 @@ async def test_switch_test_branch_never_on_production_git_dir(workspaces, client
     assert sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=prod_addons.path) == before
 
 
+@pytest.mark.usefixtures("local_remotes")
 async def test_switch_test_branch_keeps_what_changed_while_it_waited(workspaces, client, env, tmp_path):  # noqa: F811
     """The rows written are test's as they are when the job runs: a change made while it waited is kept."""
     feature_branch(env, tmp_path)

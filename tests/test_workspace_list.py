@@ -247,6 +247,7 @@ async def test_log_in_as_row_by_row(workspaces, client, env, monkeypatch):  # no
     assert 'id="login-as-dialog"' in page and "function actionsCell" in page and 'class="hide-sm"></th>' in page
 
 
+@pytest.mark.usefixtures("local_remotes")
 async def test_the_state_of_each_repository(workspaces, client, env):  # noqa: F811
     """The Code table of the Modules tab (Carlo, 23/11/2026): a State per repository, from the pull dialog's
     route, read when the tab opens: up to date, the commits to bring with the first one's subject, not read."""

@@ -343,7 +343,7 @@ async def test_a_token_clones_with_its_own_credentials_only(instance, client, en
     admin = await token_headers(client, "boss", "admin")
     for url in ("git@github.com:beta/private.git", "ssh://git@github.com/beta/private.git"):
         refused = await call(client, "add_repository", headers=admin, **good(confirm="acme-main", url=url))
-        assert "over https" in refused["error"], refused
+        assert "no key of its own" in refused["error"], refused
     assert seen == [] and untouched(instance)
     # https with the workspace's credentials (github.com): its store, the machine's helpers and ssh switched off
     answer = await call(client, "add_repository", headers=admin, **good(confirm="acme-main", wait_seconds=30))
@@ -352,7 +352,7 @@ async def test_a_token_clones_with_its_own_credentials_only(instance, client, en
     for options in seen:
         text = " ".join(options)
         assert options[:2] == ("-c", "credential.helper=") and "credential.helper=store --file=" in text, options
-        assert "protocol.ssh.allow=never" in text and "core.sshCommand" not in text and "insteadOf" not in text
+        assert "protocol.allow=never" in text and "core.sshCommand" not in text
     # no credentials of its own: none at all, never the machine's
     gitcredentials.save(settings.credentials_file, {})
     seen.clear()
@@ -360,12 +360,11 @@ async def test_a_token_clones_with_its_own_credentials_only(instance, client, en
         confirm="acme-main", name="public", url="https://github.com/OCA/web.git", wait_seconds=30))
     assert answer["status"] == "success", answer
     assert seen and all(o[:2] == ("-c", "credential.helper=") and "store" not in " ".join(o) for o in seen), seen
-    # the dialog: a person's, as before (ssh with the keys of the Addons tab)
+    # the dialog the same (Carlo, 02/12/2026: «chiudi per tutti»): no key of the workspace's own, no ssh
     seen.clear()
     resp = await client.post("/api/workspaces/acme/repositories/add", headers=post_as("mario"), json={
         "server": "acme-main", "url": "git@github.com:beta/private.git", "branch": "17.0", "name": "private"})
-    job = await wait_job(client, resp.json()["job"])
-    assert job["status"] == "success" and any("core.sshCommand" in " ".join(o) for o in seen), (job, seen)
+    assert resp.status_code == 400 and "no key of its own" in resp.text and seen == [], resp.text
 
 
 @pytest.mark.skipif(not available(), reason="git http-backend is not installed")
@@ -400,4 +399,138 @@ async def test_a_token_never_clones_with_the_machines_git_credentials(instance, 
     assert asked and not any(ok for _, ok in asked), asked
     assert settings.servers["acme-main"].production.repositories == []
     assert SECRET not in str(answer) and SECRET not in str(log)
+
+
+# --- the re-review of b9f1333..decf3ac ------------------------------------------------------------------------
+
+
+def test_a_fenced_repository_and_its_git_commands(env):
+    """A repository a token added keeps its fence in the servers file, and every git command on it runs without the
+    machine's git configuration (global, system, HOME, askpass) and with https only (no git://, http://, ssh)."""
+    from pathlib import Path
+
+    from omniacli.config import Repository, parse_servers, server_to_dict
+
+    repo = Repository("custom", Path("/x"), "17.0", fenced=True)
+    argv = repo.git("fetch", "origin")
+    assert argv[0] == "env" and argv[-2:] == ["fetch", "origin"]
+    head = argv[:argv.index("git")]
+    for item in ("GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"):
+        assert item in head, argv
+    home = next(a for a in head if a.startswith("HOME="))[5:]
+    assert Path(home).is_dir() and not any(Path(home).iterdir())
+    for name in ("GIT_ASKPASS", "SSH_ASKPASS"):
+        assert head[head.index(name) - 1] == "-u", argv
+    text = " ".join(argv[argv.index("git"):])
+    for option in ("credential.helper=", "protocol.allow=never", "protocol.https.allow=always"):
+        assert f"-c {option}" in text, argv
+    assert Repository("custom", Path("/x"), "17.0").git("fetch") == ["git", "fetch"]
+    # kept in the servers file; an ordinary row as it was
+    data = server_to_dict(env["settings"].servers["srv"])
+    data["production"]["repositories"][0]["fenced"] = True
+    server = parse_servers({"srv": data}, env["settings"].logs_dir)["srv"]
+    assert [r.fenced for r in server.production.repositories] == [True, False]
+    rows = server_to_dict(server)["production"]["repositories"]
+    assert rows[0].get("fenced") is True and "fenced" not in rows[1]
+
+
+async def test_a_tokens_repository_stays_fenced(instance, client, env):
+    """Saved fenced, both roles; bind gives it its own credentials only, even with the machine's keys there; a
+    repository of the dialog as before."""
+    settings = instance["settings"]
+    for key in (gitcredentials.git_key(settings.credentials_file),
+                gitcredentials.deploy_key(settings.credentials_file, "git@github.com:acme/odoo-custom.git")):
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text("key")
+    admin = await token_headers(client, "boss", "admin")
+    answer = await call(client, "add_repository", headers=admin, **good(confirm="acme-main", wait_seconds=30))
+    assert answer["status"] == "success", answer
+    resp = await client.post("/api/workspaces/acme/repositories/add", headers=post_as("mario"), json={
+        "server": "acme-main", "url": URL.replace("odoo-custom", "mine"), "branch": "17.0", "name": "mine"})
+    assert (await wait_job(client, resp.json()["job"]))["status"] == "success"
+    gitcredentials.bind(settings)
+    server = settings.servers["acme-main"]
+    for inst in (server.production, server.test):
+        tokens, person = inst.repository("custom"), inst.repository("mine")
+        assert tokens.fenced and not person.fenced
+        text = " ".join(tokens.git_options)
+        assert tokens.git_options[:2] == ("-c", "credential.helper=") and "protocol.allow=never" in text
+        assert "core.sshCommand" not in text and str(gitcredentials.git_key(settings.credentials_file)) not in text
+        assert "core.sshCommand" not in " ".join(tokens.git("pull"))
+    saved = settings.servers_file.read_text()
+    assert saved.count("fenced: true") == 2, saved
+
+
+@pytest.mark.skipif(not available(), reason="git http-backend is not installed")
+async def test_a_later_submodule_of_a_tokens_repository_gets_no_machine_credential(instance, client, env, tmp_path,
+                                                                                   monkeypatch):
+    """The token adds its own public repository, then pushes a .gitmodules pointing at another customer's private
+    repository that only the machine's git configuration reads; update_test pulls it: the submodule is not cloned and
+    the git server never sees the machine's credential."""
+    settings = instance["settings"]
+    gitcredentials.save(settings.credentials_file, {})
+    root = tmp_path / "git-root"
+    seed = tmp_path / "seed"
+    for path in ("acme/custom.git", "beta/private.git"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        sh("git", "init", "-q", "--bare", "-b", "17.0", str(root / path))
+    sh("git", "clone", "-q", str(root / "beta" / "private.git"), str(tmp_path / "private-seed"))
+    commit(tmp_path / "private-seed", "secret.py", "", "another customer's")
+    sh("git", "push", "-q", "origin", "HEAD:17.0", cwd=tmp_path / "private-seed")
+    sh("git", "clone", "-q", str(root / "acme" / "custom.git"), str(seed))
+    commit(seed, "__init__.py", "", "public")
+    sh("git", "push", "-q", "origin", "HEAD:17.0", cwd=seed)
+    monkeypatch.setattr(workspaceops, "clone", REAL_CLONE)
+    with GitServer(root, tmp_path / "certs", "integrator", SECRET, public=("acme/",)) as git:
+        machine = tmp_path / "machine-git-credentials"
+        machine.write_text(f"https://integrator:{SECRET}@{git.host}\n")
+        machine.chmod(0o600)
+        config = tmp_path / "machine-gitconfig"
+        config.write_text(f"[credential]\n\thelper = store --file={machine}\n")
+        monkeypatch.setitem(ops._ENV, "GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setitem(ops._ENV, "GIT_SSL_CAINFO", str(git.ca))
+        admin = await token_headers(client, "boss", "admin")
+        answer = await call(client, "add_repository", headers=admin, server_name="acme-main",
+                            url=git.url("acme/custom.git"), branch="17.0", confirm="acme-main", wait_seconds=60)
+        assert answer["status"] == "success", answer
+        # then a submodule of another customer's private repository
+        (seed / ".gitmodules").write_text(f'[submodule "private"]\n\tpath = private\n\turl = {git.url("beta/private.git")}\n')
+        private_sha = sh("git", "rev-parse", "HEAD", cwd=tmp_path / "private-seed")
+        sh("git", "update-index", "--add", "--cacheinfo", f"160000,{private_sha},private", cwd=seed)
+        sh("git", "add", ".gitmodules", cwd=seed)
+        sh("git", "commit", "-q", "-m", "a submodule", cwd=seed)
+        sh("git", "push", "-q", "origin", "HEAD:17.0", cwd=seed)
+        git.asked.clear()
+        job = await call(client, "update_test", server_name="acme-main", wait_seconds=60)
+        log = await call(client, "job_log", job_id=job["id"])
+        asked = list(git.asked)
+    test = settings.servers["acme-main"].test.repository("custom")
+    assert any(path.startswith("/acme/") for path, _ in asked), asked  # the pull reached the server
+    assert any(path.startswith("/beta/") for path, _ in asked), (asked, log)  # and the submodule was tried
+    assert not any(ok for _, ok in asked), asked
+    assert not (test.path / "private" / "secret.py").exists()
+    assert SECRET not in str(job) and SECRET not in str(log)
+
+
+def test_redaction_of_a_query_and_of_escapes():
+    for url in (f"https://github.com/acme/custom.git?access_token={SECRET}",
+                f"https://github.com/acme/custom.git#{SECRET}",
+                f"https://bot%3A{SECRET}%40github.com/acme/custom.git",
+                f"https://bot:{SECRET}%40github.com/acme/custom.git"):
+        assert SECRET not in workspaceops.redacted(url), url
+        with pytest.raises(workspaceops.JobFailed) as found:
+            workspaceops.check_repository("custom", url, "17.0")
+        assert SECRET not in str(found.value), url
+
+
+async def test_no_secret_in_a_refusal_of_a_query(instance, client):
+    admin_mcp = await token_headers(client, "boss", "admin")
+    for url in (f"https://github.com/acme/custom.git?access_token={SECRET}",
+                f"https://bot:{SECRET}%40github.com/acme/custom.git"):
+        refused = await call(client, "add_repository", headers=admin_mcp, **good(confirm="acme-main", url=url))
+        assert "error" in refused and SECRET not in refused["error"], (url, refused)
+        resp = await client.post("/api/workspaces/acme/repositories/add", headers=post_as("mario"), json={
+            "server": "acme-main", "url": url, "branch": "17.0"})
+        assert resp.status_code == 400 and SECRET not in resp.text, url
+    assert untouched(instance)
 

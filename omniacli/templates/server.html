@@ -2646,7 +2646,9 @@ dialog.sd { --dialog-w: 560px; }
   // its own deploy key, with the page of the repository where it goes
   const KEYS = {deploy: {{ _("Deploy key of {url}") | tojson }}, where: {{ _("Add it in the repository: Settings › Deploy keys") | tojson }},
                 show: {{ _("Show its key") | tojson }}, showTitle: {{ _("Makes (the first time) and shows the deploy key of this repository: paste it in the repository's Settings › Deploy keys, read only") | tojson }},
-                open: {{ _("Open the deploy keys of the repository") | tojson }}, nameOne: {{ _("The name of the folder is for one address only") | tojson }}};
+                open: {{ _("Open the deploy keys of the repository") | tojson }},
+                shared: {{ _("Shared: this key, made before each workspace had its own, is used by the workspaces {names}") | tojson }},
+                sharedCount: {{ _("Shared: this key, made before each workspace had its own, is used by {count} other workspaces too") | tojson }}, nameOne: {{ _("The name of the folder is for one address only") | tojson }}};
   const sshAddress = (url) => /^(git@[A-Za-z0-9.-]+:|ssh:\/\/git@)/.test(url);
   function addonsLines() {
     return document.getElementById("addons-url").value.split(/\n/).map((l) => l.trim()).filter(Boolean);
@@ -2675,6 +2677,10 @@ dialog.sd { --dialog-w: 560px; }
           link.append(KEYS.open, " ", omniaIcon("external-link"));
           where.append(link);
         }
+        // shared: how many other workspaces; their names only to the machine's admins
+        const shared = data.shared || {};
+        if (shared.others) where.append(document.createElement("br"), shared.names
+          ? KEYS.shared.replace("{names}", shared.names.join(", ")) : KEYS.sharedCount.replace("{count}", shared.others));
         where.hidden = false;
       });
       one.append(head, show, pre, where);

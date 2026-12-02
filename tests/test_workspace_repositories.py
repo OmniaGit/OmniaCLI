@@ -222,11 +222,13 @@ async def test_a_repository_over_ssh(instance, client):
     resp = await client.post("/api/workspaces/acme/git-key", headers=post_as("mario"), json={})
     assert resp.status_code == 200, resp.text
     key = resp.json()["public_key"]
-    assert key.startswith("ssh-ed25519 ") and gitcredentials.git_key(settings.credentials_file).is_file()
+    # the workspace's own account key, never the machine's (Carlo, 02/12/2026)
+    assert key.startswith("ssh-ed25519 ") and gitcredentials.git_key(settings.credentials_file, "acme").is_file()
+    assert not gitcredentials.git_key(settings.credentials_file).exists()
     # the same key the next time
     assert (await client.post("/api/workspaces/acme/git-key", headers=post_as("mario"), json={})).json()["public_key"] == key
     options = gitcredentials.options_for(settings, "acme-main")
-    assert any(o.startswith("core.sshCommand=ssh -i ") and "IdentitiesOnly=yes" in o for o in options)
+    assert any(o.startswith("core.sshCommand=ssh -F /dev/null -i ") and "IdentitiesOnly=yes" in o for o in options)
     resp = await client.post("/api/workspaces/acme/repositories/add", headers=post_as("mario"),
                              json={"server": "acme-main", "url": "git@github.com:DueEsseTI/Common.git", "branch": "17.0"})
     job = await wait_job(client, resp.json()["job"])
@@ -272,10 +274,10 @@ async def test_each_repository_over_ssh_gets_its_own_deploy_key(instance, client
         gitcredentials.options_for = original
     assert job["status"] == "success", job["lines"]
     assert seen == ["git@github.com:DueEsseTI/Common.git"]
-    own = gitcredentials.deploy_key(settings.credentials_file, "git@github.com:DueEsseTI/Common.git")
+    own = gitcredentials.deploy_key(settings.credentials_file, "git@github.com:DueEsseTI/Common.git", "acme")
     command = next(o for o in original(settings, "acme-main", "git@github.com:DueEsseTI/Common.git")
                    if o.startswith("core.sshCommand="))
-    assert command.index(str(own)) < command.index(str(gitcredentials.git_key(settings.credentials_file)))
+    assert command.index(str(own)) < command.index(str(gitcredentials.git_key(settings.credentials_file, "acme")))
     # the add form says it: a key per repository, the machine's for an account
     page = (await client.get("/servers/acme-main", headers=post_as("mario"))).text
     assert 'id="addons-deploy"' in page and "Key is already in use" in page and "One key for all" not in page
@@ -286,6 +288,8 @@ async def test_several_repositories_in_one_job_one_restart(instance, client, mon
     production nine times in two minutes. Several in one job: one restart per
     role at the end; one that cannot be cloned is left out and said."""
     calls, settings = instance["calls"], instance["settings"]
+    # over ssh with the workspace's own key (Carlo, 02/12/2026): its account key made first
+    assert (await client.post("/api/workspaces/acme/git-key", headers=post_as("mario"), json={})).status_code == 200
     body = {"server": "acme-main", "repositories": [
         {"url": "https://github.com/OCA/web.git", "branch": "19.0"},
         {"url": "git@github.com:DueEsseTI/Common.git", "branch": "19.0"},

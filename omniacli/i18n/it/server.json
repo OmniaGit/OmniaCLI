@@ -780,6 +780,8 @@
  "Set log_level to info in Settings › Options of Odoo, and do not mute werkzeug.": "Metti log_level a info in Impostazioni › Opzioni di Odoo, e non silenziare werkzeug.",
  "Settings and repositories": "Impostazioni e repository",
  "Share": "Quota",
+ "Shared: this key, made before each workspace had its own, is used by the workspaces {names}": "Condivisa: questa chiave, creata prima che ogni workspace avesse le sue, la usano i workspace {names}",
+ "Shared: this key, made before each workspace had its own, is used by {count} other workspaces too": "Condivisa: questa chiave, creata prima che ogni workspace avesse le sue, la usano anche altri {count} workspace",
  "Show all ({n})": "Mostra tutti ({n})",
  "Show all the options": "Mostra tutte le opzioni",
  "Show its key": "Mostra la sua chiave",

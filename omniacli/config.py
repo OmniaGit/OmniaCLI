@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -71,10 +72,46 @@ class Repository:
     # the -c options of the server's git credentials (gitcredentials.bind),
     # given to every git command on it; not saved
     git_options: tuple = field(default=(), compare=False, repr=False)
+    # added by a token (add_repository): every git command on it fenced from what the machine holds (git_fenced)
+    fenced: bool = False
 
     def git(self, *args: str) -> list[str]:
-        """A git command on this repository, with its server's credentials."""
-        return ["git", *self.git_options, *args]
+        """A git command on this repository, with its server's credentials; fenced (a workspace's: its options start
+        with GIT_FENCE, gitcredentials.bind; a token's: fenced) with its own only, run by git_command."""
+        options = tuple(self.git_options)
+        if self.fenced and options[:len(GIT_FENCE)] != GIT_FENCE:
+            options = (*GIT_FENCE, *options)
+        return [*git_command(options), *args]
+
+
+# the -c options a fenced git command starts with (a workspace's repository, a token's, its clone included): none
+# of the machine's credential helpers, https only (no ssh but with the workspace's own keys, no git:// nor http://,
+# a submodule's included), and never a local path: a remote set to a folder (another customer's clone) is refused
+# too, since protocol.file.allow=user lets a configured remote through. The only fetch from a folder, the staging's
+# from its production's clone, names it with ops.LOCAL_FETCH
+GIT_FENCE = ("-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+             "-c", "protocol.file.allow=never")
+# what a fenced git command takes from its environment: nothing of the machine's git configuration nor its askpass
+_FENCE_UNSET = ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_COUNT", "XDG_CONFIG_HOME")
+_fence_home: list[Path] = []
+
+
+def fence_home() -> Path:
+    """An empty folder of this process, the HOME of a fenced git command (no ~/.gitconfig, ~/.netrc, ~/.ssh)."""
+    if not _fence_home or not _fence_home[0].is_dir() or any(_fence_home[0].iterdir()):
+        _fence_home[:] = [Path(tempfile.mkdtemp(prefix="omniacli-git-fence-"))]
+    return _fence_home[0]
+
+
+def git_command(options: tuple) -> list[str]:
+    """git with options; options that start with GIT_FENCE: run under env without the machine's git configuration
+    (global, system), with an empty HOME, without its askpass."""
+    if tuple(options[:len(GIT_FENCE)]) != GIT_FENCE:
+        return ["git", *options]
+    unset = [a for name in _FENCE_UNSET for a in ("-u", name)]
+    return ["env", *unset, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", f"HOME={fence_home()}",
+            "git", *options]
 
 
 @dataclass
@@ -271,6 +308,9 @@ class Server:
     type: str = "odoo"
     # its plugin is not installed or is disabled (error says which)
     missing_plugin: bool = False
+    # left by a workspace deleted: every git command on its repositories fenced as a workspace's (config.GIT_FENCE),
+    # whatever its rows say; never from the server form (the servers' save keeps it from the server as it was)
+    fenced: bool = False
 
     @property
     def active(self) -> bool:
@@ -588,6 +628,7 @@ def _parse_instance(server: str, role: str, data: dict, logs_dir: Path | None, p
                 path=Path(_require(repo, "path", rwhere)),
                 branch=str(_require(repo, "branch", rwhere)),
                 remote=str(repo.get("remote", "origin")),
+                fenced=repo.get("fenced") is True,
             )
         )
     names = [r.name for r in repositories]
@@ -768,7 +809,17 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
                 raise
             servers[name] = Server(name=name, instances={}, status=status, data=written,
                                    error=str(exc), type=kind)
+        if srv.get("fenced") is True:
+            mark_fenced(servers[name])
     return servers
+
+
+def mark_fenced(server: Server) -> None:
+    """A server fenced (left by a workspace deleted), and each of its repositories with it."""
+    server.fenced = True
+    for inst in server.instances.values():
+        for repo in inst.repositories:
+            repo.fenced = True
 
 
 def _parse_server(name: str, srv: dict, status: str, logs_dir: Path | None, plugin) -> Server:
@@ -801,7 +852,8 @@ def instance_to_dict(instance: Instance) -> dict:
         },
         "auto_update": {"enabled": auto.enabled, "interval_minutes": auto.interval_minutes},
         "repositories": [
-            {"name": r.name, "path": str(r.path), "remote": r.remote, "branch": r.branch}
+            {"name": r.name, "path": str(r.path), "remote": r.remote, "branch": r.branch,
+             **({"fenced": True} if r.fenced else {})}
             for r in instance.repositories
         ],
     }
@@ -829,7 +881,7 @@ def instance_to_dict(instance: Instance) -> dict:
 
 
 def server_to_dict(server: Server) -> dict:
-    data = {"status": server.status, "type": server.type}
+    data = {"status": server.status, "type": server.type, **({"fenced": True} if server.fenced else {})}
     if server.data is not None:
         data.update(server.data)
     data.update({role: instance_to_dict(i) for role, i in server.instances.items()})

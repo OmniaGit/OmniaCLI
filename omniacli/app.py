@@ -86,7 +86,7 @@ from .auth import ROLES as ACCESS_ROLES
 from .auth import WORKSPACE_ROLE, Authenticator, Principal, hash_password, hash_token, new_token, verify_password
 from .auth import unknown_password
 from . import notify
-from .config import INVITATION_HOURS, Invitation, invitations_file_of, load_invitations, save_invitations
+from .config import INVITATION_HOURS, Invitation, git_command, invitations_file_of, load_invitations, save_invitations
 from .config import (
     PUBLISHED_COMMANDS,
     PULLER_FILE_MIB,
@@ -127,6 +127,7 @@ from .config import (
     MONITOR_MINUTES_LIMITS,
     RESTART_AFTER_LIMITS,
     RESTART_EVERY_LIMITS,
+    mark_fenced,
     monitor_to_dict,
     parse_options,
     parse_publication,
@@ -749,6 +750,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # the deploys of each instance (deploys.py): a job that moved its commits, recorded by its end
     deploys_folder = deploys.folder_of(settings)
     jobs.watchers.append(deploys.Recorder(deploys_folder, instance_of_key))
+    if settings.credentials_file is not None:
+        # what a workspace deleted put aside and its removal did not finish, a deleted: scope past its days; never
+        # a reason for this panel not to start (each entry says its own failure in the log)
+        try:
+            gitcredentials.sweep(settings.credentials_file)
+        except Exception:  # noqa: BLE001 - said, not fatal: the start goes on
+            _logger.exception("the sweep of the git keys and credentials put aside failed")
     gitcredentials.bind(settings)
     updater = AutoUpdater(settings, jobs)
     async def workspace_networks() -> dict[str, list[str]]:
@@ -5422,6 +5430,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"url": f"{base}{loginas.LOGIN_PATH}?t={token}", "login": made.get("login"),
                 "seconds": loginas.TOKEN_SECONDS}
 
+    def over_fenced_folders(parsed, original) -> bool:
+        """A repository of parsed is, or sits in, a repository's folder of a server that is fenced or a workspace's
+        (another than original, the server it replaces)."""
+        roots = [repo.path.resolve() for key, srv in settings.servers.items()
+                 if key != original and (srv.fenced or settings.workspace_of(key))
+                 for inst in srv.instances.values() for repo in inst.repositories]
+        for inst in parsed.instances.values():
+            for repo in inst.repositories:
+                path = repo.path.resolve()
+                if any(path == root or root in path.parents for root in roots):
+                    return True
+        return False
+
     @app.post("/api/servers/save", dependencies=[Depends(admin)])
     async def config_save(request: Request, payload: dict = Body(...)):
         original = payload.get("original") or None
@@ -5444,6 +5465,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 parsed = parse_servers({name: server_data}, settings.logs_dir)[name]
             except (ConfigError, TypeError, ValueError, AttributeError) as exc:
                 return refuse(str(exc))
+            # the fence of the server as it was (a workspace deleted left it), and of each row by name (a token's):
+            # never from the form, which neither shows nor sends it
+            before = settings.servers.get(original) if original is not None else None
+            parsed.fenced = False
+            if before is not None:
+                for role, inst in parsed.instances.items():
+                    was = {r.name: r.fenced for r in (getattr(before, role).repositories
+                                                      if getattr(before, role) is not None else [])}
+                    for repo in inst.repositories:
+                        repo.fenced = was.get(repo.name, False)
+                if before.fenced:
+                    mark_fenced(parsed)
+            # a server over the folders of a fenced server or of a workspace's (a clone, «Clone of»): fenced too, its
+            # git never the machine's over a customer's working copies
+            if not parsed.fenced and over_fenced_folders(parsed, original):
+                mark_fenced(parsed)
             if parsed.production is not None and parsed.production.auto_update.enabled \
                     and name not in stagings.load(stagings_file):
                 return refuse(BY_HAND)
@@ -5490,6 +5527,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             parsed = parse_servers({name: server_data}, settings.logs_dir)[name]
         except (ConfigError, TypeError, ValueError, AttributeError) as exc:
             return refuse(str(exc))
+        # fenced as config_save would save it: the server as it is (a workspace deleted left it), or over the
+        # folders of a fenced server or a workspace's (a clone)
+        original = payload.get("original") or None
+        before = settings.servers.get(original or name)
+        if (before is not None and before.fenced) or over_fenced_folders(parsed, original):
+            mark_fenced(parsed)
         options = gitcredentials.options_for(settings, name)
         for inst in (parsed.production, parsed.test):
             for repo in (inst.repositories if inst is not None else []):
@@ -5544,6 +5587,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 parsed = parse_servers({name: {**data, "status": "draft"}}, settings.logs_dir)[name]
             except (TypeError, ValueError, AttributeError) as exc:
                 raise ConfigError(str(exc)) from exc
+            # over the folders of a fenced server or a workspace's: fenced (config_save's rule)
+            if over_fenced_folders(parsed, None):
+                mark_fenced(parsed)
             try:
                 await write_servers({**settings.servers, name: parsed})
             except OSError as exc:
@@ -5610,6 +5656,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 parsed = parse_servers(servers, settings.logs_dir)
             except (ConfigError, TypeError, ValueError, AttributeError) as exc:
                 return refuse(str(exc))
+            # over the folders of a fenced server or a workspace's: fenced (config_save's rule)
+            for found in parsed.values():
+                if over_fenced_folders(found, None):
+                    mark_fenced(found)
             error = await store({**settings.servers, **parsed})
             if error:
                 return error
@@ -6193,8 +6243,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                       "credentials": credential_rows(found, f"workspace:{n}")} for n in sorted(settings.workspaces)])
         return {"scopes": scopes, "error": error, "credentials_file": settings.credentials_file}
 
+    def not_deleted(kind: str):
+        """deleted: the credentials of a workspace deleted, kept for the sync of its webhooks: never a person's to
+        change or remove (only that sync, or the start after 30 days, drops them)."""
+        if kind == "deleted":
+            return refuse("The credentials of a workspace deleted are kept for the sync of its GitHub webhooks and "
+                          "go by themselves: they are not changed nor deleted by hand")
+        return None
+
     @app.post("/api/credentials/save", dependencies=[Depends(admin)])
     async def credentials_save(payload: dict = Body(...)):
+        refused = not_deleted(str(payload.get("kind") or ""))
+        if refused is not None:
+            return refused
         try:
             scope = gitcredentials.scope_of(str(payload.get("kind") or ""), str(payload.get("name") or ""))
         except gitcredentials.CredentialError as exc:
@@ -6206,6 +6267,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/api/credentials/delete", dependencies=[Depends(admin)])
     async def credentials_delete(payload: dict = Body(...)):
+        refused = not_deleted(str(payload.get("kind") or ""))
+        if refused is not None:
+            return refused
         try:
             scope = gitcredentials.scope_of(str(payload.get("kind") or ""), str(payload.get("name") or ""))
         except gitcredentials.CredentialError as exc:
@@ -6834,6 +6898,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         async with workspaces_lock:
             if new and name in settings.workspaces:
                 return refuse(f"A workspace named {name} already exists")
+            aside = (await asyncio.to_thread(gitcredentials.pending_removal, settings.credentials_file, name)
+                     if new and settings.credentials_file is not None else None)
+            if aside is not None:
+                return refuse(f"A workspace named {name} was deleted and is still being taken away (the sync of its "
+                              f"GitHub webhooks): try again when that job ends; or, if no such job runs any more, a "
+                              f"machine's admin removes {aside}")
             if not new and name not in settings.workspaces:
                 return refuse(f"No workspace {name}", status.HTTP_404_NOT_FOUND)
             data = {key: payload.get(key) for key in ("label", "domain", "storage", "limits", "servers", "members",
@@ -6931,6 +7001,48 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             refused = await store_workspaces({n: w for n, w in settings.workspaces.items() if n != name})
             if refused:
                 return refused
+        # its git credentials and keys put aside at once (a new workspace of the same name gets none of them, even
+        # while the sync of its webhooks runs): its keys to workspaces/.deleted-<name>-<time>, its credentials to the
+        # scope deleted:<name>.<time>, which no server reads and its webhooks' sync is given; its servers that stay
+        # keep their git fenced (Carlo, 02/12/2026: «chiudi per tutti»)
+        stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        kept_scope, aside = f"deleted:{name}.{stamp}", None
+        if settings.credentials_file is not None:
+            async with credentials_lock:
+                creds = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
+                mine = creds.pop(own, None)
+                if mine:
+                    creds[kept_scope] = mine
+                if mine is not None:
+                    await asyncio.to_thread(gitcredentials.save, settings.credentials_file, creds)
+                aside = await asyncio.to_thread(gitcredentials.set_aside, settings.credentials_file, name, stamp)
+        left = [s for s in ws.servers if s in settings.servers]
+        if left:
+            # its servers that stay: fenced as servers (config.Server.fenced), which the server form never drops
+            async with config_lock:
+                fenced = {}
+                for server in left:
+                    data = server_to_dict(settings.servers[server])
+                    data["fenced"] = True
+                    fenced[server] = parse_servers({server: data}, settings.logs_dir)[server]
+                error = await store({**settings.servers, **fenced})
+            if error is not None:
+                return error
+        if settings.credentials_file is not None:
+            await asyncio.to_thread(gitcredentials.bind, settings)
+        gh_scopes = [kept_scope if s == own else s for s in gh_scopes]
+
+        async def forget_git() -> None:
+            # what was put aside goes; the credentials kept for a webhook GitHub did not answer stay for its retry
+            if settings.credentials_file is None:
+                return
+            async with credentials_lock:
+                await asyncio.to_thread(gitcredentials.drop_aside, aside)
+                hooks = await asyncio.to_thread(deployhooks.load, github_hooks_file)
+                if not any(kept_scope in (r.get("scopes") or ()) for r in hooks.values() if isinstance(r, dict)):
+                    creds = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
+                    if creds.pop(kept_scope, None) is not None:
+                        await asyncio.to_thread(gitcredentials.save, settings.credentials_file, creds)
         # hosted here for the machine of its home (AD-014): that machine asks about it no more; the moves of its
         # instances to other machines, ended, are forgotten with it
         hosted.put(name, None)
@@ -6958,8 +7070,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if gh_urls:
             # its servers that are gone: their CI forgotten; the webhooks synced, kept for those that stay
             gone = [s for s in gh_servers if s not in settings.servers]
-            jobs.submit(f"GitHub webhooks of workspace {name}", [], f"manual: {me}",
-                        lambda job: github_after_removal(job, gone, gh_urls, gh_scopes))
+
+            async def webhooks(job):
+                # with the workspace's token, kept aside for it (kept_scope), dropped after (forget_git)
+                try:
+                    await github_after_removal(job, gone, gh_urls, gh_scopes)
+                finally:
+                    await forget_git()
+            jobs.submit(f"GitHub webhooks of workspace {name}", [], f"manual: {me}", webhooks)
+        else:
+            await forget_git()
         # with no instance of its own left, its disk goes too (an empty one only)
         if ws.storage and not [s for s in ws.servers if s in settings.servers and s.startswith(f"{name}-")]:
             return {"ok": True, "disk": await workspaceops.drop_disk(None, ws)}
@@ -7381,15 +7501,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """A repository of the archive in the role's addons, at the archive's
         commit: cloned and reset to it; when its address cannot be reached or
         no longer has that commit, made from the archive's code (a git
-        repository of one commit, its address kept: a later pull fetches)."""
-        target = workspaceops.addons_folder(ws, instance, role) / row["name"]
+        repository of one commit, its address kept when it is one: a later
+        pull fetches). An archive comes from the workspace's admin: its name,
+        branch and commit are checked before any folder is named after them
+        (../ would reach another customer's clone), and an address that is
+        not one of a repository (a folder of another customer) is not kept."""
+        name, branch, commit_ = str(row.get("name") or ""), str(row.get("branch") or ""), str(row.get("commit") or "")
+        if not workspacehelper.REPOSITORY.fullmatch(name) or name in (".", ".."):
+            raise JobFailed(f"{name!r} is not a repository name (a-z A-Z 0-9 . _ -): nothing made of it")
+        workspaceops.check_branch(branch)
+        if not re.fullmatch(r"[0-9a-f]{7,64}", commit_):
+            raise JobFailed(f"{name}: {commit_[:80]!r} is not a commit")
+        target = workspaceops.addons_folder(ws, instance, role) / name
         try:
             await workspaceops.clone(job, ws, instance, role, row["name"], row["url"], row["branch"], options)
             code, out = await ops.capture(["git", "cat-file", "-e", f"{row['commit']}^{{commit}}"], cwd=target)
             if code:
                 raise JobFailed(f"{row['url']} no longer has the commit {row['commit'][:10]}")
             await ops.run(job, ["git", "reset", "--hard", row["commit"]], cwd=target)
-            await ops.run(job, ["git", "submodule", "update", "--init", "--recursive"], cwd=target, check=False)
+            # the role's own credentials, fenced for a workspace's server (config.git_command)
+            await ops.run(job, [*git_command(options), "submodule", "update", "--init", "--recursive"], cwd=target,
+                          check=False)
             return target
         except JobFailed as exc:
             if not row.get("code"):
@@ -7397,10 +7529,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log(f"{row['name']}: {exc}; made from the archive's code instead")
             workspaceops.remove_clone(target)
         count = await asyncio.to_thread(instancearchive.extract_code, archive, row["code"], target)
-        for cmd in (["git", "init", "-q", "-b", row["branch"]], ["git", "add", "-A"],
+        url = str(row.get("url") or "")
+        try:
+            workspaceops.check_repository(name, url, branch)
+        except JobFailed:
+            # never a remote that is not the address of a repository: a later pull would read that folder
+            job.warn(f"{name}: {workspaceops.redacted(url)!r} is not the address of a repository: no remote is kept, "
+                     "the code of the archive stays as it is")
+            url = ""
+        for cmd in (["git", "init", "-q", "-b", branch], ["git", "add", "-A"],
                     ["git", "-c", "user.name=OmniaCLI", "-c", "user.email=omniacli@localhost", "commit", "-q",
-                     "-m", f"{row['name']} at {row['commit']}, from the archive {archive.name}"],
-                    ["git", "remote", "add", "origin", row["url"]]):
+                     "-m", f"{name} at {commit_}, from the archive {archive.name}"],
+                    ["git", "remote", "add", "origin", url]):
             if cmd[-1]:
                 await ops.run(job, cmd, cwd=target)
         job.log(f"{row['name']}: {count} files of the commit {row['commit'][:10]}, from the archive")
@@ -8401,6 +8541,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if repo is None:
                 job.log(f"--- [{theirs.name}] not in {server}: cloned as in {parent}")
                 url = await ops.git(theirs, "remote", "get-url", theirs.remote)
+                # a workspace's staging: fenced (gitcredentials.options_for), its own credentials and keys only
                 path = await workspaceops.clone(job, ws, instance, "production", theirs.name, url, theirs.branch,
                                                 gitcredentials.options_for(settings, server, url))
                 repo = dataclasses.replace(theirs, path=path, remote="origin")
@@ -8409,11 +8550,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             changes = await ops.git(repo, "status", "--porcelain", "--untracked-files=no")
             if changes:
                 job.log(f"[{repo.name}] its changes in {server} are dropped:\n{changes}")
-            # the commit from the production's clone: it is there even when its remote moved on
-            await ops.run(job, repo.git("fetch", str(theirs.path), "+HEAD:refs/omniacli/production"), cwd=repo.path)
+            # the commit from the production's clone: it is there even when its remote moved on; a folder named on the
+            # command, the only one the fence lets through (config.GIT_FENCE, ops.LOCAL_FETCH)
+            await ops.run(job, repo.git(*ops.LOCAL_FETCH, str(theirs.path), "+HEAD:refs/omniacli/production"),
+                          cwd=repo.path)
             await ops.run(job, repo.git("checkout", "--force", "-B", theirs.branch, commit), cwd=repo.path)
             await ops.update_submodules(job, dataclasses.replace(repo, branch=theirs.branch))
-            rows.append({"name": repo.name, "path": str(repo.path), "branch": theirs.branch, "remote": repo.remote})
+            rows.append({"name": repo.name, "path": str(repo.path), "branch": theirs.branch, "remote": repo.remote,
+                         **({"fenced": True} if theirs.fenced or repo.fenced else {})})
         gone = [r for name, r in mine.items() if name not in {t.name for t in prod.repositories}]
         # the modules uploaded as a .zip, as the production has them
         copy_uploads(job, parent, server)
@@ -10078,7 +10222,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return name, name[len(prefix):]
 
     def repository_rows(repos) -> list[dict]:
-        return [{"name": r.name, "path": str(r.path), "branch": r.branch, "remote": r.remote} for r in repos]
+        # a token's repository keeps its fence (config.Repository.fenced)
+        return [{"name": r.name, "path": str(r.path), "branch": r.branch, "remote": r.remote,
+                 **({"fenced": True} if r.fenced else {})} for r in repos]
 
     async def set_repositories(name: str, repositories: dict[str, list[dict]]):
         """The repositories of the roles in the servers file; the server as it is then."""
@@ -10105,9 +10251,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         keep_going (several chosen in + Add a repository), the one that
         cannot be cloned left out, said as a warning of the job (its
         result's left_out: {name: why}), and the others added. The server
-        as it is then (Add a repository, the catalog of modules). fenced (a
-        token's): the instance's or its workspace's own credentials only
-        (gitcredentials.fenced_options), never what the machine holds."""
+        as it is then (Add a repository, the catalog of modules). Fenced for
+        everyone (gitcredentials.options_for of a workspace's server): its
+        own credentials and keys only, never the machine's; fenced (a
+        token's) is also kept on the rows."""
         server = settings.servers[name]
         roles = [role for role in ROLES if getattr(server, role) is not None]
         current = {role: list(getattr(server, role).repositories) for role in roles}
@@ -10115,8 +10262,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         left: dict[str, str] = {}
         try:
             for repo, url, branches in list(wanted):
-                options = (gitcredentials.fenced_options(settings, name) if fenced
-                           else gitcredentials.options_for(settings, name, url))
+                options = gitcredentials.options_for(settings, name, url)
                 try:
                     for role in roles:
                         cloned[role][repo] = await workspaceops.clone(job, ws, instance, role, repo, url,
@@ -10138,7 +10284,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await workspaceops.write_conf(job, ws, instance, role,
                                               [*(r.name for r in current[role]), *(w[0] for w in wanted)])
             done = await set_repositories(name, {role: [*repository_rows(current[role]), *(
-                {"name": repo, "path": str(cloned[role][repo]), "branch": branches[role], "remote": "origin"}
+                {"name": repo, "path": str(cloned[role][repo]), "branch": branches[role], "remote": "origin",
+                 # a token's: every later git command on it fenced too (pull, fetch, submodules, a branch switch)
+                 **({"fenced": True} if fenced else {})}
                 for repo, _, branches in wanted)] for role in roles})
         except BaseException:
             for role in roles:
@@ -10166,10 +10314,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         branch is merged into production's as for every server), named in their odoo.conf, both restarted once at
         the end: their modules can then be installed. One ({url, branch, test_branch, name}) or several
         (repositories: [{url, branch, name}]): of several, one that cannot be cloned is left out and said, the
-        others added. Who may (the dialog's admin, a token's confirm) is the caller's. A token's (token): over https
-        only, with the instance's or its workspace's own credentials or none (a public repository), never the
-        machine's git helper nor its ssh keys, which are kept by address, not by workspace (the review of
-        5a043e9..936c550). The job; ActionRefused: why not."""
+        others added. Who may (the dialog's admin, a token's confirm) is the caller's. Read for everyone (Carlo,
+        02/12/2026: «chiudi per tutti») with the instance's or its workspace's own credentials, or none (a public
+        repository), and over ssh with the workspace's own key only, never what the machine holds; a token's rows
+        are kept fenced too. The job; ActionRefused: why not."""
         found = settings.workspace_of(name)
         ws = settings.workspaces.get(found) if found else None
         if ws is None or name not in settings.servers or not name.startswith(f"{ws.name}-"):
@@ -10194,8 +10342,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             url = str(one.get("url") or "").strip()
             if workspaceops.redacted(url) != url:
                 # a user, a password or a token in it, whatever the scheme: never said back
-                raise ActionRefused("The address has a user or a token in it: give it with no user or token in it "
-                                    "(https://host/org/repo.git); they are the workspace's git credentials")
+                raise ActionRefused("The address has a user, a token, a query or %-escapes in it: give it with no "
+                                    "user or token in it (https://host/org/repo.git); they are the workspace's git "
+                                    "credentials")
             # no name given: the repository's own (…/OCA/web.git → web)
             repo = str(one.get("name") or "").strip() or re.split(r"[/:]", url.rstrip("/"))[-1].removesuffix(".git")
             given = str(one.get("branch") or one.get("production_branch") or "").strip()
@@ -10205,10 +10354,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     workspaceops.check_repository(repo, url, branch)
             except JobFailed as exc:
                 raise ActionRefused(str(exc)) from None
-            if token and not workspaceops.REPOSITORY_URL.fullmatch(url):
-                raise ActionRefused("A token adds a repository over https only, with the git credentials of the "
-                                    "instance or its workspace: over ssh the keys are the machine's, kept by address "
-                                    "for every workspace (a person adds it from «Add a repository»)")
+            if workspaceops.REPOSITORY_SSH.fullmatch(url) and not gitcredentials.keys_for(settings, name, url):
+                raise ActionRefused(f"{url} is over ssh, and workspace {ws.name} has no key of its own for it: make "
+                                    "its key first (+ Add a repository › its key) and add it to the repository, or "
+                                    "add it over https with the workspace's git credentials")
             if any(r.name == repo for role in roles for r in getattr(server, role).repositories):
                 raise ActionRefused(f"{name} has a repository {repo} already")
             if repo == moduleupload.FOLDER:
@@ -10245,24 +10394,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"job": job.id}
 
     @app.post("/api/workspaces/{workspace}/git-key", dependencies=[Depends(admin)])
-    async def workspace_git_key(workspace: str, payload: dict = Body(default={})):
+    async def workspace_git_key(workspace: str, payload: dict = Body(default={}),
+                                me: Principal = Depends(current_user)):
         """A key OmniaCLI reads repositories with over ssh, made the first
         time, its public half: with url (git@host:org/repo.git), that
         repository's own deploy key and the page where it is added (GitHub
         accepts a key as the deploy key of one repository only); without,
-        the machine's git key, for an account's SSH keys (an account that
-        reads several repositories)."""
+        the workspace's account key, for an account's SSH keys (an account
+        that reads several repositories). Both the workspace's own: never
+        another workspace's nor the machine's (Carlo, 02/12/2026)."""
         a_workspace(workspace)
         if settings.credentials_file is None:
             return refuse("No credentials file in this configuration: the git key has no place")
         url = str((payload or {}).get("url") or "").strip()
         if url:
-            key = gitcredentials.deploy_key(settings.credentials_file, url)
+            # its own, or the one kept by address given to it at the update (shared: said, with who)
+            key = gitcredentials.workspace_deploy_key(settings.credentials_file, url, workspace)
             if key is None or not workspaceops.REPOSITORY_SSH.fullmatch(url) or ".." in url:
-                return refuse(f"{url!r} is not the address of a repository over ssh (git@host:org/repo.git): "
-                              "one over https is read with the token of the git credentials")
+                return refuse(f"{workspaceops.redacted(url)!r} is not the address of a repository over ssh "
+                              "(git@host:org/repo.git): one over https is read with the token of the git credentials")
         else:
-            key = gitcredentials.git_key(settings.credentials_file)
+            key = gitcredentials.git_key(settings.credentials_file, workspace)
         try:
             public = await sshlinks.ensure_key(key.parent, key.name)
         except (sshlinks.SshError, OSError) as exc:
@@ -10270,7 +10422,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # the repositories of the workspaces' servers use it from now
         await asyncio.to_thread(gitcredentials.bind, settings)
         if url:
-            return {"ok": True, "public_key": public, "kind": "deploy", "page": gitcredentials.deploy_key_page(url)}
+            return {"ok": True, "public_key": public, "kind": "deploy", "page": gitcredentials.deploy_key_page(url),
+                    # shared with other workspaces: how many; their names to the machine's admins only
+                    "shared": gitcredentials.shared_with(settings, url, workspace,
+                                                         names=not me.scoped and me.can("admin")) or {}}
         return {"ok": True, "public_key": public, "kind": "machine"}
 
     # --- Add a repository «From GitHub» (github.py): its repositories, then its branches ---
@@ -11506,8 +11661,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             full, url = made["full_name"], made["clone_url"] or f"https://{host}/{owner}/{name}.git"
             job.log(f"--- the repository {full} made on {host}" + (", private" if made["private"] else ", public"))
             job.result = {"server": server, "module": module, "repository": full, "url": made["html_url"]}
-            options = gitcredentials.options_for(settings, server)
-            git = ["git", "-c", "user.name=OmniaCLI", "-c", "user.email=omniacli@localhost",
+            # the address the API answered: over https on the token's own host only, never another host nor a folder
+            # (another customer's clone) the push would land in
+            if not workspaceops.REPOSITORY_URL.fullmatch(url) or ".." in url \
+                    or url.split("/")[2].lower() != host.lower():
+                raise JobFailed(f"The repository {full} was made, but {host} answered an address that is not one of "
+                                f"its own over https ({workspaceops.redacted(url)}): the module was not pushed")
+            # fenced (config.git_command): the instance's own credentials only, none of the machine's git
+            options = gitcredentials.options_for(settings, server, url)
+            git = [*git_command(options), "-c", "user.name=OmniaCLI", "-c", "user.email=omniacli@localhost",
                    "-c", "init.defaultBranch=" + series, "-c", "commit.gpgsign=false"]
             try:
                 tree = await asyncio.to_thread(moduleupload.first_commit_tree, source, work)
@@ -11516,7 +11678,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     code, out = await ops.capture([*git, *step], cwd=tree, timeout=120)
                     if code:
                         raise JobFailed(f"git {step[0]}: {out.strip().splitlines()[-1] if out.strip() else code}")
-                code, out = await ops.capture([*git, *options, "push", "-q", url, f"HEAD:refs/heads/{series}"],
+                code, out = await ops.capture([*git, "push", "-q", url, f"HEAD:refs/heads/{series}"],
                                               cwd=tree, timeout=300)
                 if code:
                     last = out.strip().splitlines()[-1] if out.strip() else str(code)
@@ -28639,7 +28801,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         given = [{"host": c.host, "username": c.username, "token": c.token}
                  for scope in (f"workspace:{ws.name}", f"server:{inst.server}")
                  for c in (creds.get(scope) or {}).values() if c.host in hosts]
-        body = {"repositories": rows, "credentials": given,
+        # its keys over ssh for the addresses of its repositories: the workspace's own, and the ones kept by
+        # address given to it (a secret: in the body only)
+        urls = [u for u in (gitcredentials.remote_url(r.path, r.remote) for r in inst.repositories) if u]
+        keys = (await asyncio.to_thread(gitcredentials.workspace_keys, settings.credentials_file, ws.name, urls)
+                if settings.credentials_file is not None else {})
+        body = {"repositories": rows, "credentials": given, "git_keys": keys,
                 "deploys": await asyncio.to_thread(deploys.load, deploys_folder, inst.key), **(extra or {})}
         return await link_post(job, link, move_headers(link, me), f"/api/placements/{ws.name}/{instance}/sync", body,
                                "the repositories, the deploys and the credentials there")
@@ -30067,6 +30234,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     await asyncio.to_thread(gitcredentials.save, settings.credentials_file, creds)
                     await asyncio.to_thread(gitcredentials.bind, settings)
                 job.log(f"The git credentials of {len(given)} hosts of its repositories")
+            # its keys over ssh, in the workspace's own folder here (gitcredentials.receive_keys)
+            if payload.get("git_keys") and settings.credentials_file is not None:
+                async with credentials_lock:
+                    written = await asyncio.to_thread(gitcredentials.receive_keys, settings.credentials_file, workspace,
+                                                      payload.get("git_keys"))
+                    await asyncio.to_thread(gitcredentials.bind, settings)
+                job.log(f"Its keys over ssh: {written}")
             if isinstance(payload.get("deploys"), dict):
                 await asyncio.to_thread(deploys.save, deploys_folder, f"{name}/production", payload["deploys"])
                 job.log(f"Its deploys ({len(payload['deploys'].get('deploys') or [])})")
@@ -33143,6 +33317,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "monitor": histories,
                 "own_certificate": own, "schedules": sched,
                 "destinations": dests, "credentials": given, "deploys": found_deploys, "access_log": extract,
+                # its keys over ssh (its own, and the ones kept by address given to it alone): its repositories keep
+                # pulling; one it shares with other workspaces here stays, and the customer makes its own (how many)
+                "git_keys": (await asyncio.to_thread(gitcredentials.workspace_keys, settings.credentials_file, ws.name,
+                                                     None, True)
+                             if settings.credentials_file is not None else {}),
+                "git_keys_left_out": (await asyncio.to_thread(gitcredentials.shared_left_out,
+                                                              settings.credentials_file, ws.name)
+                                      if settings.credentials_file is not None else 0),
                 "offset_s": int(offset.total_seconds()) if offset else 0}
 
     @handover_public_route("GET", HANDOVER_API + "/{handover_id}/secrets")
@@ -34337,6 +34519,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     creds[here] = mine
                 await asyncio.to_thread(gitcredentials.save, settings.credentials_file, creds)
                 await asyncio.to_thread(gitcredentials.bind, settings)
+        # its keys over ssh, in its own folder here (gitcredentials.receive_keys: a key's names only)
+        if blob.get("git_keys") and settings.credentials_file is not None:
+            async with credentials_lock:
+                written = await asyncio.to_thread(gitcredentials.receive_keys, settings.credentials_file, ws.name,
+                                                  blob.get("git_keys"))
+                await asyncio.to_thread(gitcredentials.bind, settings)
+            job.log(f"Its keys over ssh: {written}")
+        left = blob.get("git_keys_left_out")
+        if isinstance(left, int) and left > 0:
+            job.warn(f"{left} key{'s' if left != 1 else ''} over ssh shared with other workspaces at the provider's "
+                     "did not come: for each repository that used one, make its own here (+ Add a repository › its "
+                     "key) and add it to the repository")
         # the deploys of its instances, and the extract of the access log for its NIS 2 record
         for server, data in (blob.get("deploys") or {}).items():
             here = rename(server)

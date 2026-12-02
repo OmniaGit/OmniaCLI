@@ -1774,6 +1774,76 @@ one), 404 (a wrong address, or a token that does not reach it). The credentials 
 `credentials/`, readable by OmniaCLI's user only; a token is never shown
 again (changing a credential with the token left empty keeps it).
 
+**A workspace's git is fenced** (Carlo, 02/12/2026: «chiudi per tutti»). Every
+git command on a repository of a workspace's instance — + Add a repository, a
+token's `add_repository`, Git pull, the auto update, the Update dialog and its
+branch switch, submodules, a staging's Rebuild with its code — reads with the
+instance's, server's or workspace's **own** credentials and keys only, or with
+nothing for a public repository; never with the **machine's own git
+credentials** (its user's `~/.git-credentials`, a credential helper, `~/.netrc`,
+`http.extraHeader`), the machine's git key, nor a deploy key another workspace
+made for the same address. git runs under `env` with `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`, an empty `HOME` and no askpass, with
+`-c credential.helper=` and `protocol.allow=never` (https only; ssh only with
+the workspace's own keys, `ssh -F /dev/null`; a local path only when named on
+the command, never a submodule's). The keys are the workspace's:
+`credentials/workspaces/<ws>/` holds its account key and its deploy keys.
+
+**A deploy key made before** (kept by address in `credentials/deploy-keys/`):
+*a legacy key kept by address is given once, at the first bind after the
+upgrade, to exactly the workspaces whose repository could be read then with
+that address. Nothing ever adds a workspace to it afterwards. A workspace that
+could not be read then gets no legacy key, and makes its own key (the pull says
+where).* The record is `credentials/deploy-keys/owners.yaml`, written after the
+sentinel `credentials/deploy-keys/.adopted` (written at the next start too on an
+install that has `owners.yaml` only); a key kept by address that appears after
+the adoption is nobody's, said in the log; one that cannot be read, or that is
+missing after the adoption (the sentinel, or the workspaces' own key folders of
+an install of before it), gives no key, is not written again and is said in the
+log. An `owners-pending.yaml` of before is taken away at the start, its content
+in the log. A working copy read with no remote
+(an archive's whose address was refused), one that cannot be read (a folder
+gone) and a workspace whose storage cannot be used give no address and stop
+nothing for the others. A key two workspaces use stays theirs, and «its key»
+shows it as **shared** (to a workspace's admin with how many other workspaces,
+to the machine's admins with their names).
+
+A remote that is a local folder is never read (`protocol.file.allow=never`): the
+only fetch from a folder is a staging's from its production's clone, named on
+the command. Each workspace keeps its own `known_hosts`. A workspace's keys go
+with its handover (the ones kept by address only when given to it alone: one
+shared with other workspaces stays, and the customer is told to make its own)
+and with the move of an instance (the keys of that instance's addresses), into
+the workspace's folder there.
+
+**A workspace deleted** is put aside at once: its keys to
+`credentials/workspaces/.deleted-<name>-<time>`, its name out of `owners.yaml`,
+its git credentials to the scope `deleted:<name>.<time>` that no server reads,
+given to the sync of its GitHub webhooks and dropped after it (kept while a
+webhook waits for its retry, at most 30 days); its name cannot be given to a new
+workspace while its folder aside is there (the refusal names it). At the start a
+folder aside older than a day is removed and a `deleted:` scope older than 30
+days is dropped, each said in the log; a `deleted:` scope is never changed nor
+removed by hand. Its servers that stay are **fenced as servers** (`fenced: true`
+in the servers file): their git stays fenced, and saving them from the server
+form keeps it (the form never sends it; a row fenced alone keeps it too); a
+server saved over the folders of a fenced server or of a workspace's («Clone
+of») is fenced too. Folders aside are aged by the stamp in their name; one that
+cannot be removed, or a symbolic link, is said in the log and never stops the
+start. A
+failed pull says its reason first, then where the workspace's
+credentials go. «Add a repository» over ssh is refused until the workspace has its
+own key for it. The machine's own servers (outside the workspaces) keep the
+machine's git as before.
+
+**What an admin does after the update**: a repository of a workspace that was
+read with the machine's credentials or its git key stops updating, and its job
+says *this repository used the machine's credentials: save the workspace's git
+credentials (the workspace's page › External services › Git credentials)*. Save
+there a token that reads it (https), or, over ssh, make the workspace's key
+(+ Add a repository › its key, or *The key of this machine, for an account*,
+now the workspace's) and add it to the repository or to the account.
+
 ### GitHub
 
 No GitHub App and no OAuth app: a **fine-grained personal access token** made

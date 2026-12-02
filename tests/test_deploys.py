@@ -96,6 +96,7 @@ async def deploys_after(client, api, count):
     return data
 
 
+@pytest.mark.usefixtures("local_remotes")
 async def test_three_deploys_back_to_the_first_and_a_push(workspaces, client, env, tmp_path):
     settings = env["settings"]
     instance = settings.servers["srv"].test

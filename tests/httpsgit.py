@@ -63,11 +63,11 @@ def make_ca(folder: Path) -> tuple[Path, Path, Path]:
 
 
 class GitServer:
-    """git http-backend of the bare repositories under root, over https on 127.0.0.1, for user:token only.
+    """git http-backend of the bare repositories under root, over https on 127.0.0.1, for user:token only (anyone for the paths that start with one of public).
     url(path): https://127.0.0.1:<port>/<path>; asked: the paths of the requests, with whether they had the right
     credentials."""
 
-    def __init__(self, root: Path, certs: Path, user: str, token: str):
+    def __init__(self, root: Path, certs: Path, user: str, token: str, public: tuple = ()):
         self.root, self.user, self.token = root, user, token
         self.ca, cert, key = make_ca(certs)
         self.asked: list[tuple[str, bool]] = []
@@ -82,7 +82,7 @@ class GitServer:
                 path, _, query = self.path.partition("?")
                 good = self.headers.get("Authorization") == expected
                 server.asked.append((path, good))
-                if not good:
+                if not good and not path.lstrip("/").startswith(tuple(public) or ("\0",)):
                     self.send_response(401)
                     self.send_header("WWW-Authenticate", 'Basic realm="git"')
                     self.send_header("Content-Length", "0")

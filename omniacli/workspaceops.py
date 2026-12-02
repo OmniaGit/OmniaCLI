@@ -452,14 +452,20 @@ CLONE_TIMEOUT = 1800
 
 def redacted(url: str) -> str:
     """An address as it can be said back: what is before its last @ (a user, a password, a token, whatever the
-    scheme) replaced by …, but the git@ of ssh (git@host:org/repo.git, ssh://git@host/...)."""
+    scheme) replaced by …, but the git@ of ssh (git@host:org/repo.git, ssh://git@host/...); a query or a fragment
+    (?access_token=…) cut to …; an address with %-escapes (a user or a token escaped) said by its scheme only."""
     scheme, sep, rest = url.partition("://")
     prefix = scheme + sep if sep else ""
     rest = rest if sep else url
+    if "%" in rest:
+        return f"{prefix}…"
+    cut = min((i for i in (rest.find("?"), rest.find("#")) if i >= 0), default=-1)
+    tail = "…" if cut >= 0 else ""
+    rest = rest[:cut] if cut >= 0 else rest
     user, at, after = rest.rpartition("@")
-    if not at or user == "git":
-        return url
-    return f"{prefix}…@{after}"
+    if at and user != "git":
+        rest = f"…@{after}"
+    return f"{prefix}{rest}{tail}"
 
 
 def check_repository(name: str, url: str, branch: str) -> None:
@@ -561,15 +567,23 @@ async def update_repository(job: Job, repo: config.Repository, branch: str) -> b
         job.log(changes)
         raise JobFailed(f"[{repo.name}] {repo.path} has uncommitted changes")
     before = await ops.git(repo, "rev-parse", "HEAD")
-    if branch == repo.branch:
-        job.log(f"--- [{repo.name}] pull {repo.remote}/{branch}")
-        await ops.ensure_ready(job, repo)
-        await run(job, repo.git("pull", "--ff-only", repo.remote, branch), cwd=repo.path)
-    else:
-        job.log(f"--- [{repo.name}] from {repo.branch} to {branch}")
-        await run(job, repo.git("fetch", repo.remote, f"+refs/heads/{branch}:refs/remotes/{repo.remote}/{branch}"),
-                  cwd=repo.path)
-        await run(job, repo.git("checkout", "-B", branch, "--track", f"{repo.remote}/{branch}"), cwd=repo.path)
+    first = len(job.lines)
+    try:
+        if branch == repo.branch:
+            job.log(f"--- [{repo.name}] pull {repo.remote}/{branch}")
+            await ops.ensure_ready(job, repo)
+            await run(job, repo.git("pull", "--ff-only", repo.remote, branch), cwd=repo.path)
+        else:
+            job.log(f"--- [{repo.name}] from {repo.branch} to {branch}")
+            await run(job, repo.git("fetch", repo.remote, f"+refs/heads/{branch}:refs/remotes/{repo.remote}/{branch}"),
+                      cwd=repo.path)
+            await run(job, repo.git("checkout", "-B", branch, "--track", f"{repo.remote}/{branch}"), cwd=repo.path)
+    except JobFailed:
+        # a workspace's repository that needed the machine's credentials: where its own go
+        hint = ops.fenced_failure(repo, job.lines[first:])
+        if hint is None:
+            raise
+        raise JobFailed(hint) from None
     await ops.update_submodules(job, repo)
     after = await ops.git(repo, "rev-parse", "HEAD")
     if before == after:
@@ -605,8 +619,9 @@ async def clone(job: Job, ws: Workspace, instance: str, role: str, name: str, ur
     job.log(f"--- clone {url} ({branch}) into {target}")
     first = len(job.lines)
     try:
-        await run(job, ["git", *git_options, "clone", "--branch", branch, "--recurse-submodules", "--", url,
-                        str(target)], timeout=CLONE_TIMEOUT)
+        # a workspace's server: fenced options (gitcredentials.options_for), none of the machine's git config
+        await run(job, [*config.git_command(git_options), "clone", "--branch", branch, "--recurse-submodules", "--",
+                        url, str(target)], timeout=CLONE_TIMEOUT)
     except JobFailed:
         if target.exists():
             _remove_tree(target)
