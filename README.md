@@ -1794,8 +1794,12 @@ the command, never a submodule's). The keys are the workspace's:
 upgrade, to exactly the workspaces whose repository could be read then with
 that address. Nothing ever adds a workspace to it afterwards. A workspace that
 could not be read then gets no legacy key, and makes its own key (the pull says
-where).* The record is `credentials/deploy-keys/owners.yaml`; one that cannot be
-read gives no key and is not written again. A working copy read with no remote
+where).* The record is `credentials/deploy-keys/owners.yaml`, written with the
+sentinel `credentials/deploy-keys/.adopted`; one that cannot be read, or that is
+missing after the adoption (the sentinel, or the workspaces' own key folders of
+an install of before it), gives no key, is not written again and is said in the
+log. An `owners-pending.yaml` of before is taken away at the start, its content
+in the log. A working copy read with no remote
 (an archive's whose address was refused), one that cannot be read (a folder
 gone) and a workspace whose storage cannot be used give no address and stop
 nothing for the others. A key two workspaces use stays theirs, and «its key»
@@ -1820,7 +1824,11 @@ folder aside older than a day is removed and a `deleted:` scope older than 30
 days is dropped, each said in the log; a `deleted:` scope is never changed nor
 removed by hand. Its servers that stay are **fenced as servers** (`fenced: true`
 in the servers file): their git stays fenced, and saving them from the server
-form keeps it (the form never sends it; a row fenced alone keeps it too). A
+form keeps it (the form never sends it; a row fenced alone keeps it too); a
+server saved over the folders of a fenced server or of a workspace's («Clone
+of») is fenced too. Folders aside are aged by the stamp in their name; one that
+cannot be removed, or a symbolic link, is said in the log and never stops the
+start. A
 failed pull says its reason first, then where the workspace's
 credentials go. «Add a repository» over ssh is refused until the workspace has its
 own key for it. The machine's own servers (outside the workspaces) keep the
