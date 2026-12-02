@@ -359,6 +359,26 @@ def options_for(settings, server: str, url: str | None = None) -> tuple[str, ...
     return _options(settings, server, creds, store, url)
 
 
+# what a token's clone switches off first: the machine's own git helpers (its user's ~/.git-credentials, a system
+# helper) and every way to ssh (the machine's git key and the deploy keys are kept by address, for every workspace;
+# a submodule over ssh included)
+FENCE = ("-c", "credential.helper=", "-c", "protocol.ssh.allow=never", "-c", "protocol.ext.allow=never")
+
+
+def fenced_options(settings, server: str) -> tuple[str, ...]:
+    """The git options of a clone a token asks: the instance's or its workspace's own credentials only (their
+    store), or none at all (a public repository); never what the machine holds for other customers (options_for
+    falls back to the machine's git and adds the machine's keys)."""
+    creds = {}
+    if settings.credentials_file is not None:
+        try:
+            creds = merged(load(settings.credentials_file), server, settings.workspace_of(server))
+        except CredentialError:
+            creds = {}
+    store = write_store(store_dir(settings.credentials_file), server, creds) if creds else None
+    return (*FENCE, *(git_options(store, creds, rewrite=False) if store is not None else ()))
+
+
 def bind(settings) -> None:
     """Every repository of every server gets the git options of its server's
     credentials (none: the machine's git) and of its address (its keys over

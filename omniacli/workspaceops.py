@@ -450,10 +450,23 @@ BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 CLONE_TIMEOUT = 1800
 
 
+def redacted(url: str) -> str:
+    """An address as it can be said back: what is before its last @ (a user, a password, a token, whatever the
+    scheme) replaced by …, but the git@ of ssh (git@host:org/repo.git, ssh://git@host/...)."""
+    scheme, sep, rest = url.partition("://")
+    prefix = scheme + sep if sep else ""
+    rest = rest if sep else url
+    user, at, after = rest.rpartition("@")
+    if not at or user == "git":
+        return url
+    return f"{prefix}…@{after}"
+
+
 def check_repository(name: str, url: str, branch: str) -> None:
     if not workspacehelper.REPOSITORY.fullmatch(name):
         raise JobFailed(f"{name!r} is not a repository name (a-z A-Z 0-9 . _ -)")
     if not (REPOSITORY_URL.fullmatch(url) or REPOSITORY_SSH.fullmatch(url)) or ".." in url:
+        url = redacted(url)
         raise JobFailed(f"{url!r} is not the address of a repository: https://host/org/repo.git (no user or token in "
                         "it: those are the workspace's git credentials) or git@host:org/repo.git (OmniaCLI's git key)")
     check_branch(branch)

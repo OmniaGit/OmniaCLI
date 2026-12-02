@@ -72,6 +72,9 @@ To load it again into an instance that exists: restore_into_production
 production a neutralized copy). Then, with a developer
 token, copy_production_to_test makes test from it, and switch_test_branch
 puts a repository of test on another branch before update_test.
+add_repository (admin token, as «Add a repository»; confirm=<server name> on
+a production, never a CI token) clones a repository into production and test
+of an instance of a workspace, test on test_branch when given.
 With an admin token of the machine (never a CI's, never a workspace's): hand a
 workspace over to its customer's own OmniaCLI (handover_status, then
 prepare_handover with confirm=<workspace>: its code, given once, goes to the
@@ -152,6 +155,8 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               # branch of a repository of test (a developer's: they never change production)
               "restore_into_production": "admin", "copy_production_to_test": "developer",
               "switch_test_branch": "developer",
+              # «Add a repository»: the dialog's role; it changes production (confirm on one, never a CI token)
+              "add_repository": "admin",
               # the handover and the move (AD-008 §9 step 10): the machine's admin tokens, never a CI's
               # (apiguard.machine_refusal)
               "handover_status": "admin", "prepare_handover": "admin", "receive_workspace": "admin",
@@ -188,7 +193,7 @@ CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_b
 WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "restart_instance", "start_instance",
                "stop_instance", "run_action", "verify_backup", "full_archive", "stop_job", "update_production",
                "upload_backup", "restore_new_instance", "create_staging", "deploy_back",
-               "restore_into_production", "copy_production_to_test", "switch_test_branch",
+               "restore_into_production", "copy_production_to_test", "switch_test_branch", "add_repository",
                "prepare_handover", "receive_workspace", "switch_workspace", "move_instance", "move_back",
                "central_backup_configure", "central_backup_new_key", "central_backup_confirm_key", "central_backup_run",
                "agent_relay_publish", "agent_relay_remove", "link_relay", "identity_import", "identity_import_delete",
@@ -2087,6 +2092,34 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         return await started_job(ctx, "switch_test_branch", idempotency_key,
                                  {"server_name": server_name, "repository": repository, "branch": branch},
                                  lambda: api["test_branch"](server_name, repository, branch, source_of(ctx)),
+                                 wait_seconds)
+
+    @server.tool()
+    async def add_repository(server_name: str, url: str, branch: str, ctx: Context, test_branch: str = "",
+                             name: str = "", confirm: str = "", wait_seconds: int = 0,
+                             idempotency_key: str = "") -> dict:
+        """(admin token) Add a repository to an instance of a workspace, as
+        «Add a repository»: cloned into its production and its test (test on
+        test_branch when given, «another branch for test», else on branch),
+        over https only (no user or token in url), with the git credentials
+        of the instance or its workspace, or none for a public repository
+        (never the machine's own nor its ssh keys), named in
+        both odoo.conf, both restarted; then install its modules. name: its
+        folder (empty: the last part of url). It changes production:
+        confirm=<server name> on a production (not on a staging), never a CI
+        token. The answer is a job (get_job).
+        Example: add_repository(server_name="acme-main",
+        url="https://git.example.com/acme/custom.git", branch="18.0",
+        test_branch="18.0-dev", confirm="acme-main")."""
+        inst = acting(ctx, "add_repository", server_name, "production", confirm)
+        if ci_of(ctx):
+            raise ToolError(f"production_by_hand: A CI token never adds a repository: it changes the production of "
+                            f"{server_name}, a staging's included")
+        if api.get("add_repository") is None:
+            raise ToolError("This OmniaCLI adds no repository through MCP")
+        asked = {"url": url, "branch": branch, "test_branch": test_branch, "name": name}
+        return await started_job(ctx, "add_repository", idempotency_key, {"server_name": server_name, **asked},
+                                 lambda: api["add_repository"](inst.server, asked, source_of(ctx), token=True),
                                  wait_seconds)
 
     server.streamable_http_app(
