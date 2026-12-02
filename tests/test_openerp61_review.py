@@ -527,3 +527,216 @@ def test_a_built_image_must_never_be_pulled(tmp_path):
     compose.write_text(text.replace("pull_policy: never", "pull_policy: missing", 1))
     with pytest.raises(stacktemplates.TemplateError, match="pull_policy"):
         stacktemplates.load_template(folder)
+
+
+# --- 3. a neutralized 6.1 neutralized again at every start ---------------------------------------------------------
+
+FAKE_PSQL = """#!/bin/sh
+# the test's psql: its arguments and input written down; answers as the test asks
+printf '%s\\n' "psql $*" >> "$DB61_LOG"
+# a server that warns at every connection (a WARNING on stderr, the exit code 0)
+[ -z "${DB61_NOISE:-}" ] || echo 'WARNING:  the connection is not encrypted' >&2
+input="$(cat 2>/dev/null || true)"
+[ -n "$input" ] && printf '%s\\n' "$input" >> "$DB61_LOG"
+case "$*" in
+  *pg_database*)
+    if [ -n "${DB61_DOWN:-}" ]; then
+      n=$(( $(cat "$DB61_LOG.down" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$DB61_LOG.down"
+      if [ "$n" -le "$DB61_DOWN" ]; then
+        echo 'psql: error: could not connect to server: Connection refused' >&2; exit 2
+      fi
+    fi
+    echo "${DB61_EXISTS-1}"; exit 0;;
+  *to_regclass*)
+    [ -z "${DB61_FLAG_FAILS:-}" ] || { echo 'FATAL:  the database system is starting up' >&2; exit 2; }
+    echo "${DB61_STATE-yes}"; exit 0;;
+esac
+case "$input" in *BEGIN*) exit "${DB61_FAIL:-0}";; esac
+exit 0
+"""
+
+
+@pytest.fixture
+def db61(tmp_path):
+    """db61.sh run by sh, with a psql, createdb, dropdb of the test's (written down in DB61_LOG)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "psql").write_text(FAKE_PSQL)
+    for name in ("createdb", "dropdb", "pg_dump"):
+        (bin_dir / name).write_text(f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> "$DB61_LOG"\n')
+    (bin_dir / "python").write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n')
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    log = tmp_path / "db61.log"
+    conf = tmp_path / "odoo.conf"
+    conf.write_text("[options]\ndb_name = shop\n")
+
+    def run(*args, stdin=b"", **env):
+        log.write_text("")
+        done = subprocess.run(["sh", str(DB61), *args], input=stdin, capture_output=True,
+                              env={"PATH": f"{bin_dir}:/usr/bin:/bin", "DB61_LOG": str(log),
+                                   "OPENERP_CONF": str(conf), **env}, timeout=30)
+        return done.returncode, done.stderr.decode(), log.read_text()
+    return run
+
+
+@pytest.mark.parametrize("name", ["", "-shop", "shop;drop", "shop name", "../shop"])
+def test_db61_refuses_a_name_that_is_no_database(db61, name):
+    code, err, ran = db61("dump", name)
+    assert code == 2 and "is not a database name" in err and ran == ""
+
+
+def _zip(tmp_path) -> bytes:
+    import zipfile
+    path = tmp_path / "b.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("dump.sql", "SELECT 1;\n")
+        zf.writestr("manifest.json", "{}")
+    return path.read_bytes()
+
+
+def test_db61_drops_a_copy_whose_neutralization_fails(db61, tmp_path):
+    code, err, ran = db61("load", "shop", "--neutralize", stdin=_zip(tmp_path), DB61_FAIL="3")
+    assert code == 1 and "not neutralized: the database shop dropped" in err
+    lines = ran.splitlines()
+    assert lines.index("createdb -T template0 -E UTF8 shop") < len(lines) - 1
+    assert lines[-1] == "dropdb --if-exists shop"
+    # the same load neutralized: kept, its flag set in the same transaction
+    code, err, ran = db61("load", "shop", "--neutralize", stdin=_zip(tmp_path))
+    assert code == 0 and ran.count("dropdb") == 1 and "database.is_neutralized" in ran and "COMMIT;" in ran
+
+
+def test_db61_neutralizes_a_neutralized_database_again_at_its_start(db61):
+    code, err, ran = db61("start", DB61_STATE="yes")
+    assert code == 0, err
+    assert "UPDATE ir_cron SET active = false" in ran and "smtp_host = 'invalid'" in ran and "BEGIN;" in ran
+    # the server of the neutralization once, not one more at each start
+    assert "WHERE NOT EXISTS (SELECT 1 FROM ir_mail_server WHERE name = 'neutralization - disable emails')" in ran
+    # a production (no key), a database not initialized yet (no table), one not made yet: nothing written
+    for env in ({"DB61_STATE": "no"}, {"DB61_STATE": "none"}, {"DB61_EXISTS": ""}):
+        code, err, ran = db61("start", **env)
+        assert code == 0 and "UPDATE" not in ran, env
+    # one that cannot be neutralized again does not start
+    code, err, ran = db61("start", DB61_STATE="yes", DB61_FAIL="3")
+    assert code != 0
+
+
+def test_db61_start_asks_with_one_query_of_three_answers(db61):
+    """The key there is a neutralized database whatever its value (cron_guard.py); the table not there is a
+    database not initialized: one query, its answers none, yes, no, never a message of PostgreSQL's language."""
+    code, err, ran = db61("start", DB61_STATE="yes")
+    asked = next(line for line in ran.splitlines() if "to_regclass" in line and line.startswith("psql"))
+    assert "to_regclass('ir_config_parameter') IS NULL THEN 'none'" in asked
+    assert "key = 'database.is_neutralized'" in asked and "value" not in asked
+    assert code == 0 and "UPDATE ir_cron SET active = false" in ran
+    db61_text = DB61.read_text()
+    assert "does not exist" not in db61_text.split("start)", 1)[1].split(";;", 1)[0]
+
+
+@pytest.mark.parametrize("env", [{"DB61_EXISTS": "maybe"}, {"DB61_STATE": "maybe"}, {"DB61_STATE": "1\nyes"}])
+def test_db61_start_fails_closed_on_an_answer_it_does_not_know(db61, env):
+    code, err, ran = db61("start", DB61_START_WAIT="0", DB61_START_TRIES="2", **env)
+    assert code != 0 and "OpenERP not started" in err and "UPDATE" not in ran
+
+
+def test_db61_start_is_not_fooled_by_a_warning_of_the_server(db61):
+    """A WARNING on stderr and the exit code 0 (a connection not encrypted): the answer read from stdout alone."""
+    code, err, ran = db61("start", DB61_STATE="yes", DB61_NOISE="1")
+    assert code == 0, err
+    assert "UPDATE ir_cron SET active = false" in ran
+
+
+def test_db61_start_waits_for_its_database_server(db61):
+    code, err, ran = db61("start", DB61_STATE="yes", DB61_DOWN="2", DB61_START_WAIT="0")
+    assert code == 0, err
+    assert ran.count("pg_database") == 3 and "UPDATE ir_cron SET active = false" in ran
+
+
+@pytest.mark.parametrize("env", [{"DB61_DOWN": "99"}, {"DB61_STATE": "yes", "DB61_FLAG_FAILS": "1"}])
+def test_db61_start_fails_closed_when_its_database_does_not_answer(db61, env):
+    code, err, ran = db61("start", DB61_START_WAIT="0", DB61_START_TRIES="3", **env)
+    assert code != 0 and "OpenERP not started" in err and "UPDATE" not in ran
+    if "DB61_DOWN" in env:
+        assert ran.count("pg_database") == 3
+
+
+def test_db61_start_lets_a_database_not_made_yet_start(db61):
+    """psql answered, the database is not there (init makes it): nothing to keep neutralized."""
+    code, err, ran = db61("start", DB61_EXISTS="")
+    assert code == 0 and "UPDATE" not in ran and "to_regclass" not in ran
+
+
+def test_the_image_neutralizes_again_before_openerp_starts():
+    docker = (OE / "build" / "Dockerfile").read_text()
+    serve = next(line for line in docker.splitlines() if "openerp-server|odoo)" in line)
+    assert serve.index("db61 start || exit 1") < serve.index("exec /opt/openerp/openerp-server")
+
+
+# --- 5. the base named by its digest -------------------------------------------------------------------------------
+
+def test_the_base_image_is_named_by_its_digest():
+    docker = (OE / "build" / "Dockerfile").read_text()
+    [base] = [line for line in docker.splitlines() if line.startswith("FROM ")]
+    assert re.fullmatch(r"FROM debian:stretch-slim@sha256:[0-9a-f]{64}", base)
+
+
+# --- build/ holds regular files only -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["link", "folder"])
+def test_a_link_or_a_folder_in_build_is_refused(tmp_path, kind):
+    folder = tmp_path / "openerp-6.1"
+    shutil.copytree(OE, folder)
+    if kind == "link":
+        (folder / "build" / "passwd").symlink_to("/etc/passwd")
+    else:
+        (folder / "build" / "more").mkdir()
+    with pytest.raises(stacktemplates.TemplateError, match="regular"):
+        stacktemplates.load_template(folder)
+
+
+# --- 6. the Templates page as the helper -------------------------------------------------------------------------
+
+def test_the_templates_page_lists_no_downloaded_template_that_builds(tmp_path, monkeypatch):
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    shutil.copytree(OE, installed / "openerp-6.1")
+    package = tmp_path / "package"
+    package.mkdir()
+    monkeypatch.setattr(templatestore, "INSTALLED", installed)
+    monkeypatch.setattr(workspacehelper, "TEMPLATES", package)
+    # the helper refuses it: the page does not list it as downloaded either
+    with pytest.raises(HelperError):
+        workspacehelper.template_named("openerp-6.1")
+    assert [r["name"] for r in workspaceops.template_rows()] == []
+
+
+# --- 7. the mail's count of Odoo 12 to 14 through psql (and tests/test_instance_mail.py) -------------------------------------------------------------
+
+PG_MAIL_PSQL = """#!/bin/sh
+for last; do :; done
+case "$last" in
+  NEW) echo 'ERROR:  column m.failure_type does not exist' >&2; exit 1;;
+  OLD) echo '{"top": 3}';;
+  BAD) echo 'FATAL:  password authentication failed' >&2; exit 2;;
+esac
+"""
+
+
+@pytest.mark.parametrize("first, out, code", [("NEW", '{"top": 3}', 0), ("OLD", '{"top": 3}', 0),
+                                              ("BAD", "", 1)])
+def test_pg_mail_runs_the_query_of_before_only_without_failure_type(tmp_path, first, out, code):
+    (tmp_path / "psql").write_text(PG_MAIL_PSQL)
+    (tmp_path / "psql").chmod(0o755)
+    done = subprocess.run(["sh", "-c", composehelper.SCRIPTS["pg-mail"], "sh", "shop", first, "OLD"],
+                          capture_output=True, text=True, env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, timeout=30)
+    assert (done.returncode, done.stdout.strip()) == (code, out)
+    if code:
+        assert "password authentication failed" in done.stderr
+
+
+def test_locks_are_root_s(tmp_path, monkeypatch):
+    """The helper's locks in a folder of root's, never one a user may write."""
+    assert workspacehelper.LOCKS.is_relative_to(tmp_path) and os.path.isabs(workspacehelper.LOCKS)
+    with workspacehelper._subnet_lock():
+        assert (workspacehelper.LOCKS / ".subnets.lock").exists()
+        assert oct(workspacehelper.LOCKS.stat().st_mode & 0o777) == "0o700"
