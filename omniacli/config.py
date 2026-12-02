@@ -76,11 +76,12 @@ class Repository:
     fenced: bool = False
 
     def git(self, *args: str) -> list[str]:
-        """A git command on this repository, with its server's credentials; a fenced one's with its own only."""
-        if not self.fenced:
-            return ["git", *self.git_options, *args]
+        """A git command on this repository, with its server's credentials; fenced (a workspace's: its options start
+        with GIT_FENCE, gitcredentials.bind; a token's: fenced) with its own only, run by git_command."""
         options = tuple(self.git_options)
-        return [*git_command((*GIT_FENCE, *options) if options[:len(GIT_FENCE)] != GIT_FENCE else options), *args]
+        if self.fenced and options[:len(GIT_FENCE)] != GIT_FENCE:
+            options = (*GIT_FENCE, *options)
+        return [*git_command(options), *args]
 
 
 # the -c options a fenced git command starts with (a repository a token added, its clone included): none of the

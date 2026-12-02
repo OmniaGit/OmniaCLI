@@ -1774,6 +1774,38 @@ one), 404 (a wrong address, or a token that does not reach it). The credentials 
 `credentials/`, readable by OmniaCLI's user only; a token is never shown
 again (changing a credential with the token left empty keeps it).
 
+**A workspace's git is fenced** (Carlo, 02/12/2026: «chiudi per tutti»). Every
+git command on a repository of a workspace's instance — + Add a repository, a
+token's `add_repository`, Git pull, the auto update, the Update dialog and its
+branch switch, submodules, a staging's Rebuild with its code — reads with the
+instance's, server's or workspace's **own** credentials and keys only, or with
+nothing for a public repository; never with the **machine's own git
+credentials** (its user's `~/.git-credentials`, a credential helper, `~/.netrc`,
+`http.extraHeader`), the machine's git key, nor a deploy key another workspace
+made for the same address. git runs under `env` with `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`, an empty `HOME` and no askpass, with
+`-c credential.helper=` and `protocol.allow=never` (https only; ssh only with
+the workspace's own keys, `ssh -F /dev/null`; a local path only when named on
+the command, never a submodule's). The keys are the workspace's:
+`credentials/workspaces/<ws>/` holds its account key and its deploy keys. A
+deploy key made before, kept by address in `credentials/deploy-keys/`, is given
+the first time OmniaCLI meets it after the update to the workspaces whose
+instances then have a repository at that address, and recorded in
+`credentials/deploy-keys/owners.yaml`: their pulls keep using it. One that two
+workspaces use stays theirs, and «its key» shows it as **shared**, with their
+names; a workspace that types that address later does not get it and makes its
+own. «Add a repository» over ssh is refused until the workspace has its
+own key for it. The machine's own servers (outside the workspaces) keep the
+machine's git as before.
+
+**What an admin does after the update**: a repository of a workspace that was
+read with the machine's credentials or its git key stops updating, and its job
+says *this repository used the machine's credentials: save the workspace's git
+credentials (the workspace's page › External services › Git credentials)*. Save
+there a token that reads it (https), or, over ssh, make the workspace's key
+(+ Add a repository › its key, or *The key of this machine, for an account*,
+now the workspace's) and add it to the repository or to the account.
+
 ### GitHub
 
 No GitHub App and no OAuth app: a **fine-grained personal access token** made

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import backupcheck, backupchoices, packages, private, zerodowntime
-from .config import Instance, Repository, Server
+from .config import GIT_FENCE, Instance, Repository, Server, git_command
 from .jobs import Job, JobFailed
 
 # The environment of every program OmniaCLI runs. No git command may stop on
@@ -222,7 +222,7 @@ async def remote_branches(path: Path, remote: str, timeout: float = 30, git_opti
     code, current = await capture(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=path)
     if code:
         return {"error": current.splitlines()[0] if current else "not a git repository"}
-    code, out = await capture(["git", *git_options, "ls-remote", "--heads", remote], cwd=path, timeout=timeout)
+    code, out = await capture([*git_command(git_options), "ls-remote", "--heads", remote], cwd=path, timeout=timeout)
     if code == 0:
         branches = [line.split("refs/heads/", 1)[1] for line in out.splitlines() if "refs/heads/" in line]
         return {"branches": sorted(branches), "current": current, "note": None}
@@ -276,12 +276,35 @@ async def update_submodules(job: Job, repo: Repository, check: bool = True) -> N
     refuse, and they are kept."""
     if not (repo.path / ".gitmodules").is_file():
         return
+    first = len(job.lines)
     try:
         await run(job, repo.git("submodule", "update", "--init", "--recursive"),
                   cwd=repo.path, check=check)
     except JobFailed as exc:
+        hint = fenced_failure(repo, job.lines[first:])
+        if hint is not None:
+            raise JobFailed(hint) from exc
         raise JobFailed(f"[{repo.name}] {exc}: its submodules are not on the commits "
                         "it records") from exc
+
+
+# what a fenced git command (a workspace's repository, config.GIT_FENCE) answers when it needed credentials it no
+# longer gets: the machine's, which a workspace's repository never uses (Carlo, 02/12/2026: «chiudi per tutti»)
+_NO_CREDENTIALS = ("could not read Username", "could not read Password", "Authentication failed",
+                   "returned error: 401", "returned error: 403", "Permission denied (publickey)",
+                   "Could not read from remote repository", "Repository not found", "transport 'ssh' not allowed")
+
+
+def fenced_failure(repo: Repository, lines: list[str]) -> str | None:
+    """The words of a fenced git command of repo that failed for want of credentials (lines: its output), saying
+    where the workspace's own go; None for any other failure, or a repository that is not fenced."""
+    if not (repo.fenced or tuple(repo.git_options[:len(GIT_FENCE)]) == GIT_FENCE):
+        return None
+    text = "\n".join(lines)
+    if not any(sign in text for sign in _NO_CREDENTIALS):
+        return None
+    return (f"this repository used the machine's credentials: save the workspace's git credentials (the workspace's "
+            f"page › External services › Git credentials) ({repo.name})")
 
 
 # the choice of the package among the repositories (a repository named so would be taken for it)
@@ -357,6 +380,11 @@ async def pull(job: Job, instance: Instance, only: set[str] | None = None) -> bo
         except JobFailed:
             code, url = await capture(["git", "remote", "get-url", repo.remote], cwd=repo.path)
             said = git_failure(url.strip() if code == 0 else "", job.lines[first:])
+            hint = fenced_failure(repo, job.lines[first:])
+            if hint is not None:
+                if said:
+                    job.log(said)
+                raise JobFailed(hint) from None
             if said is None:
                 raise
             raise JobFailed(said) from None

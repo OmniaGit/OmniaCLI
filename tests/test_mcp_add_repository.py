@@ -343,7 +343,7 @@ async def test_a_token_clones_with_its_own_credentials_only(instance, client, en
     admin = await token_headers(client, "boss", "admin")
     for url in ("git@github.com:beta/private.git", "ssh://git@github.com/beta/private.git"):
         refused = await call(client, "add_repository", headers=admin, **good(confirm="acme-main", url=url))
-        assert "over https" in refused["error"], refused
+        assert "no key of its own" in refused["error"], refused
     assert seen == [] and untouched(instance)
     # https with the workspace's credentials (github.com): its store, the machine's helpers and ssh switched off
     answer = await call(client, "add_repository", headers=admin, **good(confirm="acme-main", wait_seconds=30))
@@ -352,7 +352,7 @@ async def test_a_token_clones_with_its_own_credentials_only(instance, client, en
     for options in seen:
         text = " ".join(options)
         assert options[:2] == ("-c", "credential.helper=") and "credential.helper=store --file=" in text, options
-        assert "protocol.allow=never" in text and "core.sshCommand" not in text and "insteadOf" not in text
+        assert "protocol.allow=never" in text and "core.sshCommand" not in text
     # no credentials of its own: none at all, never the machine's
     gitcredentials.save(settings.credentials_file, {})
     seen.clear()
@@ -360,12 +360,11 @@ async def test_a_token_clones_with_its_own_credentials_only(instance, client, en
         confirm="acme-main", name="public", url="https://github.com/OCA/web.git", wait_seconds=30))
     assert answer["status"] == "success", answer
     assert seen and all(o[:2] == ("-c", "credential.helper=") and "store" not in " ".join(o) for o in seen), seen
-    # the dialog: a person's, as before (ssh with the keys of the Addons tab)
+    # the dialog the same (Carlo, 02/12/2026: «chiudi per tutti»): no key of the workspace's own, no ssh
     seen.clear()
     resp = await client.post("/api/workspaces/acme/repositories/add", headers=post_as("mario"), json={
         "server": "acme-main", "url": "git@github.com:beta/private.git", "branch": "17.0", "name": "private"})
-    job = await wait_job(client, resp.json()["job"])
-    assert job["status"] == "success" and any("core.sshCommand" in " ".join(o) for o in seen), (job, seen)
+    assert resp.status_code == 400 and "no key of its own" in resp.text and seen == [], resp.text
 
 
 @pytest.mark.skipif(not available(), reason="git http-backend is not installed")
@@ -456,7 +455,7 @@ async def test_a_tokens_repository_stays_fenced(instance, client, env):
         assert tokens.fenced and not person.fenced
         text = " ".join(tokens.git_options)
         assert tokens.git_options[:2] == ("-c", "credential.helper=") and "protocol.allow=never" in text
-        assert "core.sshCommand" not in text and "insteadOf" not in text
+        assert "core.sshCommand" not in text and str(gitcredentials.git_key(settings.credentials_file)) not in text
         assert "core.sshCommand" not in " ".join(tokens.git("pull"))
     saved = settings.servers_file.read_text()
     assert saved.count("fenced: true") == 2, saved

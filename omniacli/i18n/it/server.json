@@ -597,6 +597,7 @@
  "Open it from the page of {machine}": "Aprila dalla pagina di {machine}",
  "Open it there": "Aprila là",
  "Open the deploy keys of the repository": "Apri le deploy key del repository",
+ "Shared: this key, made before each workspace had its own, is used by the workspaces {names}": "Condivisa: questa chiave, creata prima che ogni workspace avesse le sue, la usano i workspace {names}",
  "Open the job: {title}": "Apri il job: {title}",
  "Open until {time}, by {who}: whoever switches the profiler on in Odoo is recorded.": "Aperta fino alle {time} da {who}: chi accende la profilazione in Odoo viene registrato.",
  "Open until {time}: whoever switches the profiler on in Odoo is recorded.": "Aperta fino alle {time}: chi accende la profilazione in Odoo viene registrato.",

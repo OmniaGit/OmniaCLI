@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from omniacli import gitcredentials, ops
+from omniacli.config import GIT_FENCE
 from omniacli.jobs import Job
 
 from .test_app import POST, client  # noqa: F401 - the client fixture
@@ -149,7 +150,8 @@ async def test_the_pages(workspaces, client, env, tmp_path):
     assert (await client.post(url + "delete", headers=post_as("mario"), json={"host": "gitlab.com"})).status_code == 404
     assert (await client.post("/api/credentials/delete", headers=POST,
                               json={"kind": "server", "name": "srv", "host": "github.com"})).status_code == 200
-    assert settings.servers["srv"].test.repositories[0].git_options == ()
+    # a workspace's server: fenced, nothing of the machine's (Carlo, 02/12/2026)
+    assert settings.servers["srv"].test.repositories[0].git_options == GIT_FENCE
 
 
 def _working_copy(path, remote):
@@ -169,7 +171,8 @@ def test_a_token_leaves_an_ssh_repository_with_its_key_on_ssh(workspaces, env, t
     settings = env["settings"]
     settings.credentials_file = tmp_path / "credentials.yaml"
     gitcredentials.save(settings.credentials_file, {"workspace:acme": creds(("github.com", "bot", "tok"))})
-    key = gitcredentials.git_key(settings.credentials_file)
+    # the workspace's own account key (Carlo, 02/12/2026: never the machine's)
+    key = gitcredentials.git_key(settings.credentials_file, "acme")
     key.parent.mkdir(parents=True)
     key.write_text("a key\n")
     repo = settings.servers["srv"].test.repositories[0]
@@ -177,7 +180,7 @@ def test_a_token_leaves_an_ssh_repository_with_its_key_on_ssh(workspaces, env, t
     gitcredentials.bind(settings)
     options = list(repo.git_options)
     assert not any("insteadOf" in o for o in options)
-    assert any(o.startswith("core.sshCommand=ssh -i ") for o in options)
+    assert any(o.startswith("core.sshCommand=ssh -F /dev/null -i ") for o in options)
     assert _git(*options, "remote", "get-url", "origin", cwd=repo.path).stdout.strip() == "git@github.com:DueEsseTI/Common.git"
     # the token is still there for an https repository of the same server
     assert "-c" in options and any(o.startswith("credential.helper=store --file=") for o in options)
@@ -204,8 +207,9 @@ def test_each_repository_over_ssh_has_its_own_deploy_key(workspaces, env, tmp_pa
         "https://github.com/DueEsseTI/Common/settings/keys/new"
     assert gitcredentials.deploy_key_page("git@gitlab.example.com:acme/x.git").endswith("/acme/x/-/settings/repository#js-deploy-keys-settings")
     assert gitcredentials.deploy_key_page("git@172.30.0.13:x.git") is None
-    machine = gitcredentials.git_key(settings.credentials_file)
-    own = gitcredentials.deploy_key(settings.credentials_file, "git@github.com:DueEsseTI/Common.git")
+    # the workspace's own keys (Carlo, 02/12/2026): its account key, its deploy key
+    machine = gitcredentials.git_key(settings.credentials_file, "acme")
+    own = gitcredentials.deploy_key(settings.credentials_file, "git@github.com:DueEsseTI/Common.git", "acme")
     for path in (machine, own):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("a key\n")

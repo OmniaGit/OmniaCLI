@@ -86,7 +86,7 @@ from .auth import ROLES as ACCESS_ROLES
 from .auth import WORKSPACE_ROLE, Authenticator, Principal, hash_password, hash_token, new_token, verify_password
 from .auth import unknown_password
 from . import notify
-from .config import INVITATION_HOURS, Invitation, invitations_file_of, load_invitations, save_invitations
+from .config import INVITATION_HOURS, Invitation, git_command, invitations_file_of, load_invitations, save_invitations
 from .config import (
     PUBLISHED_COMMANDS,
     PULLER_FILE_MIB,
@@ -7387,7 +7387,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if code:
                 raise JobFailed(f"{row['url']} no longer has the commit {row['commit'][:10]}")
             await ops.run(job, ["git", "reset", "--hard", row["commit"]], cwd=target)
-            await ops.run(job, ["git", "submodule", "update", "--init", "--recursive"], cwd=target, check=False)
+            # the role's own credentials, fenced for a workspace's server (config.git_command)
+            await ops.run(job, [*git_command(options), "submodule", "update", "--init", "--recursive"], cwd=target,
+                          check=False)
             return target
         except JobFailed as exc:
             if not row.get("code"):
@@ -8399,11 +8401,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if repo is None:
                 job.log(f"--- [{theirs.name}] not in {server}: cloned as in {parent}")
                 url = await ops.git(theirs, "remote", "get-url", theirs.remote)
-                # a token's repository (fenced) stays fenced in the staging
-                options = (gitcredentials.fenced_options(settings, server) if theirs.fenced
-                           else gitcredentials.options_for(settings, server, url))
+                # a workspace's staging: fenced (gitcredentials.options_for), its own credentials and keys only
                 path = await workspaceops.clone(job, ws, instance, "production", theirs.name, url, theirs.branch,
-                                                options)
+                                                gitcredentials.options_for(settings, server, url))
                 repo = dataclasses.replace(theirs, path=path, remote="origin")
                 added.append(theirs.name)
             job.log(f"--- [{repo.name}] to {commit[:10]} of {parent} ({theirs.branch})")
@@ -10109,9 +10109,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         keep_going (several chosen in + Add a repository), the one that
         cannot be cloned left out, said as a warning of the job (its
         result's left_out: {name: why}), and the others added. The server
-        as it is then (Add a repository, the catalog of modules). fenced (a
-        token's): the instance's or its workspace's own credentials only
-        (gitcredentials.fenced_options), never what the machine holds."""
+        as it is then (Add a repository, the catalog of modules). Fenced for
+        everyone (gitcredentials.options_for of a workspace's server): its
+        own credentials and keys only, never the machine's; fenced (a
+        token's) is also kept on the rows."""
         server = settings.servers[name]
         roles = [role for role in ROLES if getattr(server, role) is not None]
         current = {role: list(getattr(server, role).repositories) for role in roles}
@@ -10119,8 +10120,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         left: dict[str, str] = {}
         try:
             for repo, url, branches in list(wanted):
-                options = (gitcredentials.fenced_options(settings, name) if fenced
-                           else gitcredentials.options_for(settings, name, url))
+                options = gitcredentials.options_for(settings, name, url)
                 try:
                     for role in roles:
                         cloned[role][repo] = await workspaceops.clone(job, ws, instance, role, repo, url,
@@ -10172,10 +10172,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         branch is merged into production's as for every server), named in their odoo.conf, both restarted once at
         the end: their modules can then be installed. One ({url, branch, test_branch, name}) or several
         (repositories: [{url, branch, name}]): of several, one that cannot be cloned is left out and said, the
-        others added. Who may (the dialog's admin, a token's confirm) is the caller's. A token's (token): over https
-        only, with the instance's or its workspace's own credentials or none (a public repository), never the
-        machine's git helper nor its ssh keys, which are kept by address, not by workspace (the review of
-        5a043e9..936c550). The job; ActionRefused: why not."""
+        others added. Who may (the dialog's admin, a token's confirm) is the caller's. Read for everyone (Carlo,
+        02/12/2026: «chiudi per tutti») with the instance's or its workspace's own credentials, or none (a public
+        repository), and over ssh with the workspace's own key only, never what the machine holds; a token's rows
+        are kept fenced too. The job; ActionRefused: why not."""
         found = settings.workspace_of(name)
         ws = settings.workspaces.get(found) if found else None
         if ws is None or name not in settings.servers or not name.startswith(f"{ws.name}-"):
@@ -10212,10 +10212,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     workspaceops.check_repository(repo, url, branch)
             except JobFailed as exc:
                 raise ActionRefused(str(exc)) from None
-            if token and not workspaceops.REPOSITORY_URL.fullmatch(url):
-                raise ActionRefused("A token adds a repository over https only, with the git credentials of the "
-                                    "instance or its workspace: over ssh the keys are the machine's, kept by address "
-                                    "for every workspace (a person adds it from «Add a repository»)")
+            if workspaceops.REPOSITORY_SSH.fullmatch(url) and not gitcredentials.keys_for(settings, name, url):
+                raise ActionRefused(f"{url} is over ssh, and workspace {ws.name} has no key of its own for it: make "
+                                    "its key first (+ Add a repository › its key) and add it to the repository, or "
+                                    "add it over https with the workspace's git credentials")
             if any(r.name == repo for role in roles for r in getattr(server, role).repositories):
                 raise ActionRefused(f"{name} has a repository {repo} already")
             if repo == moduleupload.FOLDER:
@@ -10257,19 +10257,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         time, its public half: with url (git@host:org/repo.git), that
         repository's own deploy key and the page where it is added (GitHub
         accepts a key as the deploy key of one repository only); without,
-        the machine's git key, for an account's SSH keys (an account that
-        reads several repositories)."""
+        the workspace's account key, for an account's SSH keys (an account
+        that reads several repositories). Both the workspace's own: never
+        another workspace's nor the machine's (Carlo, 02/12/2026)."""
         a_workspace(workspace)
         if settings.credentials_file is None:
             return refuse("No credentials file in this configuration: the git key has no place")
         url = str((payload or {}).get("url") or "").strip()
         if url:
-            key = gitcredentials.deploy_key(settings.credentials_file, url)
+            # its own, or the one kept by address given to it at the update (shared: said, with who)
+            key = gitcredentials.workspace_deploy_key(settings.credentials_file, url, workspace)
             if key is None or not workspaceops.REPOSITORY_SSH.fullmatch(url) or ".." in url:
-                return refuse(f"{url!r} is not the address of a repository over ssh (git@host:org/repo.git): "
-                              "one over https is read with the token of the git credentials")
+                return refuse(f"{workspaceops.redacted(url)!r} is not the address of a repository over ssh "
+                              "(git@host:org/repo.git): one over https is read with the token of the git credentials")
         else:
-            key = gitcredentials.git_key(settings.credentials_file)
+            key = gitcredentials.git_key(settings.credentials_file, workspace)
         try:
             public = await sshlinks.ensure_key(key.parent, key.name)
         except (sshlinks.SshError, OSError) as exc:
@@ -10277,7 +10279,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # the repositories of the workspaces' servers use it from now
         await asyncio.to_thread(gitcredentials.bind, settings)
         if url:
-            return {"ok": True, "public_key": public, "kind": "deploy", "page": gitcredentials.deploy_key_page(url)}
+            return {"ok": True, "public_key": public, "kind": "deploy", "page": gitcredentials.deploy_key_page(url),
+                    "shared": gitcredentials.shared_with(settings, url, workspace) or []}
         return {"ok": True, "public_key": public, "kind": "machine"}
 
     # --- Add a repository «From GitHub» (github.py): its repositories, then its branches ---

@@ -200,8 +200,20 @@ _SCP = re.compile(r"git@([A-Za-z0-9.-]+):/?(.+)")
 _SSH = re.compile(r"ssh://git@([A-Za-z0-9.-]+)(?::(\d{1,5}))?/(.+)")
 
 
-def git_key(credentials_file: Path) -> Path:
-    return store_dir(credentials_file) / GIT_KEY_NAME
+# a workspace's own keys (Carlo, 02/12/2026: «chiudi per tutti»): its account key and its deploy keys, never another
+# workspace's nor the machine's
+WORKSPACE_KEYS = "workspaces"
+
+
+def key_dir(credentials_file: Path, workspace: str | None = None) -> Path:
+    """Where the keys of a workspace are; None: the machine's own (its servers outside the workspaces)."""
+    return store_dir(credentials_file) / WORKSPACE_KEYS / workspace if workspace else store_dir(credentials_file)
+
+
+def git_key(credentials_file: Path, workspace: str | None = None) -> Path:
+    """The account key of a workspace (one key for an account that reads several of its repositories); None: the
+    machine's, which a workspace's repository never uses."""
+    return key_dir(credentials_file, workspace) / GIT_KEY_NAME
 
 
 def ssh_address(url: str) -> tuple[str, str, str] | None:
@@ -234,11 +246,13 @@ def deploy_key_name(url: str) -> str | None:
     return f"id_ed25519_{readable}-{digest}"
 
 
-def deploy_key(credentials_file: Path, url: str) -> Path | None:
+def deploy_key(credentials_file: Path, url: str, workspace: str | None = None) -> Path | None:
     """Where the deploy key of the repository at an ssh address is (made or
-    not); None for an address that is not over ssh."""
+    not), the workspace's (a key is found by workspace, never by address
+    alone); without workspace, where one made before keys were a
+    workspace's is. None for an address that is not over ssh."""
     name = deploy_key_name(url)
-    return store_dir(credentials_file) / DEPLOY_KEYS / name if name else None
+    return key_dir(credentials_file, workspace) / DEPLOY_KEYS / name if name else None
 
 
 def deploy_key_page(url: str) -> str | None:
@@ -257,25 +271,33 @@ def deploy_key_page(url: str) -> str | None:
     return None
 
 
-def ssh_options(*keys: Path, known: Path | None = None) -> tuple[str, ...]:
+def ssh_options(*keys: Path, known: Path | None = None, fenced: bool = False) -> tuple[str, ...]:
     """The -c option that has git's ssh use these keys only, in this order
-    (no agent, no prompt), a host's key recorded the first time it is met."""
+    (no agent, no prompt), a host's key recorded the first time it is met;
+    fenced (a workspace's): ssh allowed past config.GIT_FENCE, and no ssh
+    configuration of the machine's user (-F /dev/null: no IdentityFile of
+    its own)."""
     known = known or keys[0].parent / GIT_KNOWN_HOSTS
-    command = ("ssh " + " ".join(f"-i {shlex.quote(str(key))}" for key in keys)
+    command = ("ssh" + (" -F /dev/null" if fenced else "") + " "
+               + " ".join(f"-i {shlex.quote(str(key))}" for key in keys)
                + " -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes"
                f" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={shlex.quote(str(known))}")
-    return ("-c", f"core.sshCommand={command}")
+    return (*(("-c", "protocol.ssh.allow=always") if fenced else ()), "-c", f"core.sshCommand={command}")
 
 
 def keys_for(settings, server: str, url: str | None = None) -> list[Path]:
     """The keys of OmniaCLI a workspace's server reads a repository with over
-    ssh: the repository's deploy key (when made), then the machine's git key
-    (when made); none for a server outside the workspaces."""
-    if settings.credentials_file is None or settings.workspace_of(server) is None:
+    ssh, its workspace's own: the repository's deploy key (when made), then
+    the workspace's account key (when made); never the machine's git key
+    nor a deploy key another workspace made; none for a server outside the
+    workspaces."""
+    workspace = settings.workspace_of(server)
+    if settings.credentials_file is None or workspace is None:
         return []
-    own = deploy_key(settings.credentials_file, url) if url else None
-    machine = git_key(settings.credentials_file)
-    return [key for key in (own, machine) if key is not None and key.is_file()]
+    # its own deploy key, or one kept by address given to it (the workspaces that had a repository there then)
+    own = workspace_deploy_key(settings.credentials_file, url, workspace) if url else None
+    account = git_key(settings.credentials_file, workspace)
+    return [key for key in (own, account) if key is not None and key.is_file()]
 
 
 def _with_keys(settings, server: str, options: tuple[str, ...], url: str | None = None) -> tuple[str, ...]:
@@ -283,7 +305,8 @@ def _with_keys(settings, server: str, options: tuple[str, ...], url: str | None 
     keys = keys_for(settings, server, url)
     if not keys:
         return options
-    return (*options, *ssh_options(*keys, known=store_dir(settings.credentials_file) / GIT_KNOWN_HOSTS))
+    return (*options, *ssh_options(*keys, known=store_dir(settings.credentials_file) / GIT_KNOWN_HOSTS,
+                                   fenced=settings.workspace_of(server) is not None))
 
 
 def remote_url(path: Path, remote: str = "origin") -> str | None:
@@ -341,18 +364,25 @@ def git_options(store: Path, hosts, rewrite: bool = True) -> tuple[str, ...]:
 def _options(settings, server: str, creds: dict, store: Path | None, url: str | None) -> tuple[str, ...]:
     """The options of a repository of a server at url (None: not known): an
     ssh remote OmniaCLI has a key for keeps ssh, whatever token its host
-    has; an https one gets the token of its host from the store."""
+    has; an https one gets the token of its host from the store. A
+    workspace's server (Carlo, 02/12/2026: «chiudi per tutti»): fenced
+    (config.GIT_FENCE, config.git_command), its own credentials and keys
+    only, none of the machine's."""
     keys = keys_for(settings, server, url)
     options = git_options(store, creds, rewrite=not keys) if creds and store is not None else ()
+    if settings.workspace_of(server) is not None:
+        options = (*GIT_FENCE, *options)
     return _with_keys(settings, server, options, url)
 
 
 def options_for(settings, server: str, url: str | None = None) -> tuple[str, ...]:
     """The git options of a server's credentials (a server of the form, not
     saved yet, included) for its repository at url (a clone: its deploy key
-    over ssh; None: any); () without any."""
+    over ssh; None: any); () without any. A workspace's server's are
+    fenced (_options): its own credentials and keys only."""
     if settings.credentials_file is None:
-        return ()
+        # a workspace's server fenced still: nothing of the machine's, and no credentials of its own
+        return GIT_FENCE if settings.workspace_of(server) is not None else ()
     try:
         creds = merged(load(settings.credentials_file), server, settings.workspace_of(server))
     except CredentialError:
@@ -362,33 +392,84 @@ def options_for(settings, server: str, url: str | None = None) -> tuple[str, ...
 
 
 def _fenced(creds: dict, store: Path | None) -> tuple[str, ...]:
-    """config.GIT_FENCE, then the store of the server's own credentials when it has any."""
+    """config.GIT_FENCE, then the store of the server's own credentials when it has any (a repository a token added
+    to a server outside the workspaces, if one ever is: config.Repository.fenced)."""
     return (*GIT_FENCE, *(git_options(store, creds, rewrite=False) if creds and store is not None else ()))
 
 
-def fenced_options(settings, server: str) -> tuple[str, ...]:
-    """The git options of a repository a token added, its clone and every later command (config.Repository.fenced):
-    the instance's or its workspace's own credentials only (their store), or none at all (a public repository);
-    never what the machine holds for other customers (options_for falls back to the machine's git and adds the
-    machine's keys, kept by address for every workspace). config.git_command runs them without the machine's git
-    configuration."""
-    creds = {}
-    if settings.credentials_file is not None:
-        try:
-            creds = merged(load(settings.credentials_file), server, settings.workspace_of(server))
-        except CredentialError:
-            creds = {}
-    store = write_store(store_dir(settings.credentials_file), server, creds) if creds else None
-    return _fenced(creds, store)
+# who may use each deploy key made before keys were a workspace's (credentials/deploy-keys/<name>): written once, the
+# first time OmniaCLI meets the key after the update, never widened afterwards
+DEPLOY_OWNERS = "owners.yaml"
+
+
+def deploy_key_owners(credentials_file: Path) -> dict[str, list[str]]:
+    """{key name: the workspaces that may use it}, of the deploy keys kept by address."""
+    path = store_dir(credentials_file) / DEPLOY_KEYS / DEPLOY_OWNERS
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    return {str(k): [str(w) for w in (v or [])] for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def adopt_deploy_keys(settings, addresses: dict[str, tuple[str, set]]) -> None:
+    """The deploy keys made before keys were a workspace's (kept by address): each one is given, once, to the
+    workspaces whose instances have a repository at its address now (addresses: the key's name → (an address of
+    it, the workspaces of the repositories that use it, None for the machine's own servers)), and recorded in
+    DEPLOY_OWNERS: they keep pulling with it; a workspace that types that address later does not get it (it makes
+    its own, + Add a repository › its key). A key no workspace uses now is nobody's."""
+    folder = store_dir(settings.credentials_file) / DEPLOY_KEYS
+    if not folder.is_dir():
+        return
+    owners = deploy_key_owners(settings.credentials_file)
+    changed = False
+    for key in sorted(folder.iterdir()):
+        if not key.is_file() or key.suffix or key.name in owners or key.name == DEPLOY_OWNERS:
+            continue
+        _, users = addresses.get(key.name, ("", set()))
+        owners[key.name] = sorted(w for w in users if w)
+        changed = True
+    if changed:
+        path = folder / DEPLOY_OWNERS
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            yaml.safe_dump(owners, fh, sort_keys=True)
+        os.replace(tmp, path)
+
+
+def workspace_deploy_key(credentials_file: Path, url: str, workspace: str) -> Path | None:
+    """The deploy key a workspace reads the repository at an ssh address with: its own, or, until it makes one, the
+    one kept by address that was given to it (adopt_deploy_keys); None for an address that is not over ssh."""
+    own = deploy_key(credentials_file, url, workspace)
+    legacy = deploy_key(credentials_file, url)
+    if own is not None and not own.is_file() and legacy is not None and legacy.is_file() \
+            and workspace in deploy_key_owners(credentials_file).get(legacy.name, ()):
+        return legacy
+    return own
+
+
+def shared_with(settings, url: str, workspace: str) -> list[str] | None:
+    """The workspaces a deploy key kept by address is shared by, when workspace uses it with others; None when it
+    uses a key of its own (or one of its alone)."""
+    legacy = deploy_key(settings.credentials_file, url)
+    users = deploy_key_owners(settings.credentials_file).get(legacy.name, []) if legacy is not None else []
+    return users if workspace in users and len(users) > 1 else None
 
 
 def bind(settings) -> None:
     """Every repository of every server gets the git options of its server's
     credentials (none: the machine's git) and of its address (its keys over
     ssh, read from its .git/config); the store files of servers that have
-    none any more are removed. A fenced repository (a token's) its own
-    credentials only (fenced_options)."""
+    none any more are removed. A workspace's repository (_options), and a
+    fenced one (a token's), its own credentials and keys only; a deploy
+    key kept by address is given first to the workspaces that use its
+    address (adopt_deploy_keys)."""
     if settings.credentials_file is None:
+        for name, server in settings.servers.items():
+            for inst in (server.production, server.test):
+                for repo in (inst.repositories if inst is not None else []):
+                    repo.git_options = options_for(settings, name) if not repo.fenced else GIT_FENCE
         return
     try:
         found = load(settings.credentials_file)
@@ -396,6 +477,15 @@ def bind(settings) -> None:
         found = {}
     folder = store_dir(settings.credentials_file)
     kept = set()
+    addresses: dict[str, tuple[str, set]] = {}
+    for name, server in settings.servers.items():
+        for inst in (server.production, server.test):
+            for repo in (inst.repositories if inst is not None else []):
+                url = remote_url(repo.path, repo.remote)
+                key = deploy_key_name(url) if url else None
+                if key:
+                    addresses.setdefault(key, (url, set()))[1].add(settings.workspace_of(name))
+    adopt_deploy_keys(settings, addresses)
     for name, server in settings.servers.items():
         creds = merged(found, name, settings.workspace_of(name))
         store = None
@@ -404,8 +494,9 @@ def bind(settings) -> None:
             kept.add(store.name)
         for inst in (server.production, server.test):
             for repo in (inst.repositories if inst is not None else []):
-                repo.git_options = (_fenced(creds, store) if repo.fenced
-                                    else _options(settings, name, creds, store, remote_url(repo.path, repo.remote)))
+                options = _options(settings, name, creds, store, remote_url(repo.path, repo.remote))
+                repo.git_options = (_fenced(creds, store) if repo.fenced and options[:len(GIT_FENCE)] != GIT_FENCE
+                                    else options)
     if folder.is_dir():
         for stale in folder.glob("server-*.store"):
             if stale.name not in kept:

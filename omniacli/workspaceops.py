@@ -567,15 +567,23 @@ async def update_repository(job: Job, repo: config.Repository, branch: str) -> b
         job.log(changes)
         raise JobFailed(f"[{repo.name}] {repo.path} has uncommitted changes")
     before = await ops.git(repo, "rev-parse", "HEAD")
-    if branch == repo.branch:
-        job.log(f"--- [{repo.name}] pull {repo.remote}/{branch}")
-        await ops.ensure_ready(job, repo)
-        await run(job, repo.git("pull", "--ff-only", repo.remote, branch), cwd=repo.path)
-    else:
-        job.log(f"--- [{repo.name}] from {repo.branch} to {branch}")
-        await run(job, repo.git("fetch", repo.remote, f"+refs/heads/{branch}:refs/remotes/{repo.remote}/{branch}"),
-                  cwd=repo.path)
-        await run(job, repo.git("checkout", "-B", branch, "--track", f"{repo.remote}/{branch}"), cwd=repo.path)
+    first = len(job.lines)
+    try:
+        if branch == repo.branch:
+            job.log(f"--- [{repo.name}] pull {repo.remote}/{branch}")
+            await ops.ensure_ready(job, repo)
+            await run(job, repo.git("pull", "--ff-only", repo.remote, branch), cwd=repo.path)
+        else:
+            job.log(f"--- [{repo.name}] from {repo.branch} to {branch}")
+            await run(job, repo.git("fetch", repo.remote, f"+refs/heads/{branch}:refs/remotes/{repo.remote}/{branch}"),
+                      cwd=repo.path)
+            await run(job, repo.git("checkout", "-B", branch, "--track", f"{repo.remote}/{branch}"), cwd=repo.path)
+    except JobFailed:
+        # a workspace's repository that needed the machine's credentials: where its own go
+        hint = ops.fenced_failure(repo, job.lines[first:])
+        if hint is None:
+            raise
+        raise JobFailed(hint) from None
     await ops.update_submodules(job, repo)
     after = await ops.git(repo, "rev-parse", "HEAD")
     if before == after:
@@ -611,7 +619,7 @@ async def clone(job: Job, ws: Workspace, instance: str, role: str, name: str, ur
     job.log(f"--- clone {url} ({branch}) into {target}")
     first = len(job.lines)
     try:
-        # fenced options (a token's, gitcredentials.fenced_options): without the machine's git configuration
+        # a workspace's server: fenced options (gitcredentials.options_for), none of the machine's git config
         await run(job, [*config.git_command(git_options), "clone", "--branch", branch, "--recurse-submodules", "--",
                         url, str(target)], timeout=CLONE_TIMEOUT)
     except JobFailed:

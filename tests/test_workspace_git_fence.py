@@ -86,9 +86,11 @@ def test_never_the_machines_keys_nor_another_workspaces(workspaces, env, tmp_pat
     assert gitcredentials.options_for(settings, "solo", SSH_URL) == ()
 
 
-def test_a_deploy_key_made_by_address_goes_to_its_only_workspace(workspaces, env, tmp_path):  # noqa: F811
-    """A deploy key made before keys were a workspace's: taken by the workspace whose repositories alone use its
-    address; one whose address two workspaces use is nobody's."""
+async def test_an_existing_ssh_repository_keeps_its_deploy_key_after_the_update(workspaces, env, tmp_path,  # noqa: F811
+                                                                                client):
+    """A deploy key made before keys were a workspace's (kept by address): given, the first time OmniaCLI meets it,
+    to the workspaces that have a repository at its address, recorded; their pulls keep using it. Another workspace
+    typing that address later does not get it: it makes its own."""
     settings = env["settings"]
     settings.credentials_file = tmp_path / "credentials.yaml"
     gitcredentials.save(settings.credentials_file, {})
@@ -96,20 +98,48 @@ def test_a_deploy_key_made_by_address_goes_to_its_only_workspace(workspaces, env
     repo = settings.servers["srv"].test.repositories[0]
     sh("git", "remote", "set-url", "origin", SSH_URL, cwd=repo.path)
     gitcredentials.bind(settings)
-    own = gitcredentials.deploy_key(settings.credentials_file, SSH_URL, "acme")
-    assert own.is_file() and not by_address.exists()
-    assert any(str(own) in o for o in settings.servers["srv"].test.repositories[0].git_options)
-    # another legacy key whose address two workspaces use: left where it is, used by none
+    assert gitcredentials.deploy_key_owners(settings.credentials_file)[by_address.name] == ["acme"]
+    pull = " ".join(settings.servers["srv"].test.repositories[0].git("pull", "--ff-only"))
+    assert str(by_address) in pull and "protocol.ssh.allow=always" in pull, pull
+    # beta, which had no repository there, is refused the key: by the options, by the dialog's key
+    settings.workspaces["beta"].servers.append("beta-x")
+    assert gitcredentials.keys_for(settings, "beta-x", SSH_URL) == []
+    settings.workspaces["beta"].members["eva"] = "admin"
+    made = (await client.post("/api/workspaces/beta/git-key", headers=post_as("eva"), json={"url": SSH_URL})).json()
+    assert made.get("kind") == "deploy" and made["shared"] == [], made
+    beta_key = gitcredentials.deploy_key(settings.credentials_file, SSH_URL, "beta")
+    assert beta_key.is_file() and beta_key != by_address
+    gitcredentials.bind(settings)
+    assert gitcredentials.deploy_key_owners(settings.credentials_file)[by_address.name] == ["acme"]
+    assert str(by_address) in " ".join(settings.servers["srv"].test.repositories[0].git_options)
+
+
+async def test_a_deploy_key_two_workspaces_use_is_shared_by_them_only(workspaces, env, tmp_path, client):  # noqa: F811
+    settings = env["settings"]
+    settings.credentials_file = tmp_path / "credentials.yaml"
+    gitcredentials.save(settings.credentials_file, {})
     other_url = "git@github.com:shared/x.git"
     legacy = gitcredentials.deploy_key(settings.credentials_file, other_url)
+    legacy.parent.mkdir(parents=True, exist_ok=True)
     legacy.write_text("key")
-    sh("git", "remote", "set-url", "origin", other_url, cwd=repo.path)
+    legacy.with_name(legacy.name + ".pub").write_text("ssh-ed25519 AAAA shared\n")
     solo = a_server_outside(settings)
+    folder = tmp_path / "beta-copy"
+    sh("git", "clone", "-q", str(solo.test.repositories[0].path), str(folder))
+    solo.instances["test"] = dataclasses.replace(solo.test, repositories=[
+        dataclasses.replace(solo.test.repositories[0], path=folder)])
     settings.workspaces["beta"].servers.append("solo")
-    sh("git", "remote", "set-url", "origin", other_url, cwd=solo.test.repositories[0].path)
+    for path in (settings.servers["srv"].test.repositories[0].path, folder):
+        sh("git", "remote", "set-url", "origin", other_url, cwd=path)
     gitcredentials.bind(settings)
-    assert legacy.is_file() and not gitcredentials.deploy_key(settings.credentials_file, other_url, "acme").exists()
-    assert not any(str(legacy) in o for o in settings.servers["srv"].test.repositories[0].git_options)
+    assert gitcredentials.deploy_key_owners(settings.credentials_file)[legacy.name] == ["acme", "beta"]
+    for server in ("srv", "solo"):
+        assert gitcredentials.keys_for(settings, server, other_url)[0] == legacy
+    settings.workspaces["zeta"] = dataclasses.replace(settings.workspaces["beta"], name="zeta", servers=["zeta-x"])
+    assert gitcredentials.keys_for(settings, "zeta-x", other_url) == []
+    # the panel says it is shared, and with whom
+    shown = (await client.post("/api/workspaces/acme/git-key", headers=post_as("mario"), json={"url": other_url})).json()
+    assert shown["public_key"].startswith("ssh-ed25519 AAAA shared") and shown["shared"] == ["acme", "beta"], shown
 
 
 async def test_the_dialog_over_ssh_needs_the_workspaces_own_key(instance, client):  # noqa: F811
@@ -127,8 +157,7 @@ async def test_the_dialog_over_ssh_needs_the_workspaces_own_key(instance, client
     resp = await client.post("/api/workspaces/acme/repositories/add", headers=post_as("mario"), json=body)
     job = await wait_job(client, resp.json()["job"])
     assert job["status"] == "success", job
-    repo = settings.servers["acme-main"].production.repository("private")
-    text = " ".join(repo.git_options)
+    text = " ".join(gitcredentials.options_for(settings, "acme-main", SSH_URL))
     assert str(own) in text and str(gitcredentials.git_key(settings.credentials_file)) not in text
     # the account key of the page (no url) is the workspace's, not the machine's
     account = (await client.post("/api/workspaces/acme/git-key", headers=post_as("mario"), json={})).json()
