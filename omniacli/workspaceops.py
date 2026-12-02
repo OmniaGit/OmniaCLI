@@ -23,6 +23,8 @@ from .ops import capture, run
 # minutes to be created (the modules installed)
 HELPER_TIMEOUT = 300
 INIT_TIMEOUT = 1800
+# the first build of an image on the machine (OpenERP 6.1: 5-10 minutes, its downloads included)
+IMAGE_TIMEOUT = 3600
 
 
 def helper(*args: str) -> list[str]:
@@ -36,6 +38,17 @@ def compose(project: str, *args: str) -> list[str]:
 def templates() -> dict[str, stacktemplates.Template]:
     """The templates the root helper creates instances from."""
     return stacktemplates.available([workspacehelper.TEMPLATES, templatestore.INSTALLED])
+
+
+def template_rows() -> list[dict]:
+    """The templates here (the Templates page): the package's and those downloaded, and which one is used; a
+    downloaded one that builds its image is none, as for the root helper."""
+    package = stacktemplates.available([workspacehelper.TEMPLATES])
+    downloaded = stacktemplates.available([templatestore.INSTALLED], package=False)
+    used = templates()
+    return [{"name": name, "label": used[name].label, "package": package[name].version if name in package else None,
+             "downloaded": downloaded[name].version if name in downloaded else None,
+             "used": used[name].version} for name in sorted(used)]
 
 
 def storage_path(ws: Workspace) -> Path:
@@ -117,6 +130,14 @@ async def create_instance(job: Job, ws: Workspace, instance: str, template: stac
     await _helper(job, "disk", ws.name, ws.storage, str(int(ws.limits["disk_gb"])))
     await apply_limits(job, ws)
     job.log(f"--- instance {instance} from template {template.name} {template.version}")
+    if template.build is not None:
+        # an image built on the machine (OpenERP 6.1): the first time from the template's build context, by the root
+        # helper, its log in the job's; a later creation finds it there
+        job.log("--- Preparing the image (the first time 5-10 minutes)")
+        await run(job, helper("image", template.name), timeout=IMAGE_TIMEOUT)
+    if setup and template.off.get("setup"):
+        job.log(f"WARNING: {template.off['setup']}")
+        setup = None
     # a database of another machine (AD-003): its connection on the helper's input, said without its password
     if remote:
         job.log(f"--- its database is {remote.get('database')} on {remote.get('host')}:{remote.get('port')}, "

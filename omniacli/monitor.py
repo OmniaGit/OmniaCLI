@@ -43,6 +43,7 @@ import httpx
 from cryptography import x509
 
 from . import notify, ops, relay
+from .plugin_api import probe_path
 from .jobs import JobFailed
 
 _logger = logging.getLogger(__name__)
@@ -299,7 +300,8 @@ class Monitor:
         port = inst.plugin.web_port(inst)
         started = time.monotonic()
         try:
-            resp = await client.get(f"http://127.0.0.1:{port}/web/login?{PROBE}=1", timeout=TIMEOUT)
+            # /web/login, or the page the instance's template names (OpenERP 6.1: /web/webclient/home)
+            resp = await client.get(f"http://127.0.0.1:{port}{probe_path(inst)}?{PROBE}=1", timeout=TIMEOUT)
         except httpx.HTTPError as exc:
             return False, None, type(exc).__name__
         ms = int((time.monotonic() - started) * 1000)

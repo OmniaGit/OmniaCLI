@@ -127,7 +127,7 @@ install -d "$PKG/DEBIAN" "$PKG/opt/omniacli/dist" "$PKG/opt/omniacli/requirement
     "$PKG/usr/share/doc/omniacli" "$PKG/etc/default" "$PKG/etc/sudoers.d"
 install -m 644 "$WORK"/dist/omniacli-*.whl "$PKG/opt/omniacli/dist/"
 install -m 644 "$SRC"/packaging/debian/requirements/py*.txt "$SRC"/packaging/debian/requirements/tools.txt \
-    "$SRC"/packaging/debian/requirements/tools-py39.txt \
+    "$SRC"/packaging/debian/requirements/tools-py39.txt "$SRC"/packaging/debian/requirements/tools-py37.txt \
     "$PKG/opt/omniacli/requirements/"
 ln -s /opt/omniacli/venv/bin/omniacli "$PKG/usr/bin/omniacli"
 install -m 644 "$FILES/omniacli.service" "$PKG/usr/lib/systemd/system/omniacli.service"
@@ -139,6 +139,11 @@ for template in "$SRC"/templates/*/; do
     install -d -m 755 "$PKG/usr/share/omniacli/templates/$name"
     install -m 644 "$template"template.json "$template"compose.yaml "$template"odoo.conf.in \
         "$PKG/usr/share/omniacli/templates/$name/"
+    # the build context of an image built on the machine (stacktemplates.BUILD_FOLDER): the package's only
+    if [ -d "$template"build ]; then
+        install -d -m 755 "$PKG/usr/share/omniacli/templates/$name/build"
+        install -m 644 "$template"build/* "$PKG/usr/share/omniacli/templates/$name/build/"
+    fi
 done
 install -m 644 "$FILES/default" "$PKG/etc/default/omniacli"
 install -m 440 "$FILES/sudoers" "$PKG/etc/sudoers.d/omniacli"

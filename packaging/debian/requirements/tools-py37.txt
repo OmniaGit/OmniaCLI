@@ -1,0 +1,14 @@
+# What OmniaCLI's tools (tools.txt) need on an Odoo image with Python 3.7
+# (odoo:13.0 and odoo:14.0, Debian 10): click 8.1.8 (8.5 needs 3.10), and the
+# backports click and manifestoo-core ask before Python 3.8 and 3.9. Installed
+# by postinst into /opt/omniacli/venv/omniacli-tools/py37 (for Python 3.7,
+# whatever the machine's), which the compose helper's update puts in front of
+# the tools on such an image only (composehelper.py, TOOLS_PY37). An image
+# with an older Python (odoo:12.0, 3.5) runs no click-odoo-update at all.
+# Written by hand: click-odoo-update tried on odoo:13.0 and odoo:14.0 with
+# these (01/12/2026), the last releases that still install on Python 3.7.
+click==8.1.8
+importlib-metadata==6.7.0
+zipp==3.15.0
+typing-extensions==4.7.1
+importlib-resources==5.12.0

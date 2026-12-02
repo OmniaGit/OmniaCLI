@@ -42,14 +42,16 @@ TIMEOUT = 20  # the whole command; the statements stop at 10 s, the connection a
 CONNECT = "connect_timeout=5"
 SHOWN = 20  # the profiles of a page listed, the newest first
 QUERIES = 3  # the slowest queries of each, cut at 300 characters by the query itself
-FIRST_MAJOR = 15  # the profiler is in Odoo from 15
+# the profiler is in Odoo from 15, the count of the queries of a profile (sql_count, which the list reads) from 16:
+# Odoo 15 is said as one without (measured on odoo:15.0, 01/12/2026)
+FIRST_MAJOR = 16
 # why there is no list: a sentence each
-NO_PROFILER = "no_profiler"  # Odoo before 15: no ir_profile
+NO_PROFILER = "no_profiler"  # Odoo before 16: no ir_profile, or one without sql_count
 UNREADABLE = "unreadable"
 
 
 class NoProfiler(Exception):
-    """The database has no ir_profile: an Odoo before 15."""
+    """The database has no ir_profile (an Odoo before 15) or one without sql_count (Odoo 15)."""
 
 
 def utc_text(t: float) -> str:
@@ -67,7 +69,7 @@ def utc_time(text) -> int | None:
 
 
 def answer(out: str) -> dict:
-    if 'relation "ir_profile" does not exist' in out:
+    if 'relation "ir_profile" does not exist' in out or 'column "sql_count" does not exist' in out:
         raise NoProfiler()
     for line in out.splitlines():
         if line.startswith("{"):
@@ -135,7 +137,7 @@ class Profiling:
             raise ValueError(f"The profiling lasts {' or '.join(map(str, MINUTES))} minutes")
         now = now if now is not None else time.time()
         until = int(now) + minutes * 60
-        await ask_profiles(instance)  # NoProfiler before Odoo 15: nothing is written
+        await ask_profiles(instance)  # NoProfiler before Odoo 16: nothing is written
         found = await set_window(instance, utc_text(until).replace(" ", "T"))
         kept = self.load(instance.key)
         before = found.get("before")
@@ -152,7 +154,7 @@ class Profiling:
         """The window closed now: the parameter as it was before the opening (taken away when there was none), or,
         when it was already open before it or OmniaCLI did not open it, its end now."""
         now = now if now is not None else time.time()
-        await ask_profiles(instance)  # NoProfiler before Odoo 15: nothing is written
+        await ask_profiles(instance)  # NoProfiler before Odoo 16: nothing is written
         kept = self.load(instance.key)
         before = kept.get("before") if kept.get("until") else None
         before_time = utc_time(before) if before else None

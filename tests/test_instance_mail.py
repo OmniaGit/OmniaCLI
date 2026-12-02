@@ -103,7 +103,7 @@ def test_the_helper_runs_the_fixed_query_with_a_number(tmp_path, monkeypatch):
     monkeypatch.setattr(composehelper, "psql_options", lambda project, name: ("--user", "postgres"))
     [cmd] = composehelper.commands(tmp_path, "pg-mail", ["db", "main", "81234"])
     assert cmd[:5] == ["exec", "-T", "--user", "postgres", "db"]
-    assert cmd[-2:] == ["main", mail_query(81234)] and "-q" in composehelper.SCRIPTS["pg-mail"]
+    assert cmd[-3:] == ["main", mail_query(81234), mail_query(81234, legacy=True)] and "-q" in composehelper.SCRIPTS["pg-mail"]
     assert "pg-mail" in composehelper.WITH_ARGUMENTS and "machine-pg-mail" in composehelper.SCRIPTS
     for bad in (["db", "main", "1; DROP TABLE x"], ["db", "main", "-1"], ["db", "main"], ["db", "main", "1" * 19]):
         with pytest.raises(composehelper.HelperError):
@@ -111,7 +111,7 @@ def test_the_helper_runs_the_fixed_query_with_a_number(tmp_path, monkeypatch):
     # a database on another machine (AD-003): from its Odoo service, as Odoo connects, the same fixed query
     (tmp_path / ".env").write_text("DB_REMOTE=1\nDB_HOST=pg.example.net\nDB_PORT=5432\n")
     [cmd] = composehelper.commands(tmp_path, "pg-mail", ["remote", "main", "5"])
-    assert cmd[:3] == ["exec", "-T", "odoo"] and cmd[-2:] == ["main", mail_query(5)]
+    assert cmd[:3] == ["exec", "-T", "odoo"] and cmd[-3:] == ["main", mail_query(5), mail_query(5, legacy=True)]
     assert cmd[cmd.index("-c") + 1] == composehelper.SCRIPTS["machine-pg-mail"]
 
 
@@ -541,3 +541,34 @@ def test_the_words_of_the_mail_said_plainly():
         assert gone not in template
     for kind in MAIL_CLASSES:
         assert re.search(rf"{kind}: \{{\{{ _\(\"\{{n\}} ", template), kind
+
+
+# the review of 02/12/2026: Odoo 12 to 14 through psql as Odoo connects, as through the helper's pg-mail
+
+async def test_the_mail_s_count_through_psql_without_failure_type(env, monkeypatch):
+    venv = env["settings"].servers["srv"].test
+    asked = []
+
+    async def capture(cmd, env=None, timeout=None, **kw):
+        asked.append(cmd)
+        if len(asked) == 1:
+            return 1, 'ERROR:  column m.failure_type does not exist\nLINE 1: ...'
+        return 0, json.dumps({"version": "14.0.1.3", "top": 5, "lo": 0, "received": [], "failed_now": 0,
+                              "failed": []})
+    monkeypatch.setattr(ops, "capture", capture)
+    assert (await instancemail.ask(venv, 77))["top"] == 5
+    assert asked[0][-1] == composehelper.mail_query(77)
+    assert asked[1][-1] == composehelper.mail_query(77, legacy=True)
+
+
+async def test_any_other_error_of_the_mail_is_said(env, monkeypatch):
+    venv = env["settings"].servers["srv"].test
+    asked = []
+
+    async def capture(cmd, env=None, timeout=None, **kw):
+        asked.append(cmd)
+        return 1, "FATAL:  password authentication failed"
+    monkeypatch.setattr(ops, "capture", capture)
+    with pytest.raises(Exception, match="password authentication failed"):
+        await instancemail.ask(venv, 77)
+    assert len(asked) == 1

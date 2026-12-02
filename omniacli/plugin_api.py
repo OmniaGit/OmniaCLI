@@ -70,6 +70,8 @@ backup_before_update = _ops.backup_before_update
 start = _ops.start
 stop = _ops.stop
 service_state = _ops.service_state
+# the containers of compose-helper state (docker compose ps -a --format json, both of its formats); None: unread
+compose_containers = _ops.compose_containers
 # a plain SQL dump of pg_dump, for a plugin with restores_sql: whether a
 # backup's name is one, and why a file is not one (None: it is)
 is_sql_dump = _sqldump.is_dump_name
@@ -78,7 +80,7 @@ sql_dump_problem = _sqldump.problem
 __all__ = [
     "PLUGIN_API", "ENTRY_POINT_GROUP", "ServicePlugin", "Check", "ERROR", "WARNING",
     "ConfigError", "Instance", "Repository", "Server", "Job", "JobFailed",
-    "run", "capture", "as_user", "backup_into", "backup_before_update", "restart", "start", "stop", "service_state", "base_env", "system_user",
+    "run", "capture", "as_user", "backup_into", "backup_before_update", "restart", "start", "stop", "service_state", "compose_containers", "base_env", "system_user",
     "ROLES", "SERVER_NAME", "USER_NAME", "Field", "FormButton", "Action", "ActionRefused", "Host",
     "Discovered", "COMPOSE_TOOLS", "login_answer", "UPDATE_TOOLTIP",
     "is_sql_dump", "sql_dump_problem",
@@ -681,6 +683,34 @@ def neutralized_copy(instance: Instance) -> bool:
     neutralized, no production; its database is neutralized whatever a
     restore was asked, so the mark and what it says stay true."""
     return _instance_meta(instance).get(COPY_META) is True
+
+
+def _instance_meta(instance: Instance) -> dict:
+    """The instance.json of a workspace's instance (its template, what it was made with), {} for another."""
+    if instance.restart.type != "compose":
+        return {}
+    try:
+        meta = json.loads((Path(instance.restart.service).parent / INSTANCE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def instance_off(instance: Instance) -> dict[str, str]:
+    """What the panel does not do for the instance's Odoo, {feature: why}, as its template said at its creation
+    (stacktemplates.OFF_FEATURES; OpenERP 6.1's); {} for every other instance."""
+    off = _instance_meta(instance).get("off")
+    return {str(k): str(v) for k, v in off.items()} if isinstance(off, dict) else {}
+
+
+# the path the monitor probes on an Odoo (a page every Odoo of 12 and later serves, without a session)
+PROBE_PATH = "/web/login"
+
+
+def probe_path(instance: Instance) -> str:
+    """The path the monitor probes: the template's (OpenERP 6.1 has no /web/login), else PROBE_PATH."""
+    probe = str(_instance_meta(instance).get("probe") or "")
+    return probe if re.fullmatch(r"/[A-Za-z0-9/_.-]{0,99}", probe) else PROBE_PATH
 
 
 def needs_vector(backup: Path) -> bool:

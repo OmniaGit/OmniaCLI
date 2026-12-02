@@ -45,11 +45,15 @@ from ..plugin_api import (
     pip_lines,
     is_sql_dump,
     restart,
+    service_state,
     sql_dump_problem,
     start,
     stop,
 )
 from . import checks, discover, odooconf, ops
+
+# a systemd unit's ActiveState of an Odoo that serves (or is about to)
+RUNNING_STATES = ("active", "activating", "reloading")
 
 # Odoo config options that are secrets or belong to the server's own layout:
 # never given out by dev_setup
@@ -592,8 +596,8 @@ class OdooPlugin(ServicePlugin):
                 # off by default: Log in as opens the copy as any user, the passwords kept
                 Field("reset_passwords", "Every user's password set to admin (Log in as needs no password)",
                       kind="checkbox", default=False),
-                Field("load_only", "Only load the database: not stopped, no module update, no restart "
-                      "(development)", kind="checkbox", default=False)]
+                Field("load_only", "Only load the database: not stopped (stopped during the load when "
+                      "neutralized), no module update, no restart (development)", kind="checkbox", default=False)]
 
     async def restore(self, job: Job, instance: Instance, backup_zip: Path, options: dict) -> None:
         """Stop the instance, restore the backup into its database, update the
@@ -655,8 +659,19 @@ class OdooPlugin(ServicePlugin):
         # init.d: no stop from here; Odoo's drop of the database ends its
         # connections, and the restart at the end starts it on the copy
         stoppable = instance.restart.type in ("systemd", "process") and not load_only
-        if load_only:
+        # only the database, neutralized: restored, then neutralized; a running Odoo would serve (and run the
+        # crons of) the copy in between. A systemd unit (whose state is read) stopped for it, started again after
+        paused = (load_only and neutralize and instance.restart.type == "systemd"
+                  and await service_state(instance) in RUNNING_STATES)
+        if paused:
+            job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; its Odoo "
+                    "stopped during the load when neutralized, started again after")
+            await stop(job, instance)
+        elif load_only:
             job.log(f"--- only the database is loaded: {instance.key} is not stopped, updated or restarted")
+            if neutralize and instance.restart.type != "systemd":
+                job.log(f"WARNING: {instance.key} is not a systemd unit: its state is not read, it is not stopped "
+                        "during the load; until the copy is neutralized it may serve it")
         elif stoppable:
             await stop(job, instance)
         else:
@@ -675,12 +690,18 @@ class OdooPlugin(ServicePlugin):
             if reset_passwords:
                 await ops.reset_passwords(job, instance, major)
         except JobFailed:
-            job.log(f"{instance.key}" + (" is left stopped" if stoppable else " is not restarted")
+            job.log(f"{instance.key}" + (" is left stopped" if stoppable or paused else " is not restarted")
                     + ": its database may be missing or half restored")
             raise
+        if paused:
+            try:
+                await start(job, instance)
+            except JobFailed as exc:
+                raise JobFailed(f"{instance.key}: the database is restored and neutralized, but its Odoo did not "
+                                f"start again: start it ({exc})") from None
         if load_only:
-            job.log(f"WARNING: the modules of {instance.key} are not updated and it is not restarted: "
-                    "do it by hand when the code differs from the backup's")
+            job.log(f"WARNING: the modules of {instance.key} are not updated and it is not restarted (its Odoo "
+                    "stopped during the load when neutralized): do it by hand when the code differs from the backup's")
             return
         await ops.update_modules(job, instance, force=True)
         if stoppable:

@@ -378,6 +378,13 @@ dialog.sd { --dialog-w: 560px; }
 </nav>
 
 <section class="tab-panel" data-panel="overview">
+  {# what the panel does not do for this instance's Odoo (its template's off: OpenERP 6.1), each with why #}
+  {% if instance_off %}
+  <div class="banner warn" role="note">
+    <p>{{ _("What OmniaCLI does not do for this instance, and why") }}</p>
+    <ul>{% for why in instance_off.values() %}<li>{{ _(why) }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
   {# the head of the tab: the Odoo running and its updates, the workers, the database, the repositories #}
   {% if can_act %}
   {% set pull_image = (buttons[inst.key].service or []) | selectattr("action.id", "equalto", "pull-image") | first %}
@@ -2181,7 +2188,7 @@ dialog.sd { --dialog-w: 560px; }
     profOpen: {{ _("Open until {time}: whoever switches the profiler on in Odoo is recorded.") | tojson }},
     profOpenBy: {{ _("Open until {time}, by {who}: whoever switches the profiler on in Odoo is recorded.") | tojson }},
     profClosedEarly: {{ _("Closed at {time}, by {who}: whoever had switched the profiler on keeps it until {until}.") | tojson }},
-    profNone: {{ _("This Odoo has no profiler: it is in Odoo from version 15.") | tojson }},
+    profNone: {{ _("The panel reads Odoo's profiler from version 16: an older Odoo has none, or one without the count of its queries.") | tojson }},
     profUnreadable: {{ _("Its database could not be read: {why}") | tojson }},
     profAsk: {{ _("Open Odoo's profiler of {key} for {minutes} minutes? Whoever switches it on in Odoo's debug menu has every request of that session saved in Odoo, with its SQL and its stack: it slows those requests down. It closes by itself at {time}.") | tojson }},
     profReading: {{ _("Reading the profiles…") | tojson }},

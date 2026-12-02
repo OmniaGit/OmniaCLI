@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The Odoo in Docker Compose plugin: servers of type docker.
 
-An instance is an Odoo 16 or later that runs in a compose project (restart
+An instance is an Odoo 12 or later that runs in a compose project (restart
 type compose, its service the project's folder), from a DockerOdooPLM stack
 or the official odoo image alike. Everything it does goes through the
 project's root helper (omniacli compose-helper, composehelper.py), which
 refuses a project the caller could change:
 
 - after a pull, click-odoo-update in a container of its own of the Odoo
-  service, OmniaCLI's tools mounted (no image has to carry them);
+  service, OmniaCLI's tools mounted (no image has to carry them); not on
+  Odoo 12, whose Python (3.5) cannot run it: the job says so;
 - the backup is odoo db dump, the zip named as the Odoo plugin names it;
   the restore odoo db load --force, neutralized or not, between a stop and
-  a start, then the modules updated;
+  a start, then the modules updated (Odoo 12 to 15 have no odoo db nor odoo
+  neutralize: the helper runs odoo/legacy_db.py there, the same zip);
 - the log is docker compose logs of the Odoo service; the database shell
   psql in the database service.
 
@@ -64,6 +66,8 @@ from ..plugin_api import (
     backup_into,
     capture,
     catches_mail,
+    compose_containers,
+    instance_off,
     login_answer,
     neutralized_copy,
     pip_lines,
@@ -75,10 +79,10 @@ from ..plugin_api import (
 )
 from .. import zerodowntime
 
-# the first Odoo with odoo db dump/load (--force, --neutralize) and odoo neutralize in its image's
-# command line: cli/db.py and cli/neutralize.py, read in odoo:16.0 of 2025-09-09 and odoo:17.0 of
-# 2026-09-08 (22/11/2026); odoo:15.0 and 14.0 have neither
-MIN_MAJOR = 16
+# the oldest Odoo of this type: odoo db dump/load and odoo neutralize are in the command line from 16
+# (cli/db.py, cli/neutralize.py, read in odoo:16.0 of 2025-09-09 and odoo:17.0 of 2026-09-08); 12 to 15
+# have neither, the compose helper runs odoo/legacy_db.py there (odoo:12.0 to 15.0, 01/12/2026)
+MIN_MAJOR = 12
 # odoo db dump --no-filestore: from Odoo 19
 NO_FILESTORE_MAJOR = 19
 # the port Odoo listens on in its container
@@ -88,8 +92,17 @@ NO_FILESTORE = "_nofilestore"
 DATABASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 MODULE = re.compile(r"[a-z0-9][a-z0-9_]{0,99}")
-_VERSION = re.compile(r"Odoo Server (?:saas~)?(\d+)")
+_VERSION = re.compile(r"(?:Odoo|OpenERP) Server (?:saas~)?(\d+)")
+# OpenERP 6.1 (templates/openerp-6.1): its odoo --version says OpenERP Server 6.1, read as 6; the helper runs
+# db61 of its image for its dump, load and neutralization
+OPENERP_MAJOR = 6
+# the tags of the images built on the machine (stacktemplates.IMAGE_PREFIX): no registry has them
+LOCAL_IMAGES = "omniacli-local/"
 HELPER_TIMEOUT = 120
+# the state of a service without a container, and the states of one that serves nothing (a load-only restore
+# neutralized stops it for any other: running, restarting, paused, unknown)
+ABSENT = "absent"
+NOT_SERVING = ("exited", "created", ABSENT)
 # what the database knows, asked while a dialog waits
 MODULES_TIMEOUT = 15
 # a dump or a load of a big database
@@ -119,9 +132,11 @@ def on_linked_cluster(instance: Instance) -> bool:
         return False
     return isinstance(meta, dict) and bool(meta.get("database_link"))
 
-MCP_HELP = """Servers of type docker: Odoo 16 or later in a Docker Compose project, driven
+MCP_HELP = """Servers of type docker: Odoo 12 or later in a Docker Compose project, driven
 through OmniaCLI's root helper. update_test updates the changed modules
-(click-odoo-update) before the restart. A backup zip is odoo db dump's: the
+(click-odoo-update; not on Odoo 12, whose Python is 3.5: update them by name)
+before the restart. A backup zip is odoo db dump's (Odoo 12-15: the same zip, made by
+omniacli/odoo/legacy_db.py): the
 database dump and the filestore, restored with odoo db load or Odoo's
 database manager. The log is docker compose logs of the Odoo service."""
 
@@ -212,6 +227,13 @@ async def instance_major(instance: Instance) -> int | None:
     return odoo_major(out) if code == 0 else None
 
 
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 def _conf_value(path: Path, key: str) -> str | None:
     """A value of the [options] of an odoo.conf (None: not set there)."""
     parser = configparser.ConfigParser(interpolation=None)
@@ -235,6 +257,8 @@ MANIFESTS = ", ".join(("application/vnd.oci.image.index.v1+json",
 async def registry_digest(image: str) -> str | None:
     """The digest Docker Hub publishes now for an image's tag (odoo:19.0,
     user/repo:tag); None for an image of another registry."""
+    if image.startswith(LOCAL_IMAGES):
+        return None
     name, _, tag = image.rpartition(":")
     if not name or "/" in tag:
         name, tag = image, "latest"
@@ -331,6 +355,9 @@ class DockerPlugin(ServicePlugin):
             except (httpx.HTTPError, ValueError, KeyError) as exc:
                 image["error"] = f"the registry cannot be reached: {type(exc).__name__}"
             found["image"] = image
+        # what the panel does not do for this Odoo, with why (OpenERP 6.1's template): the page, REST and MCP
+        if instance_off(instance):
+            found["off"] = instance_off(instance)
         return found
 
     def shell_paths(self, instance: Instance) -> list[dict]:
@@ -399,7 +426,7 @@ class DockerPlugin(ServicePlugin):
         if code:
             found.append(Check(target, "Odoo", False, f"odoo --version in {opts.odoo_service}: "
                                f"{out.splitlines()[-1] if out else code}"))
-        elif major is None or major < MIN_MAJOR:
+        elif major is None or (major < MIN_MAJOR and major != OPENERP_MAJOR):
             found.append(Check(target, "Odoo", False, f"{out.strip()}: {self.label} needs Odoo {MIN_MAJOR} or later"))
         else:
             found.append(Check(target, "Odoo", True, out.strip()))
@@ -492,6 +519,8 @@ class DockerPlugin(ServicePlugin):
         update --install: the service running, or stopped by an update first),
         a neutralized database's crons kept off: Add modules. odoo -i updates
         the list of the modules first, as Apps › Update Apps List."""
+        if instance_off(instance).get("modules"):
+            raise JobFailed(instance_off(instance)["modules"])
         bad = [m for m in modules if not MODULE.fullmatch(m)]
         if not modules or bad:
             raise JobFailed(f"invalid module list: {', '.join(bad) or 'empty'}")
@@ -503,6 +532,8 @@ class DockerPlugin(ServicePlugin):
         """odoo -u <modules> --stop-after-init (compose-helper update
         --modules), a neutralized database's crons kept off: a module
         uploaded again as a .zip, installed already."""
+        if instance_off(instance).get("modules"):
+            raise JobFailed(instance_off(instance)["modules"])
         bad = [m for m in modules if not MODULE.fullmatch(m)]
         if not modules or bad:
             raise JobFailed(f"invalid module list: {', '.join(bad) or 'empty'}")
@@ -557,6 +588,9 @@ class DockerPlugin(ServicePlugin):
         return found
 
     async def _update_changed(self, job: Job, instance: Instance, force: bool = False) -> None:
+        if instance_off(instance).get("update"):
+            job.log(f"WARNING: {instance_off(instance)['update']}")
+            return
         if not instance.options.update_modules and not force:
             job.log("Module update disabled for this instance")
             return
@@ -615,8 +649,8 @@ class DockerPlugin(ServicePlugin):
     def restore_fields(self) -> list[Field]:
         return [Field("neutralize", "Neutralize: no scheduled actions, no outgoing mail", kind="checkbox",
                       default=True),
-                Field("load_only", "Only load the database: not stopped, no module update, no restart "
-                      "(development)", kind="checkbox", default=False)]
+                Field("load_only", "Only load the database: not stopped (stopped during the load when "
+                      "neutralized), no module update, no restart (development)", kind="checkbox", default=False)]
 
     def backup_problem(self, backup_zip: Path) -> str | None:
         return _backup_problem(backup_zip)
@@ -656,7 +690,27 @@ class DockerPlugin(ServicePlugin):
         if not neutralize:
             job.log("WARNING: not neutralized: the copy keeps the scheduled actions and outgoing mail "
                     "servers of the backup")
-        if load_only:
+        # a neutralized load is the dump loaded, then neutralized: a running Odoo would serve (and run the crons
+        # of) the copy in between; also when only the database is loaded, its Odoo service alone is stopped for
+        # it, and started again after, when it ran
+        service = opts.odoo_service
+        state = await self._service_state(instance, service) if load_only and neutralize else ABSENT
+        # closed when it cannot tell (None): stopped all the same; a crash loop (restarting) too
+        paused = state not in NOT_SERVING
+        started_again = state in ("running", "restarting")
+        if paused:
+            if started_again:
+                job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; {service} "
+                        "stopped during the load when neutralized, started again after")
+            elif state is None:
+                job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; its state "
+                        f"could not be read: {service} stopped during the load when neutralized, not started again "
+                        "after (start it if it ran)")
+            else:
+                job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; {service} "
+                        f"({state}) stopped during the load when neutralized, not started again after")
+            await _helper(job, instance, "stop-service", service, timeout=HELPER_TIMEOUT)
+        elif load_only:
             job.log(f"--- only the database is loaded: {instance.key} is not stopped, updated or restarted")
         else:
             await stop(job, instance)
@@ -669,14 +723,37 @@ class DockerPlugin(ServicePlugin):
             if not load_only:
                 await self._update_changed(job, instance, force=True)
         except JobFailed:
-            job.log(f"{instance.key}" + ("" if load_only else " is left stopped")
-                    + ": its database may be missing or half restored")
+            if paused:
+                job.log(f"{instance.key}: {service} is left stopped: its database may be missing or half restored")
+            else:
+                job.log(f"{instance.key}" + ("" if load_only else " is left stopped")
+                        + ": its database may be missing or half restored")
             raise
+        if paused and started_again:
+            try:
+                await _helper(job, instance, "start-service", service, timeout=HELPER_TIMEOUT)
+            except JobFailed as exc:
+                raise JobFailed(f"{instance.key}: the database is restored and neutralized, but {service} did not "
+                                f"start again: start it ({exc})") from None
         if load_only:
-            job.log(f"WARNING: the modules of {instance.key} are not updated and it is not restarted: "
-                    "do it by hand when the code differs from the backup's")
+            job.log(f"WARNING: the modules of {instance.key} are not updated and it is not restarted (its Odoo "
+                    "stopped during the load when neutralized): do it by hand when the code differs from the backup's")
             return
         await start(job, instance)
+
+    async def _service_state(self, instance: Instance, service: str) -> str | None:
+        """The State docker gives the container of the project's service (running, restarting, exited...;
+        ABSENT when it has none), read by compose-helper state as ops.compose_containers reads it (both formats
+        of docker compose); None when it cannot be read."""
+        code, out = await capture(instance.restart.command("state"), timeout=HELPER_TIMEOUT)
+        containers = None if code else compose_containers(out)
+        if containers is None:
+            return None
+        states = [str(c.get("State") or "") for c in containers if c.get("Service") == service]
+        if not states:
+            return ABSENT
+        # more than one container of it (scaled): the one that serves most
+        return next((s for s in ("running", "restarting") if s in states), states[0])
 
     # --- the pages ---------------------------------------------------------
 
@@ -710,6 +787,8 @@ class DockerPlugin(ServicePlugin):
         return False
 
     async def login_session(self, instance: Instance, request: str) -> dict:
+        if instance_off(instance).get("login_as"):
+            return {"error": instance_off(instance)["login_as"]}
         # odoo shell in the running Odoo service, through the helper
         opts = instance.options
         code, out = await capture(instance.restart.command("login", opts.odoo_service, opts.database, request),
@@ -819,6 +898,9 @@ class DockerPlugin(ServicePlugin):
         await start(job, test)
 
     async def _pull_image(self, job: Job, instance: Instance, params: dict) -> None:
+        if "${BUILT_IMAGE}" in _read(Path(instance.restart.service) / "compose.yaml"):
+            raise JobFailed("its image is built on this machine from its template, no registry has it: a new "
+                            "version of the template builds the next one")
         await self._backup_before(job, instance)
         job.log(f"--- pull the images of {instance.restart.service}")
         await _helper(job, instance, "pull")

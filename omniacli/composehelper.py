@@ -258,10 +258,11 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-from . import machinedb
+from . import machinedb, stacktemplates
 
 # the files docker compose reads in a project's folder by itself
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
@@ -333,18 +334,23 @@ MAIL_FROM_ID = re.compile(r"[0-9]{1,18}")
 MAIL_CLASSES = ("smtp_auth", "smtp_connect", "smtp_refused", "recipient", "sender", "spam", "other")
 MAIL_BOUND = ("(SELECT coalesce(max(o.id), 0) FROM (SELECT id FROM mail_message "
               "WHERE create_date < (now() AT TIME ZONE 'UTC') - interval '2 days' ORDER BY id DESC LIMIT 1) o)")
-MAIL_CLASS = ("CASE WHEN failure_type IN ('mail_email_invalid', 'mail_email_missing', 'mail_bl', 'mail_optout', "
-              "'mail_dup') THEN 'recipient' "
-              "WHEN failure_type IN ('mail_from_invalid', 'mail_from_missing') THEN 'sender' "
-              "WHEN failure_type = 'mail_spam' THEN 'spam' "
-              # Odoo 19 leaves failure_type empty on the mail when the connection to the server fails (it sets it on
-              # the notifications only; lab4, 28/11/2026): the reason's words decide
-              "WHEN failure_reason ~* '(\\m53[0-8]\\M|authenticat|password|credential|username)' THEN 'smtp_auth' "
-              "WHEN failure_reason ~* '(SMTPRecipientsRefused|SMTPSenderRefused|SMTPDataError|relay)' "
-              "THEN 'smtp_refused' "
-              "WHEN failure_type = 'mail_smtp' OR failure_reason ~* '(connect|refused|timed? ?out|name or service"
-              "|name resolution|unreachable|no route|certificate|ssl|tls|disconnected)' THEN 'smtp_connect' "
-              "WHEN failure_reason ~* '(\\m[45][0-9][0-9]\\M)' THEN 'smtp_refused' ELSE 'other' END")
+# mail_mail has failure_type from Odoo 15 (odoo:12.0 to 14.0 have failure_reason only, 01/12/2026): their count
+# is the same query with NULL in its place (mail_query(legacy=True)), asked by the helper's pg-mail only when
+# PostgreSQL says the column is not there; Odoo 15 to 20 read the column as before
+MAIL_CLASS_OF = ("CASE WHEN {ft} IN ('mail_email_invalid', 'mail_email_missing', 'mail_bl', 'mail_optout', "
+                 "'mail_dup') THEN 'recipient' "
+                 "WHEN {ft} IN ('mail_from_invalid', 'mail_from_missing') THEN 'sender' "
+                 "WHEN {ft} = 'mail_spam' THEN 'spam' "
+                 # Odoo 19 leaves failure_type empty on the mail when the connection to the server fails (it sets it
+                 # on the notifications only; lab4, 28/11/2026): the reason's words decide
+                 "WHEN failure_reason ~* '(\\m53[0-8]\\M|authenticat|password|credential|username)' THEN 'smtp_auth' "
+                 "WHEN failure_reason ~* '(SMTPRecipientsRefused|SMTPSenderRefused|SMTPDataError|relay)' "
+                 "THEN 'smtp_refused' "
+                 "WHEN {ft} = 'mail_smtp' OR failure_reason ~* '(connect|refused|timed? ?out|name or service"
+                 "|name resolution|unreachable|no route|certificate|ssl|tls|disconnected)' THEN 'smtp_connect' "
+                 "WHEN failure_reason ~* '(\\m[45][0-9][0-9]\\M)' THEN 'smtp_refused' ELSE 'other' END")
+MAIL_CLASS = MAIL_CLASS_OF.format(ft="failure_type")
+MAIL_CLASS_LEGACY = MAIL_CLASS_OF.format(ft="NULL::varchar")
 MAIL_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'; "
               "WITH lo AS (SELECT {bound}::bigint AS v) SELECT json_build_object("
               "'version', (SELECT latest_version FROM ir_module_module WHERE name = 'base' LIMIT 1), "
@@ -356,7 +362,7 @@ MAIL_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s';
               "FROM mail_message m WHERE m.id > (SELECT v FROM lo) AND m.message_type = 'email' GROUP BY 1) r), "
               "'failed_now', (SELECT count(*) FROM mail_mail WHERE state = 'exception'), "
               "'failed', (SELECT coalesce(json_agg(json_build_array(f.t, f.c, f.n) ORDER BY f.t, f.c), '[]') FROM ("
-              "SELECT floor(extract(epoch FROM write_date) / 300)::bigint * 300 AS t, " + MAIL_CLASS + " AS c, "
+              "SELECT floor(extract(epoch FROM write_date) / 300)::bigint * 300 AS t, {mail_class} AS c, "
               "count(*) AS n FROM mail_mail WHERE state = 'exception' "
               "AND write_date >= (now() AT TIME ZONE 'UTC') - interval '2 days' GROUP BY 1, 2) f))::jsonb")
 
@@ -375,9 +381,11 @@ SPACE_QUERY = ("BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s'
                "FROM ir_attachment WHERE store_fname IS NOT NULL GROUP BY store_fname) g) f")
 
 
-def mail_query(from_id: int) -> str:
-    """MAIL_QUERY from the id from_id (0: the bound found by the primary key): a number, never the caller's text."""
-    return MAIL_QUERY.format(bound=str(int(from_id)) if int(from_id) > 0 else MAIL_BOUND)
+def mail_query(from_id: int, legacy: bool = False) -> str:
+    """MAIL_QUERY from the id from_id (0: the bound found by the primary key): a number, never the caller's text;
+    legacy: of a mail_mail without failure_type (Odoo 12 to 14)."""
+    return MAIL_QUERY.format(bound=str(int(from_id)) if int(from_id) > 0 else MAIL_BOUND,
+                             mail_class=MAIL_CLASS_LEGACY if legacy else MAIL_CLASS)
 
 
 # Odoo's profiler driven from the monitor (AD-019, «Dettaglio di una pagina e profilazione»), Odoo 15 and later: its
@@ -520,7 +528,7 @@ WITH_ARGUMENTS = ("logs", "log-read", "version", "port", "dump", "load", "update
                   "pg-report", "pg-terminate", "pg-mail", "pg-space", "neutralize", "pip-requirements", "terminal",
                   "mail-list", "mail-get", "mail-clear", "pg-settings", "pg-set", "pg-reset", "db-restart",
                   "modules", "modules-info", "mail-send", "mail-inbox", "update-list",
-                  "next-update", "next-start", "next-stop", "next-state", "stop-service", "crons")
+                  "next-update", "next-start", "next-stop", "next-state", "stop-service", "start-service", "crons")
 # the crons of a database that moves (AD-011): those on switched off, their ids said; on again by id
 CRONS_OFF = ("WITH off AS (UPDATE ir_cron SET active = false WHERE active RETURNING id) "
              "SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM off")
@@ -568,6 +576,35 @@ TOOLS_MOUNT = "/opt/omniacli-tools"
 # (odoo:16.0, Debian 11, Python 3.9) finds click 8.1.8 first, in this folder
 # of the tools (packaging/debian/requirements/tools-py39.txt)
 TOOLS_PY39 = "py39"
+# and an image with Python 3.7 (odoo:13.0 and 14.0, Debian 10) finds there click 8.1.8 and what click and
+# manifestoo-core ask on a Python before 3.8 and 3.9 (packaging/debian/requirements/tools-py37.txt); one older
+# than 3.7 (odoo:12.0, Python 3.5) cannot run click-odoo-update at all: its update is refused with why
+TOOLS_PY37 = "py37"
+# said in the job, which goes on (a pull, a restore): the modules are updated by name (Update modules)
+OLD_PYTHON = ("WARNING: the Python of this image is older than 3.7 (Odoo 12): the tools of the update cannot run here, "
+              "the changed modules are not updated by themselves; update them by name")
+TOOLS_PATH = (f'p={TOOLS_MOUNT}; '
+              "python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || "
+              f'{{ p={TOOLS_MOUNT}/{TOOLS_PY39}:$p; [ -d {TOOLS_MOUNT}/{TOOLS_PY39} ] || echo "WARNING: '
+              f"the Python of this image is older than 3.10 and OmniaCLI's tools have no "
+              f'{TOOLS_PY39}/ for it: install the package again" >&2; }}; '
+              "python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || "
+              f'{{ p={TOOLS_MOUNT}/{TOOLS_PY37}:$p; [ -d {TOOLS_MOUNT}/{TOOLS_PY37} ] || echo "WARNING: '
+              f"the Python of this image is older than 3.8 and OmniaCLI's tools have no "
+              f'{TOOLS_PY37}/ for it: install the package again" >&2; }}; '
+              "python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' || "
+              f'{{ echo "{OLD_PYTHON}" >&2; exit {{old_exit}}; }}; export PYTHONPATH="$p"; ')
+# the update without stopping (next-update) on such a Python ends with its own code: the second Odoo would serve
+# the new code on modules not updated, so zerodowntime.py switches nothing and says to update them by name
+OLD_PYTHON_EXIT = 3
+# an Odoo before 16 has no odoo db nor odoo neutralize in its command line: odoo/legacy_db.py does what they
+# do, with the image's python3, its text in OMNIACLI_LEGACY (an Odoo before 12 is refused)
+ODOO_DB_FROM = 16
+LEGACY_FROM = 12
+LEGACY_SCRIPT = Path(__file__).parent / "odoo" / "legacy_db.py"
+LEGACY = 'python3 -c "$OMNIACLI_LEGACY"'
+# the actions that depend on the Odoo of the image: the helper asks it (odoo_major) before them
+BY_VERSION = ("dump", "load", "neutralize", "verify")
 # in an Odoo container: the database connection its entrypoint makes (the
 # official image's /entrypoint.sh: HOST, PORT, USER, PASSWORD or
 # PASSWORD_FILE, with their defaults), as the PG* variables Odoo and
@@ -614,14 +651,27 @@ SCRIPTS = {
                       'cat > "$f"; odoo db load --force "$1" "$f"',
     "load-neutralize": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                                  'cat > "$f"; odoo db load --force --neutralize "$1" "$f"',
-    "update": ODOO_DB + CRONS_BEFORE + f'p={TOOLS_MOUNT}; '
-                        "python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || "
-                        f'{{ p={TOOLS_MOUNT}/{TOOLS_PY39}:$p; [ -d {TOOLS_MOUNT}/{TOOLS_PY39} ] || echo "WARNING: '
-                        f"the Python of this image is older than 3.10 and OmniaCLI's tools have no "
-                        f'{TOOLS_PY39}/ for it: install the package again" >&2; }}; export PYTHONPATH="$p"; '
-                        f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1"; ' + CRONS_AFTER,
+    "update": ODOO_DB + CRONS_BEFORE + TOOLS_PATH.replace("{old_exit}", "0")
+              + f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1"; '
+              + CRONS_AFTER,
     # no outgoing mail, no scheduled actions (Odoo 16 and later)
     "neutralize": ODOO_DB + 'exec odoo neutralize -d "$1"',
+    # the same of an Odoo 12 to 15: odoo/legacy_db.py (LEGACY), the zip in a temporary file as above
+    "legacy-dump": ODOO_DB + 'f="$(mktemp /tmp/omniacli-dump-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
+                             + LEGACY + ' dump "$1" "$f" >&2 && cat "$f"',
+    "legacy-load": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
+                             'cat > "$f"; ' + LEGACY + ' load "$1" "$f"',
+    "legacy-load-neutralize": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
+                                        'cat > "$f"; ' + LEGACY + ' load "$1" "$f" --neutralize',
+    "legacy-neutralize": ODOO_DB + 'exec ' + LEGACY + ' neutralize "$1"',
+    # OpenERP 6.1: db61 of its image (templates/openerp-6.1/build/db61.sh) for each of them, the zip on the
+    # output or the input as above
+    "61-dump": 'exec db61 dump "$1"',
+    "61-load": 'exec db61 load "$1"',
+    "61-load-neutralize": 'exec db61 load "$1" --neutralize',
+    "61-neutralize": 'exec db61 neutralize "$1"',
+    "61-verify": "exec db61 verify",
+    "61-init": 'exec db61 init "$@"',
     "update-modules": ODOO_DB + CRONS_BEFORE + 'odoo -d "$1" -u "$2" --stop-after-init --no-http; ' + CRONS_AFTER,
     # modules of the catalog installed into an existing database (UX-008 §7.2), without demo data: $3 is
     # without_demo() of the image's Odoo
@@ -645,7 +695,12 @@ SCRIPTS = {
     # a query of the database stopped: its backend ended
     # the mail's counts of the monitor (MAIL_QUERY): quiet, the JSON line only; a database that does not answer
     # stops it in 5 s (a remote one, every round)
-    "pg-mail": 'PGCONNECT_TIMEOUT=5 exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$2"',
+    # $2 the query of Odoo 15 and later, $3 the same without failure_type (Odoo 12 to 14), asked only when
+    # PostgreSQL says that column is not there; any other error said, the exit code 1
+    "pg-mail": 'export PGCONNECT_TIMEOUT=5; out="$(psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" '
+               '-d "$1" -c "$2" 2>&1)" && { printf "%s\\n" "$out"; exit 0; }; case "$out" in *failure_type*) '
+               'exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$3";; '
+               '*) printf "%s\\n" "$out" >&2; exit 1;; esac',
     # the space's sizes of the monitor (SPACE_QUERY), the same way
     "pg-space": 'PGCONNECT_TIMEOUT=5 exec psql -X -At -q -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -c "$2"',
     "pg-terminate": 'exec psql -X -At -U "${POSTGRES_USER:-postgres}" -d "$1" '
@@ -669,6 +724,11 @@ SCRIPTS = {
                         'trap \'odoo db drop "$d" >&2 2>&1; rm -f "$f"\' EXIT; '
                         'cat > "$f"; odoo db load --neutralize "$d" "$f" >&2 || exit 1; '
                         'printf "%s\\n" "$OMNIACLI_CHECK" | odoo shell -d "$d" --no-http --log-level=critical',
+    "legacy-verify": ODOO_DB + 'd="${OMNIACLI_VERIFY:-omniacli_verify_}$(od -An -N4 -tx1 /dev/urandom | tr -d " \\n")"; '
+                               'f="$(mktemp /tmp/omniacli-verify-XXXXXX.zip)"; '
+                               'trap \'' + LEGACY + ' drop "$d" >&2 2>&1; rm -f "$f"\' EXIT; '
+                               'cat > "$f"; ' + LEGACY + ' load "$d" "$f" --neutralize >&2 || exit 1; '
+                               'printf "%s\\n" "$OMNIACLI_CHECK" | odoo shell -d "$d" --no-http --log-level=critical',
     # the Python packages a repository of addons asks (its requirements.txt),
     # as the image's user in its home (/var/lib/odoo/.local, on the volume of
     # the instance's data: they stay when the container is made again)
@@ -687,10 +747,8 @@ SCRIPTS = {
     "mail-inbox": ODOO_DB + 'exec odoo shell -d "$1" --no-http --log-level=critical',
     # an update without stopping: the changed modules of the new code (its addons path, $2), in a container of
     # its own, while the instance's Odoo keeps serving
-    "next-update": ODOO_DB + CRONS_BEFORE + f'p={TOOLS_MOUNT}; '
-                             "python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || "
-                             f'p={TOOLS_MOUNT}/{TOOLS_PY39}:$p; export PYTHONPATH="$p"; '
-                             f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1" --addons-path "$2"; ' + CRONS_AFTER,
+    "next-update": ODOO_DB + CRONS_BEFORE + TOOLS_PATH.replace("{old_exit}", str(OLD_PYTHON_EXIT))
+                   + f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1" --addons-path "$2"; ' + CRONS_AFTER,
     "pip-requirements": 'f="/mnt/customer-addons/$1/requirements.txt"; if [ -f "$f" ]; then '
                         'exec python3 -m pip install --user --break-system-packages --disable-pip-version-check '
                         '--no-warn-script-location -r "$f"; else echo "$1 has no requirements.txt"; fi',
@@ -701,10 +759,10 @@ SCRIPTS = {
 MACHINE_ODOO = "odoo"
 for _name in ("pg-modules", "psql", "pg-report", "pg-terminate", "pg-mail", "pg-space"):
     SCRIPTS["machine-" + _name] = ODOO_DB + SCRIPTS[_name].replace(' -U "${POSTGRES_USER:-postgres}"', "")
-# Odoo's profiler of the monitor: as pg-mail, quiet, the JSON line only, a database that does not answer in 5 s stops it
+# Odoo's profiler of the monitor: as pg-space (pg-mail's of before), quiet, the JSON line only, a database that does not answer in 5 s stops it
 for _name in ("pg-profiles", "pg-profiling"):
-    SCRIPTS[_name] = SCRIPTS["pg-mail"]
-    SCRIPTS["machine-" + _name] = SCRIPTS["machine-pg-mail"]
+    SCRIPTS[_name] = SCRIPTS["pg-space"]
+    SCRIPTS["machine-" + _name] = SCRIPTS["machine-pg-space"]
 WITH_ARGUMENTS += ("pg-profiles", "pg-profiling")
 # the actions where Odoo drops and creates its database (CREATEDB, in them only)
 CREATES_DATABASE = ("load", "verify")
@@ -951,7 +1009,9 @@ def db_target(project: Path, name: str, terminal: bool = False) -> tuple[str, st
 RESTART_KEEPS = ("db",)
 
 
-_ODOO_VERSION = re.compile(r"Odoo Server (?:saas~)?(\d+)")
+_ODOO_VERSION = re.compile(r"(?:Odoo|OpenERP) Server (?:saas~)?(\d+)")
+# OpenERP 6.1 (templates/openerp-6.1): its odoo --version says OpenERP Server 6.1-…, read as 6; its image has db61
+OPENERP_MAJOR = 6
 # the major version from which --without-demo is a boolean of new databases (odoo/tools/config.py of 19.0 and
 # 20.0: "--without-demo", nargs '?'; another value is warned about, "since 19.0, invalid boolean value")
 DEMO_BOOLEAN_FROM = 19
@@ -982,8 +1042,52 @@ def odoo_major(project: Path, service_name: str, running: bool) -> int | None:
                               stdin=subprocess.DEVNULL, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    found = _ODOO_VERSION.search(done.stdout or "")
-    return int(found.group(1)) if done.returncode == 0 and found else None
+    return version_major(done.stdout or "") if done.returncode == 0 else None
+
+
+def version_major(text: str) -> int | None:
+    """The major version an odoo --version says: Odoo Server 20.0-…: 20;
+    OpenERP Server 6.1-…: 6 (OPENERP_MAJOR); None when it says none."""
+    found = _ODOO_VERSION.search(text)
+    return int(found.group(1)) if found else None
+
+
+def openerp_commands(project: Path, action: str, args: list[str]) -> list[list[str]]:
+    """What OpenERP 6.1 runs for an Odoo's dump, load, neutralize, verify and
+    init: db61 of its image (templates/openerp-6.1/build/db61.sh), the
+    arguments checked as for an Odoo."""
+    run_own = ["run", "--rm", "-T", "--entrypoint", "sh"]
+    if action == "dump":
+        if args[2:]:
+            raise HelperError("OpenERP 6.1 cannot dump a database without its filestore: it keeps no filestore")
+        return [_script(service(project, args[0]), "61-dump", _database(args[1]))]
+    if action == "load":
+        return [[*run_own, service(project, args[0]), "-c", SCRIPTS["61-load-neutralize" if args[2:] else "61-load"],
+                 "sh", _database(args[1])]]
+    if action == "neutralize":
+        return [[*run_own, service(project, args[0]), "-c", SCRIPTS["61-neutralize"], "sh", _database(args[1])]]
+    if action == "verify":
+        env = on_cluster(project)
+        prefix = ["-e", "OMNIACLI_VERIFY=" + machinedb.verify_prefix(env["role"])] if env else []
+        return [["run", "--rm", "-T", *prefix, "--entrypoint", "sh", service(project, args[0]), "-c",
+                 SCRIPTS["61-verify"], "sh"]]
+    # init: the modules and the language checked by commands()
+    return [[*run_own, service(project, args[0]), "-c", SCRIPTS["61-init"], "sh", _database(args[1]), args[2],
+             *args[3:]]]
+
+
+def legacy(major: int | None) -> bool:
+    """The Odoo of the image dumps, loads and neutralizes with odoo/legacy_db.py
+    (12 to 15), not with odoo db and odoo neutralize (16 and later, or not
+    known: as before); one before 12 is refused, but OpenERP 6.1 (db61)."""
+    if major is not None and major < LEGACY_FROM and major != OPENERP_MAJOR:
+        raise HelperError(f"Odoo {major}: OmniaCLI dumps, loads and neutralizes Odoo {LEGACY_FROM} and later")
+    return major is not None and major < ODOO_DB_FROM
+
+
+def legacy_env() -> tuple[str, str]:
+    """docker compose's option that gives the container legacy_db.py's text."""
+    return "-e", "OMNIACLI_LEGACY=" + LEGACY_SCRIPT.read_text(encoding="utf-8")
 
 
 def commands(project: Path, action: str, args: list[str], major: int | None = None) -> list[list[str]]:
@@ -1015,17 +1119,26 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         # dump <odoo service> <database> [--no-filestore]: the zip to the output
         if len(args) not in (2, 3) or args[2:] not in ([], ["--no-filestore"]):
             raise HelperError("usage: dump <service> <database> [--no-filestore]")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, args)
+        if legacy(major):
+            if args[2:]:
+                raise HelperError(f"Odoo {major} cannot dump a database without its filestore")
+            return [_script(service(project, args[0]), "legacy-dump", _database(args[1]),
+                            options=("-T", *legacy_env()))]
         script = "dump-no-filestore" if args[2:] else "dump"
         return [_script(service(project, args[0]), script, _database(args[1]))]
     if action == "load":
         # load <odoo service> <database> [--neutralize]: the zip from the input
         if len(args) not in (2, 3) or args[2:] not in ([], ["--neutralize"]):
             raise HelperError("usage: load <service> <database> [--neutralize]")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, args)
         # in a container of its own: the Odoo service may be stopped (a
         # restore loads with Odoo stopped), run starts the database it needs
-        script = "load-neutralize" if args[2:] else "load"
-        return [["run", "--rm", "-T", "--entrypoint", "sh", service(project, args[0]), "-c", SCRIPTS[script],
-                 "sh", _database(args[1])]]
+        script = ("legacy-" if legacy(major) else "") + ("load-neutralize" if args[2:] else "load")
+        return [["run", "--rm", "-T", *(legacy_env() if legacy(major) else ()), "--entrypoint", "sh",
+                 service(project, args[0]), "-c", SCRIPTS[script], "sh", _database(args[1])]]
     if action == "update":
         # update <odoo service> <database> [--modules a,b]: the changed
         # modules (click-odoo-update, in a container of its own with the
@@ -1080,6 +1193,8 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
             raise HelperError(f"{args[2]!r} is not a list of module names")
         if args[3:] and not LANGUAGE.fullmatch(args[3]):
             raise HelperError(f"{args[3]!r} is not a language, as it_IT")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, [args[0], args[1], ",".join(modules), *args[3:]])
         return [["run", "--rm", "-T", service(project, args[0]), "odoo", "-d", _database(args[1]),
                  "-i", ",".join(modules), "--stop-after-init", without_demo(major), "--no-http",
                  *(["--load-language", args[3]] if args[3:] else [])]]
@@ -1098,11 +1213,15 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         # be stopped), the check given in its environment
         if len(args) != 1:
             raise HelperError("usage: verify <service>")
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, args)
         env = on_cluster(project)
         # on the machine's cluster: a name only its own pg_hba line reaches
         prefix = ["-e", "OMNIACLI_VERIFY=" + machinedb.verify_prefix(env["role"])] if env else []
+        old = legacy(major)
         return [["run", "--rm", "-T", "-e", "OMNIACLI_CHECK=" + VERIFY_SCRIPT.read_text(), *prefix,
-                 "--entrypoint", "sh", service(project, args[0]), "-c", SCRIPTS["verify"], "sh"]]
+                 *(legacy_env() if old else ()), "--entrypoint", "sh", service(project, args[0]), "-c",
+                 SCRIPTS["legacy-verify" if old else "verify"], "sh"]]
     if action == "options":
         # options <odoo service>: in the running service
         if len(args) != 1:
@@ -1134,6 +1253,11 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         if len(args) != 1:
             raise HelperError("usage: stop-service <service>")
         return [["stop", service(project, args[0])]]
+    if action == "start-service":
+        # start-service <service>: that one's container started again (stop-service before), nothing else
+        if len(args) != 1:
+            raise HelperError("usage: start-service <service>")
+        return [["start", service(project, args[0])]]
     if action == "setup":
         # setup <odoo service> <database>: the values on the helper's input
         if len(args) != 2:
@@ -1149,8 +1273,11 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         # neutralize <odoo service> <database>: in a container of its own
         if len(args) != 2:
             raise HelperError("usage: neutralize <service> <database>")
-        return [["run", "--rm", "-T", "--entrypoint", "sh", service(project, args[0]), "-c", SCRIPTS["neutralize"],
-                 "sh", _database(args[1])]]
+        if major == OPENERP_MAJOR:
+            return openerp_commands(project, action, args)
+        old = legacy(major)
+        return [["run", "--rm", "-T", *(legacy_env() if old else ()), "--entrypoint", "sh", service(project, args[0]),
+                 "-c", SCRIPTS["legacy-neutralize" if old else "neutralize"], "sh", _database(args[1])]]
     if action == "pg-report":
         # pg-report <database service> <database>: the fixed queries above
         if len(args) != 2:
@@ -1181,7 +1308,8 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         if len(args) != 3 or not MAIL_FROM_ID.fullmatch(args[2]):
             raise HelperError("usage: pg-mail <service> <database> <from id, a number>")
         name, prefix, options = db_target(project, args[0])
-        return [_script(name, prefix + "pg-mail", _database(args[1]), mail_query(int(args[2])), options=options)]
+        return [_script(name, prefix + "pg-mail", _database(args[1]), mail_query(int(args[2])),
+                        mail_query(int(args[2]), legacy=True), options=options)]
     if action == "pg-space":
         # pg-space <database service> <database>: the fixed query above, nothing of the caller's
         if len(args) != 2:
@@ -1952,6 +2080,125 @@ def pg_tune(project: Path, action: str, args: list[str], raw: bytes) -> int:
     return 0
 
 
+# an image built on the machine from a template's build context (stacktemplates.IMAGE_PREFIX, the variable
+# BUILT_IMAGE of the project's .env; OpenERP 6.1): docker may not have it when a container is to be made (docker
+# reset or pruned, the instance moved to this machine). Built again first by the root helper's image, the job's
+# step said; a template whose build context changed since (the package upgraded) gives another tag, written in .env.
+BUILT_TAG = re.compile(r"omniacli-local/([a-z0-9][a-z0-9.-]{0,62}):([0-9a-f]{16})")
+BUILT_STEP = "--- Preparing the image (the first time 5-10 minutes)"
+# compose-helper's actions that make a container of the project; docker compose's commands that do (_dc of
+# workspace-helper: a staging, a restore, a move's arrival)
+NEEDS_IMAGE = ("start", "restart", "load", "dump", "init", "verify", "neutralize", "setup", "login", "options",
+               "update", "next-update", "next-start", "update-list", "modules", "modules-info", "crons", "terminal",
+               "pip-requirements", "pip-freeze", "version")
+# those of a container that stays (the service, the database loaded or made): the image built when missing or of a
+# build context of before; a read (a version, the modules, a backup's dump or check) refuses, under its short time
+BUILDS_IMAGE = ("start", "restart", "update", "next-update", "next-start", "load", "init", "neutralize")
+NOT_PREPARED = "the image must be prepared: start the instance"
+MAKES_CONTAINERS = ("up", "run", "create")
+# the package's templates (workspacehelper.TEMPLATES; OMNIACLI_TEMPLATES is for the tests)
+TEMPLATES = Path(os.environ.get("OMNIACLI_TEMPLATES", "/usr/share/omniacli/templates"))
+
+
+def _image_present(tag: str) -> bool:
+    return subprocess.run([shutil.which("docker", path=ENV["PATH"]) or "docker", "image", "inspect", tag], env=ENV,
+                          capture_output=True).returncode == 0
+
+
+def build_by_helper(template: str) -> str:
+    """workspace-helper image <template>, run by this root helper: its output in the job's log as it comes, the tag
+    of its answer (its last line)."""
+    last = ""
+    with subprocess.Popen([str(Path(sys.executable).parent / "omniacli"), "workspace-helper", "image", template],
+                          env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+        for line in proc.stdout:
+            print(line.rstrip("\n"), flush=True)
+            if line.strip():
+                last = line
+        code = proc.wait()
+    if code:
+        raise HelperError(f"the image of {template} was not built (workspace-helper image: exit code {code})")
+    try:
+        return str(json.loads(last)["image"])
+    except (ValueError, KeyError, TypeError):
+        raise HelperError(f"workspace-helper image {template} answered no image") from None
+
+
+def package_tag(template: str) -> str | None:
+    """The tag of the package's build context of template now (stacktemplates.Template.image_tag); None when the
+    package has it no longer."""
+    folder = TEMPLATES / template
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    try:
+        return stacktemplates.load_template(folder, may_build=True).image_tag
+    except stacktemplates.TemplateError:
+        return None
+
+
+def built_tag(project: Path) -> str | None:
+    """The BUILT_IMAGE of the project's .env, or None."""
+    try:
+        text = (Path(project) / ".env").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "BUILT_IMAGE":
+            return value.strip()
+    return None
+
+
+def built_image(project: Path, build=None, long_lived: bool = True) -> None:
+    """The image built on the machine the project's .env names: for a container that stays (long_lived), the image
+    of the package's build context of now, built when docker has it not (build: the template's name to its tag; the
+    root helper's image by default) and its tag written in .env when it is another; for a read, the image .env
+    names, or a refusal."""
+    path = Path(project) / ".env"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    lines = text.splitlines(keepends=True)
+    at = next((i for i, line in enumerate(lines) if line.partition("=")[0].strip() == "BUILT_IMAGE"), None)
+    if at is None:
+        return
+    tag = lines[at].partition("=")[2].strip()
+    found = BUILT_TAG.fullmatch(tag)
+    if found is None:
+        raise HelperError(f"{tag!r} is not an image built on the machine ({BUILT_TAG.pattern})")
+    if not long_lived:
+        if _image_present(tag):
+            return
+        raise HelperError(NOT_PREPARED)
+    current = package_tag(found.group(1))
+    if current is None or current == tag or not _image_present(current):
+        if current in (None, tag) and _image_present(tag):
+            return
+        print(BUILT_STEP, flush=True)
+        made = (build or build_by_helper)(found.group(1))
+    else:
+        made = current
+    if made != tag:
+        if BUILT_TAG.fullmatch(made) is None:
+            raise HelperError(f"{made!r} is not an image built on the machine")
+        lines[at] = f"BUILT_IMAGE={made}\n"
+        st = path.stat()
+        # a file of its own (O_EXCL: no link followed, no name shared with another start at the same time)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".env.", suffix=".new")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                os.fchmod(out.fileno(), st.st_mode & 0o777)
+                if os.geteuid() == 0:
+                    os.fchown(out.fileno(), st.st_uid, st.st_gid)
+                out.write("".join(lines))
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        print(f"the image of {found.group(1)} is {made} now: its build context changed since {tag}", flush=True)
+
+
 def run(argv: list[str]) -> int:
     """compose-helper <project> <action> [arguments]: the exit code of the action."""
     if len(argv) < 2:
@@ -1967,6 +2214,11 @@ def run(argv: list[str]) -> int:
         # Odoo drops the database and makes it again: there its role makes none, the database would be lost
         raise HelperError(f"{project} has its database on the cluster of a linked machine, where its role makes no "
                           f"database: {action} would drop it and not make it again")
+    if action == "pull" and built_tag(project):
+        # pull_policy: never in its compose.yaml too; a registry may have an image of the same name
+        raise HelperError(f"{project.name}'s image is built on this machine: it is not pulled")
+    if action in NEEDS_IMAGE:
+        built_image(project, long_lived=action in BUILDS_IMAGE)
     if action == "link-filestore":
         return link_filestore(project, args, uid, groups)
     if action == "image":
@@ -1996,9 +2248,9 @@ def run(argv: list[str]) -> int:
         if cut:
             return logs_cut(project, [*LOGS, *options, name], cut)
     cmds = commands(project, action, args)
-    if installs_modules(action, args):
-        # its arguments checked first: the flag without demo data is the image's Odoo's
-        # asked in a container of its own: the service may be stopped (init: not started yet)
+    if installs_modules(action, args) or action in BY_VERSION:
+        # its arguments checked first: the flag without demo data, odoo db or legacy_db.py are the image's Odoo's;
+        # asked in a container of its own: the service may be stopped (init: not started yet, a restore)
         cmds = commands(project, action, args, odoo_major(project, args[0], running=False))
     env = on_cluster(project) if action in (*CREATES_DATABASE, "init") else None
     if env is None:

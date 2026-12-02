@@ -56,7 +56,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import ops
-from .composehelper import NEXT_FOLDER
+from .composehelper import NEXT_FOLDER, OLD_PYTHON_EXIT
 from .config import OMNIACLI_COMMAND
 from .jobs import Job, JobFailed
 
@@ -627,9 +627,18 @@ async def _switch(job: Job, instance, target: Target, moves: dict[str, tuple[str
     try:
         job.log("--- the changed modules updated with the new code, in a container of its own")
         try:
-            await ops.run(job, instance.restart.command("next-update", opts.odoo_service, opts.database),
-                          timeout=UPDATE_TIMEOUT)
+            code = await ops.run(job, instance.restart.command("next-update", opts.odoo_service, opts.database),
+                                 timeout=UPDATE_TIMEOUT, check=False)
+            if code == OLD_PYTHON_EXIT:
+                # Odoo 12 (Python 3.5): the second Odoo would serve the new code on modules not updated
+                raise JobFailed("the Python of this Odoo (Odoo 12) cannot update the changed modules: nothing was "
+                                "switched, the old Odoo keeps serving and its code was not moved; update the code "
+                                "with the normal update, then the changed modules: update them by name")
+            if code:
+                raise JobFailed(f"omniacli exited with code {code}")
         except JobFailed as exc:
+            if "update them by name" in str(exc):
+                raise
             raise JobFailed(f"the update of the modules with the new code failed ({exc}): the old Odoo keeps serving, "
                             "its code was not moved; the database keeps what Odoo committed before the error") from exc
         job.log("--- a second Odoo on the new code, no cron thread")

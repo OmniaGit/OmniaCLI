@@ -92,6 +92,12 @@ def mail_guard_here(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def helper_locks_here(monkeypatch, tmp_path):
+    """The root helper's locks (the networks picked, the builds) in the test's folder, not in /run/omniacli."""
+    monkeypatch.setattr(workspacehelper, "LOCKS", tmp_path / "locks", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def docker_here(monkeypatch):
     """Workspace instances are made in the tests whether docker is installed or not."""
     from omniacli import workspaceops
