@@ -5525,6 +5525,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             parsed = parse_servers({name: server_data}, settings.logs_dir)[name]
         except (ConfigError, TypeError, ValueError, AttributeError) as exc:
             return refuse(str(exc))
+        # fenced as config_save would save it: the server as it is (a workspace deleted left it), or over the
+        # folders of a fenced server or a workspace's (a clone)
+        original = payload.get("original") or None
+        before = settings.servers.get(original or name)
+        if (before is not None and before.fenced) or over_fenced_folders(parsed, original):
+            mark_fenced(parsed)
         options = gitcredentials.options_for(settings, name)
         for inst in (parsed.production, parsed.test):
             for repo in (inst.repositories if inst is not None else []):
@@ -5579,6 +5585,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 parsed = parse_servers({name: {**data, "status": "draft"}}, settings.logs_dir)[name]
             except (TypeError, ValueError, AttributeError) as exc:
                 raise ConfigError(str(exc)) from exc
+            # over the folders of a fenced server or a workspace's: fenced (config_save's rule)
+            if over_fenced_folders(parsed, None):
+                mark_fenced(parsed)
             try:
                 await write_servers({**settings.servers, name: parsed})
             except OSError as exc:
@@ -5645,6 +5654,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 parsed = parse_servers(servers, settings.logs_dir)
             except (ConfigError, TypeError, ValueError, AttributeError) as exc:
                 return refuse(str(exc))
+            # over the folders of a fenced server or a workspace's: fenced (config_save's rule)
+            for found in parsed.values():
+                if over_fenced_folders(found, None):
+                    mark_fenced(found)
             error = await store({**settings.servers, **parsed})
             if error:
                 return error

@@ -1794,8 +1794,10 @@ the command, never a submodule's). The keys are the workspace's:
 upgrade, to exactly the workspaces whose repository could be read then with
 that address. Nothing ever adds a workspace to it afterwards. A workspace that
 could not be read then gets no legacy key, and makes its own key (the pull says
-where).* The record is `credentials/deploy-keys/owners.yaml`, written with the
-sentinel `credentials/deploy-keys/.adopted`; one that cannot be read, or that is
+where).* The record is `credentials/deploy-keys/owners.yaml`, written after the
+sentinel `credentials/deploy-keys/.adopted` (written at the next start too on an
+install that has `owners.yaml` only); a key kept by address that appears after
+the adoption is nobody's, said in the log; one that cannot be read, or that is
 missing after the adoption (the sentinel, or the workspaces' own key folders of
 an install of before it), gives no key, is not written again and is said in the
 log. An `owners-pending.yaml` of before is taken away at the start, its content

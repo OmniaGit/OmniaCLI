@@ -506,16 +506,29 @@ def adopt_deploy_keys(settings, addresses: dict[str, tuple[str, set]], unread: s
             _logger.warning("%s is missing after the adoption: no deploy key kept by address is given until it is "
                             "put back", folder / DEPLOY_OWNERS)
             return
+        sentinel = folder / ADOPTED
+        if (folder / DEPLOY_OWNERS).exists() and not sentinel.exists():
+            # an install of 49a9441..acf8226: its DEPLOY_OWNERS is the adoption, the sentinel says so from now
+            _write_atomic(sentinel, time.strftime("%Y-%m-%d %H:%M:%S\n"))
+        first = not sentinel.exists()
         changed = False
         for key in sorted(folder.iterdir()):
             if not key.is_file() or key.name.startswith(".") or key.suffix or key.name in owners:
                 continue
-            _, users = addresses.get(key.name, ("", set()))
-            owners[key.name] = sorted({w for w in users if w} - set(unread))
+            if not first:
+                # put there after the adoption: nobody's, never the workspaces that use its address
+                owners[key.name] = []
+                _logger.warning("the deploy key %s kept by address appeared after the adoption: it is nobody's "
+                                "(a workspace makes its own, + Add a repository › its key)", key.name)
+            else:
+                _, users = addresses.get(key.name, ("", set()))
+                owners[key.name] = sorted({w for w in users if w} - set(unread))
             changed = True
         if changed:
+            if first:
+                # the sentinel first: a DEPLOY_OWNERS lost afterwards is never taken for a first adoption
+                _write_atomic(sentinel, time.strftime("%Y-%m-%d %H:%M:%S\n"))
             write_owners(settings.credentials_file, owners)
-            _write_atomic(folder / ADOPTED, time.strftime("%Y-%m-%d %H:%M:%S\n"))
 
 
 def _adopted_already(credentials_file: Path) -> bool:
