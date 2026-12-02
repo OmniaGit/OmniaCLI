@@ -516,3 +516,20 @@ def test_the_services_of_containers_gone_are_forgotten():
     with patch.object(metrics.ops, "capture", capture):
         asyncio.run(sampler._container_ids(inst))
     assert sampler._services == {"new2": "odoo"}
+
+
+def test_the_pruning_never_takes_a_folder_a_write_has_just_made(tmp_path):
+    """prune_all runs on its own thread: a role's folder made by add() and empty until its day's file is opened was
+    taken away in between (FileNotFoundError on the release's CI of 2026.1.5539); the pruning waits for the writes."""
+    import threading
+
+    history = InstanceHistory(tmp_path)
+    role = tmp_path / "srv" / "production"
+    with im._WRITING:  # a write between its mkdir and its file
+        role.mkdir(parents=True)
+        pruning = threading.Thread(target=history.prune_all)
+        pruning.start()
+        pruning.join(0.3)
+        assert role.is_dir()
+    pruning.join(5)
+    assert not pruning.is_alive() and not role.exists()

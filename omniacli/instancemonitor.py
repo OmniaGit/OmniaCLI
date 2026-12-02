@@ -280,18 +280,25 @@ class InstanceHistory:
             servers = [p for p in self.root.iterdir() if p.is_dir()]
         except OSError:
             return
-        for server in servers:
-            for role in [p for p in server.iterdir() if p.is_dir()]:
+        # under the writes' lock: a folder add() has just made is empty until its day's file is opened, and taken
+        # away in between its write failed (FileNotFoundError, the release's CI of 2026.1.5539)
+        with _WRITING:
+            for server in servers:
                 try:
-                    self.prune(f"{server.name}/{role.name}", now)
-                except ValueError:
+                    roles = [p for p in server.iterdir() if p.is_dir()]
+                except OSError:
                     continue
-                # a role whose days all went: its folder goes too
-                if not any(role.iterdir()):
-                    role.rmdir()
-                    self._last.pop(f"{server.name}/{role.name}", None)
-            if not any(server.iterdir()):
-                server.rmdir()
+                for role in roles:
+                    try:
+                        self.prune(f"{server.name}/{role.name}", now)
+                    except ValueError:
+                        continue
+                    # a role whose days all went: its folder goes too
+                    if not any(role.iterdir()):
+                        role.rmdir()
+                        self._last.pop(f"{server.name}/{role.name}", None)
+                if not any(server.iterdir()):
+                    server.rmdir()
 
     def renamed(self, old: str | None, new: str | None) -> None:
         """The history follows its server: renamed old → new it moves, deleted (new None) it goes; a server made
