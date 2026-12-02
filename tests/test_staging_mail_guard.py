@@ -127,7 +127,8 @@ async def test_a_restore_into_a_capturing_staging_is_neutralized(helper, tmp_pat
     # load only too
     calls.clear()
     await inst.plugin.restore(job(), inst, backup, {"neutralize": False, "load_only": True})
-    assert calls[-1] == ["load", "odoo", "stg", "--neutralize"]
+    # neutralized, its Odoo paused during the load (never serving the copy before its neutralization)
+    assert calls[-3:] == [["stop-service", "odoo"], ["load", "odoo", "stg", "--neutralize"], ["start"]]
 
 
 async def test_a_restore_elsewhere_follows_the_choice(helper, tmp_path):  # noqa: F811
