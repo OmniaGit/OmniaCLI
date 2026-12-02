@@ -235,7 +235,9 @@ def test_a_workspace_whose_storage_is_not_read_yet_is_not_left_out(workspaces, e
     hidden = repo.path.with_name(repo.path.name + "-unmounted")
     repo.path.rename(hidden)
     gitcredentials.bind(settings)
-    assert legacy.name not in gitcredentials.deploy_key_owners(settings.credentials_file)
+    # met while acme was not read: nobody's yet, acme waits for it (DEPLOY_PENDING) and joins once it reads
+    assert gitcredentials.deploy_key_owners(settings.credentials_file)[legacy.name] == []
+    assert gitcredentials.keys_for(settings, "srv", SSH_URL) == []
     hidden.rename(repo.path)
     gitcredentials.bind(settings)
     assert gitcredentials.deploy_key_owners(settings.credentials_file)[legacy.name] == ["acme"]

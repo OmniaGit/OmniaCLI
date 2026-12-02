@@ -1797,14 +1797,22 @@ workspace's admin with how many other workspaces, to the machine's admins with
 their names); a workspace that types that address later does not get it and
 makes its own. `owners.yaml` that cannot be read gives no key and is not
 written again; while a workspace's working copy cannot be read (its storage not
-mounted yet) no key is given, until a later start reads it. A remote that is a
+mounted yet, a folder gone) that workspace waits: the others get the key, and
+it joins once, the first time it reads, if it uses the address
+(`owners-pending.yaml`); a copy read with no remote (an archive's whose address
+was refused) stops nothing. A remote that is a
 local folder is never read (`protocol.file.allow=never`): the only fetch from a
 folder is a staging's from its production's clone, named on the command. Each
 workspace keeps its own `known_hosts`. A workspace's keys go with its handover
-and with the move of an instance (the keys of that instance's addresses), into
-the workspace's folder there; a workspace deleted takes its keys, its name in
-`owners.yaml` and its git credentials with it (after the sync of its GitHub
-webhooks). A failed pull says its reason first, then where the workspace's
+(the ones kept by address only when given to it alone: one shared with other
+workspaces stays, and the customer is told to make its own) and with the move
+of an instance (the keys of that instance's addresses), into the workspace's
+folder there. A workspace deleted is put aside at once: its keys to
+`credentials/workspaces/.deleted-<name>-<time>`, its name out of `owners.yaml`,
+its git credentials to the scope `deleted:<name>.<time>` that no server reads,
+given to the sync of its GitHub webhooks and dropped after it (kept while a
+webhook waits for its retry); its name cannot be given to a new workspace while
+that runs, and its servers that stay keep their git fenced. A failed pull says its reason first, then where the workspace's
 credentials go. «Add a repository» over ssh is refused until the workspace has its
 own key for it. The machine's own servers (outside the workspaces) keep the
 machine's git as before.

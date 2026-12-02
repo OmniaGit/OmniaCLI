@@ -6832,6 +6832,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         async with workspaces_lock:
             if new and name in settings.workspaces:
                 return refuse(f"A workspace named {name} already exists")
+            if new and settings.credentials_file is not None and await asyncio.to_thread(
+                    gitcredentials.pending_removal, settings.credentials_file, name):
+                return refuse(f"A workspace named {name} was deleted and is still being taken away (the sync of its "
+                              "GitHub webhooks): try again when that job ends")
             if not new and name not in settings.workspaces:
                 return refuse(f"No workspace {name}", status.HTTP_404_NOT_FOUND)
             data = {key: payload.get(key) for key in ("label", "domain", "storage", "limits", "servers", "members",
@@ -6929,16 +6933,41 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             refused = await store_workspaces({n: w for n, w in settings.workspaces.items() if n != name})
             if refused:
                 return refused
+        # its git credentials and keys put aside at once (a new workspace of the same name gets none of them, even
+        # while the sync of its webhooks runs): its keys to workspaces/.deleted-<name>-<time>, its credentials to the
+        # scope deleted:<name>.<time>, which no server reads and its webhooks' sync is given; its servers that stay
+        # keep their git fenced (Carlo, 02/12/2026: «chiudi per tutti»)
+        stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        kept_scope, aside = f"deleted:{name}.{stamp}", None
+        if settings.credentials_file is not None:
+            async with credentials_lock:
+                creds = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
+                mine = creds.pop(own, None)
+                if mine:
+                    creds[kept_scope] = mine
+                if mine is not None:
+                    await asyncio.to_thread(gitcredentials.save, settings.credentials_file, creds)
+                aside = await asyncio.to_thread(gitcredentials.set_aside, settings.credentials_file, name, stamp)
+        for server in ws.servers:
+            srv = settings.servers.get(server)
+            if srv is not None:
+                await set_repositories(server, {role: [{**row, "fenced": True} for row in repository_rows(
+                    getattr(srv, role).repositories)] for role in ROLES if getattr(srv, role) is not None})
+        if settings.credentials_file is not None:
+            await asyncio.to_thread(gitcredentials.bind, settings)
+        gh_scopes = [kept_scope if s == own else s for s in gh_scopes]
+
         async def forget_git() -> None:
-            # its git credentials and keys go with it: a new workspace of the same name gets none of them
+            # what was put aside goes; the credentials kept for a webhook GitHub did not answer stay for its retry
             if settings.credentials_file is None:
                 return
             async with credentials_lock:
-                creds = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
-                if creds.pop(f"workspace:{name}", None) is not None:
-                    await asyncio.to_thread(gitcredentials.save, settings.credentials_file, creds)
-                await asyncio.to_thread(gitcredentials.forget_workspace, settings.credentials_file, name)
-                await asyncio.to_thread(gitcredentials.bind, settings)
+                await asyncio.to_thread(gitcredentials.drop_aside, aside)
+                hooks = await asyncio.to_thread(deployhooks.load, github_hooks_file)
+                if not any(kept_scope in (r.get("scopes") or ()) for r in hooks.values() if isinstance(r, dict)):
+                    creds = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
+                    if creds.pop(kept_scope, None) is not None:
+                        await asyncio.to_thread(gitcredentials.save, settings.credentials_file, creds)
         # hosted here for the machine of its home (AD-014): that machine asks about it no more; the moves of its
         # instances to other machines, ended, are forgotten with it
         hosted.put(name, None)
@@ -6968,7 +6997,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             gone = [s for s in gh_servers if s not in settings.servers]
 
             async def webhooks(job):
-                # with the workspace's token, read before its credentials go (forget_git, after)
+                # with the workspace's token, kept aside for it (kept_scope), dropped after (forget_git)
                 try:
                     await github_after_removal(job, gone, gh_urls, gh_scopes)
                 finally:
@@ -33108,9 +33137,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "monitor": histories,
                 "own_certificate": own, "schedules": sched,
                 "destinations": dests, "credentials": given, "deploys": found_deploys, "access_log": extract,
-                # its keys over ssh (its own, and the ones kept by address given to it): its repositories keep pulling
-                "git_keys": (await asyncio.to_thread(gitcredentials.workspace_keys, settings.credentials_file, ws.name)
+                # its keys over ssh (its own, and the ones kept by address given to it alone): its repositories keep
+                # pulling; one it shares with other workspaces here stays, and the customer makes its own (how many)
+                "git_keys": (await asyncio.to_thread(gitcredentials.workspace_keys, settings.credentials_file, ws.name,
+                                                     None, True)
                              if settings.credentials_file is not None else {}),
+                "git_keys_left_out": (await asyncio.to_thread(gitcredentials.shared_left_out,
+                                                              settings.credentials_file, ws.name)
+                                      if settings.credentials_file is not None else 0),
                 "offset_s": int(offset.total_seconds()) if offset else 0}
 
     @handover_public_route("GET", HANDOVER_API + "/{handover_id}/secrets")
@@ -34312,6 +34346,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                                   blob.get("git_keys"))
                 await asyncio.to_thread(gitcredentials.bind, settings)
             job.log(f"Its keys over ssh: {written}")
+        left = blob.get("git_keys_left_out")
+        if isinstance(left, int) and left > 0:
+            job.warn(f"{left} key{'s' if left != 1 else ''} over ssh shared with other workspaces at the provider's "
+                     "did not come: for each repository that used one, make its own here (+ Add a repository › its "
+                     "key) and add it to the repository")
         # the deploys of its instances, and the extract of the access log for its NIS 2 record
         for server, data in (blob.get("deploys") or {}).items():
             here = rename(server)

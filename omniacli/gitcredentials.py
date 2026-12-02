@@ -62,7 +62,9 @@ _logger = logging.getLogger(__name__)
 HOST = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?")
 USERNAME = re.compile(r"[^\s:@/]{1,200}")
 TOKEN = re.compile(r"\S{1,1000}")
-SCOPE = re.compile(r"(server|workspace):([A-Za-z0-9_.-]{1,64})")
+# deleted:<workspace>.<time>: the credentials of a workspace deleted, kept apart until the sync of its GitHub
+# webhooks ends (merged never reads them: no server uses them)
+SCOPE = re.compile(r"(server|workspace|deleted):([A-Za-z0-9_.-]{1,64})")
 
 
 class CredentialError(ValueError):
@@ -320,17 +322,28 @@ def _with_keys(settings, server: str, options: tuple[str, ...], url: str | None 
 
 def remote_url(path: Path, remote: str = "origin") -> str | None:
     """The address of a remote of a working copy, read from its .git/config
-    (no git run); None when it cannot be read."""
+    (no git run); None when it cannot be read, or has no such remote."""
+    return read_remote(path, remote)[0]
+
+
+def read_remote(path: Path, remote: str = "origin") -> tuple[str | None, bool]:
+    """(the address of a remote of a working copy, whether its .git/config could be read): a copy read with no
+    remote of that name (an archive's whose address was refused) is read; one whose folder or config cannot be read
+    (its storage not mounted, the folder gone) is not."""
     folder = Path(path) / ".git"
     try:
         if folder.is_file():
             found = re.match(r"gitdir:\s*(.+)", folder.read_text(encoding="utf-8"))
             if not found:
-                return None
+                return None, True
             folder = (Path(path) / found[1].strip()).resolve()
         text = (folder / "config").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
+        return None, False
+    return _remote_in(text, remote), True
+
+
+def _remote_in(text: str, remote: str) -> str | None:
     section = None
     for line in text.splitlines():
         line = line.strip()
@@ -409,12 +422,14 @@ def _fenced(creds: dict, store: Path | None) -> tuple[str, ...]:
 # who may use each deploy key made before keys were a workspace's (credentials/deploy-keys/<name>): written once, the
 # first time OmniaCLI meets the key after the update, never widened afterwards
 DEPLOY_OWNERS = "owners.yaml"
+# the workspaces whose working copies could not be read when a key was met: each may join it once, when it reads
+DEPLOY_PENDING = "owners-pending.yaml"
 
 
-def _read_owners(credentials_file: Path) -> dict[str, list[str]] | None:
-    """DEPLOY_OWNERS as it is: {} when there is none yet, None when it cannot be read or is not one (never taken
-    for an empty one: the keys would be given again)."""
-    path = store_dir(credentials_file) / DEPLOY_KEYS / DEPLOY_OWNERS
+def _read_owners(credentials_file: Path, name: str = DEPLOY_OWNERS) -> dict[str, list[str]] | None:
+    """DEPLOY_OWNERS (or DEPLOY_PENDING) as it is: {} when there is none yet, None when it cannot be read or is not
+    one (never taken for an empty one: the keys would be given again)."""
+    path = store_dir(credentials_file) / DEPLOY_KEYS / name
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -434,8 +449,9 @@ def deploy_key_owners(credentials_file: Path) -> dict[str, list[str]]:
     return _read_owners(credentials_file) or {}
 
 
-def write_owners(credentials_file: Path, owners: dict[str, list[str]]) -> None:
-    """DEPLOY_OWNERS written whole, through a temporary file of its own, under the lock of the folder."""
+def write_owners(credentials_file: Path, owners: dict[str, list[str]], name: str = DEPLOY_OWNERS) -> None:
+    """DEPLOY_OWNERS (or DEPLOY_PENDING) written whole, through a temporary file of its own; its callers hold the
+    lock of the folder (_owners_lock)."""
     folder = store_dir(credentials_file) / DEPLOY_KEYS
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".owners-", dir=folder)
@@ -443,7 +459,7 @@ def write_owners(credentials_file: Path, owners: dict[str, list[str]]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             yaml.safe_dump({k: sorted(v) for k, v in owners.items()}, fh, sort_keys=True)
         os.chmod(tmp, 0o600)
-        os.replace(tmp, folder / DEPLOY_OWNERS)
+        os.replace(tmp, folder / name)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -462,13 +478,15 @@ def _owners_lock(credentials_file: Path):
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def adopt_deploy_keys(settings, addresses: dict[str, tuple[str, set]]) -> None:
+def adopt_deploy_keys(settings, addresses: dict[str, tuple[str, set]], unread: set | frozenset = frozenset()) -> None:
     """The deploy keys made before keys were a workspace's (kept by address): each one is given, once, to the
     workspaces whose instances have a repository at its address now (addresses: the key's name → (an address of
     it, the workspaces of the repositories that use it, None for the machine's own servers)), and recorded in
     DEPLOY_OWNERS: they keep pulling with it; a workspace that types that address later does not get it (it makes
-    its own, + Add a repository › its key). A key no workspace uses now is nobody's. A DEPLOY_OWNERS that cannot
-    be read gives nothing and is not written again: a person looks at it."""
+    its own, + Add a repository › its key). A key no workspace uses now is nobody's. A workspace whose working
+    copies could not all be read then (unread: its storage not mounted, a folder gone) is recorded in DEPLOY_PENDING
+    and may join the key once, the first time it reads, if it uses the address; it never stops the others. A
+    DEPLOY_OWNERS that cannot be read gives nothing and is not written again: a person looks at it."""
     folder = store_dir(settings.credentials_file) / DEPLOY_KEYS
     if not folder.is_dir():
         return
@@ -478,40 +496,83 @@ def adopt_deploy_keys(settings, addresses: dict[str, tuple[str, set]]) -> None:
             _logger.warning("%s cannot be read: no deploy key kept by address is given until it is mended",
                             folder / DEPLOY_OWNERS)
             return
+        pending = _read_owners(settings.credentials_file, DEPLOY_PENDING)
+        if pending is None:
+            _logger.warning("%s cannot be read: no deploy key kept by address is given until it is mended",
+                            folder / DEPLOY_PENDING)
+            return
         changed = False
         for key in sorted(folder.iterdir()):
-            if not key.is_file() or key.name.startswith(".") or key.suffix or key.name in owners \
-                    or key.name == DEPLOY_OWNERS:
+            if not key.is_file() or key.name.startswith(".") or key.suffix:
                 continue
             _, users = addresses.get(key.name, ("", set()))
-            owners[key.name] = sorted(w for w in users if w)
-            changed = True
+            users = {w for w in users if w}
+            if key.name not in owners:
+                owners[key.name] = sorted(users - set(unread))
+                waiting = sorted(set(unread))
+                if waiting:
+                    pending[key.name] = waiting
+                changed = True
+                continue
+            # the workspaces not read when the key was met: once each, when they read
+            waiting = pending.get(key.name) or []
+            now_read = [w for w in waiting if w not in unread]
+            if now_read:
+                owners[key.name] = sorted(set(owners[key.name]) | (users & set(now_read)))
+                left = [w for w in waiting if w in unread]
+                if left:
+                    pending[key.name] = left
+                else:
+                    pending.pop(key.name, None)
+                changed = True
         if changed:
             write_owners(settings.credentials_file, owners)
+            write_owners(settings.credentials_file, pending, DEPLOY_PENDING)
 
 
-def forget_workspace(credentials_file: Path, workspace: str) -> None:
-    """A workspace deleted: its keys gone, its name out of DEPLOY_OWNERS (a new workspace of the same name gets
-    nothing of it)."""
+ASIDE = ".deleted-"
+
+
+def set_aside(credentials_file: Path, workspace: str, stamp: str) -> Path | None:
+    """A workspace deleted, at once: its keys moved aside (workspaces/.deleted-<name>-<stamp>, which no workspace
+    is ever named), its name out of DEPLOY_OWNERS and DEPLOY_PENDING; a new workspace of the same name gets nothing
+    of it. The folder aside, or None when it had no key."""
     folder = key_dir(credentials_file, workspace)
+    aside = None
     if folder != store_dir(credentials_file) and folder.is_dir():
-        shutil.rmtree(folder)
-    if not (store_dir(credentials_file) / DEPLOY_KEYS / DEPLOY_OWNERS).is_file():
-        return
-    with _owners_lock(credentials_file):
-        owners = _read_owners(credentials_file)
-        if owners and any(workspace in users for users in owners.values()):
-            write_owners(credentials_file, {k: [w for w in v if w != workspace] for k, v in owners.items()})
+        aside = folder.parent / f"{ASIDE}{workspace}-{stamp}"
+        os.replace(folder, aside)
+    if (store_dir(credentials_file) / DEPLOY_KEYS).is_dir():
+        with _owners_lock(credentials_file):
+            for name in (DEPLOY_OWNERS, DEPLOY_PENDING):
+                found = _read_owners(credentials_file, name)
+                if found and any(workspace in users for users in found.values()):
+                    write_owners(credentials_file, {k: [w for w in v if w != workspace] for k, v in found.items()},
+                                 name)
+    return aside
+
+
+def pending_removal(credentials_file: Path, workspace: str) -> bool:
+    """Something of a workspace of that name deleted is still aside (its keys, until its removal ends)."""
+    folder = store_dir(credentials_file) / WORKSPACE_KEYS
+    return folder.is_dir() and any(p.name.startswith(f"{ASIDE}{workspace}-") for p in folder.iterdir())
+
+
+def drop_aside(path: Path | None) -> None:
+    if path is not None and path.name.startswith(ASIDE) and path.is_dir():
+        shutil.rmtree(path)
 
 
 # what a workspace's keys may be called when they arrive (a handover, a move): its account key, its deploy keys
 _CARRIED = re.compile(rf"(?:{re.escape(GIT_KEY_NAME)}|{DEPLOY_KEYS}/id_ed25519_[a-z0-9_-]+-[0-9a-f]{{10}})(?:\.pub)?")
 
 
-def workspace_keys(credentials_file: Path, workspace: str, urls=None) -> dict[str, str]:
+def workspace_keys(credentials_file: Path, workspace: str, urls=None, own_legacy_only: bool = False) -> dict[str, str]:
     """The keys a workspace reads its repositories with, to carry to another machine (a handover, a move): its
     account key, its deploy keys (with urls: of those addresses only), and the ones kept by address given to it,
-    under the name of a deploy key of its own there. {name relative to its folder: content}."""
+    under the name of a deploy key of its own there; own_legacy_only (a handover, to another owner's machine): of
+    those, only the ones given to it alone (shared_left_out says how many stay). {name relative to its folder:
+    content}."""
     folder = key_dir(credentials_file, workspace)
     wanted = None if urls is None else {deploy_key_name(u) for u in urls} - {None}
     found: dict[str, str] = {}
@@ -528,9 +589,19 @@ def workspace_keys(credentials_file: Path, workspace: str, urls=None) -> dict[st
         if key.is_file() and not key.suffix and (wanted is None or key.name in wanted):
             take(key, f"{DEPLOY_KEYS}/{key.name}")
     for name, users in deploy_key_owners(credentials_file).items():
+        if own_legacy_only and users != [workspace]:
+            continue
         if workspace in users and (wanted is None or name in wanted) and f"{DEPLOY_KEYS}/{name}" not in found:
             take(store_dir(credentials_file) / DEPLOY_KEYS / name, f"{DEPLOY_KEYS}/{name}")
     return found
+
+
+def shared_left_out(credentials_file: Path, workspace: str) -> int:
+    """How many keys kept by address the workspace shares with other workspaces: a handover leaves them behind
+    (workspace_keys with own_legacy_only), and the customer makes its own."""
+    folder = store_dir(credentials_file) / DEPLOY_KEYS
+    return sum(1 for name, users in deploy_key_owners(credentials_file).items()
+               if workspace in users and len(users) > 1 and (folder / name).is_file())
 
 
 def receive_keys(credentials_file: Path, workspace: str, keys) -> int:
@@ -597,19 +668,24 @@ def bind(settings) -> None:
     folder = store_dir(settings.credentials_file)
     kept = set()
     addresses: dict[str, tuple[str, set]] = {}
-    unread = False
+    # the workspaces whose working copies could not all be read (their storage not mounted, a folder gone): they
+    # may join a key later, once; a copy read with no remote (an archive's whose address was refused) is read
+    unread: set[str] = set()
+    for workspace in settings.workspaces.values():
+        problem = getattr(settings, "storage_problem", None)
+        if problem is not None and problem(workspace):
+            unread.add(workspace.name)
     for name, server in settings.servers.items():
+        workspace = settings.workspace_of(name)
         for inst in (server.production, server.test):
             for repo in (inst.repositories if inst is not None else []):
-                url = remote_url(repo.path, repo.remote)
-                if url is None and settings.workspace_of(name) is not None:
-                    # its storage not read yet (not mounted at the start): the keys are given at a later bind
-                    unread = True
+                url, readable = read_remote(repo.path, repo.remote)
+                if not readable and workspace is not None:
+                    unread.add(workspace)
                 key = deploy_key_name(url) if url else None
                 if key:
-                    addresses.setdefault(key, (url, set()))[1].add(settings.workspace_of(name))
-    if not unread:
-        adopt_deploy_keys(settings, addresses)
+                    addresses.setdefault(key, (url, set()))[1].add(workspace)
+    adopt_deploy_keys(settings, addresses, unread)
     for name, server in settings.servers.items():
         creds = merged(found, name, settings.workspace_of(name))
         store = None
