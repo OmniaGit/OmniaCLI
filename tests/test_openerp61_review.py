@@ -338,11 +338,129 @@ def test_the_workspace_helper_builds_a_missing_image_before_up(tmp_path, monkeyp
     assert order == ["compose"]
 
 
+@pytest.mark.parametrize("args", [("up", "-d", "--no-deps", "db"), ("up", "-d", "--no-deps", "--timeout", "120", "db"),
+                                  ("up", "-d", "db")])
+def test_a_database_alone_never_builds(tmp_path, monkeypatch, args):
+    """The database service alone (a staging's copy, a move, a restore of a dump): no image of Odoo needed."""
+    project = _project(tmp_path, "omniacli-local/openerp-6.1:0123456789abcdef")
+    order = []
+    monkeypatch.setattr(composehelper, "built_image", lambda *a, **kw: order.append("image"))
+    monkeypatch.setattr(workspacehelper.subprocess, "run", lambda cmd, **kw: order.append("compose") or
+                        subprocess.CompletedProcess(cmd, 0, "", ""))
+    workspacehelper._dc(project, *args)
+    assert order == ["compose"]
+
+
+def test_a_failed_build_in_a_clean_up_keeps_the_error_before(tmp_path, monkeypatch, capsys):
+    """A clean-up (check=False, in an except) whose build fails: its up still runs, nothing raised in place of
+    the error being handled."""
+    project = _project(tmp_path, "omniacli-local/openerp-6.1:0123456789abcdef")
+    order = []
+
+    def fails(*a, **kw):
+        raise HelperError("the image of openerp-6.1 was not built (workspace-helper image: exit code 1)")
+    monkeypatch.setattr(composehelper, "built_image", fails)
+    monkeypatch.setattr(workspacehelper.subprocess, "run", lambda cmd, **kw: order.append("compose") or
+                        subprocess.CompletedProcess(cmd, 0, "", ""))
+    with pytest.raises(ValueError, match="the error before"):
+        try:
+            raise ValueError("the error before")
+        except ValueError:
+            workspacehelper._dc(project, "up", "-d", check=False)
+            raise
+    assert order == ["compose"] and "was not built" in capsys.readouterr().err
+    # checked: the failure is its own
+    with pytest.raises(HelperError, match="was not built"):
+        workspacehelper._dc(project, "up", "-d")
+
+
+# --- 4. two starts at once write .env each whole ---------------------------------------------------------------------
+
+def test_a_new_tag_is_written_through_a_file_of_its_own(tmp_path, monkeypatch):
+    """No fixed name beside .env: one left there (a folder, a link: another start, a crash) changes nothing."""
+    old, new = "omniacli-local/openerp-6.1:0123456789abcdef", "omniacli-local/openerp-6.1:fedcba9876543210"
+    project = _project(tmp_path, old)
+    (project / ".env.tmp").mkdir()
+    (tmp_path / "elsewhere").write_text("x")
+    monkeypatch.setattr(composehelper, "package_tag", lambda name: new)
+    monkeypatch.setattr(composehelper, "_image_present", lambda name: name == new)
+    composehelper.built_image(project, build=lambda name: pytest.fail("built"))
+    assert f"BUILT_IMAGE={new}\n" in (project / ".env").read_text()
+    assert sorted(p.name for p in project.iterdir()) == [".env", ".env.tmp"]
+    assert oct((project / ".env").stat().st_mode & 0o777) == oct((tmp_path / "elsewhere").stat().st_mode & 0o777) \
+        or (project / ".env").stat().st_mode & 0o077 == 0
+
+
+# --- 5. an image built on the machine is never pulled ------------------------------------------------------------
+
+def test_the_built_image_is_never_pulled(tmp_path, monkeypatch):
+    import yaml
+    compose = yaml.safe_load((OE / "compose.yaml").read_text())
+    assert compose["services"]["odoo"]["pull_policy"] == "never"
+    stacktemplates.load_template(OE)  # check_compose takes it
+    project = _project(tmp_path, "omniacli-local/openerp-6.1:0123456789abcdef")
+    monkeypatch.setattr(composehelper, "problems", lambda project, uid, groups: [])
+    monkeypatch.setattr(composehelper.subprocess, "run", lambda *a, **kw: pytest.fail("pulled"))
+    with pytest.raises(HelperError, match="built on this machine: it is not pulled"):
+        composehelper.run([str(project), "pull"])
+
+
+# --- 6. a neutralized load never served before its neutralization ------------------------------------------------
+
+async def test_a_neutralized_load_only_pauses_its_odoo(monkeypatch, tmp_path):
+    """Only the database loaded (load_only) and neutralized: its Odoo stopped during the load (the dump is loaded,
+    then neutralized: a running Odoo would serve, and run the crons of, the copy in between), started after."""
+    from .test_docker import _server, _zip as docker_zip, job
+    from .test_docker import helper as helper_fixture  # noqa: F401
+    calls = []
+
+    async def capture(cmd, **kwargs):
+        calls.append(cmd[cmd.index("compose-helper") + 2:])
+        return 0, "Odoo Server 20.0-20260926" if "version" in cmd else ""
+
+    async def run(job_, cmd, **kwargs):
+        calls.append(cmd[cmd.index("compose-helper") + 2:])
+        return 0
+
+    class Proc:
+        def __init__(self, *cmd, **kw):
+            calls.append(list(cmd[list(cmd).index("compose-helper") + 2:]))
+            self.returncode = 0
+
+            async def lines():
+                return
+                yield
+            self.stdout = self.stderr = lines()
+
+        async def wait(self):
+            return 0
+    from omniacli import docker as plugin_module
+    monkeypatch.setattr(plugin_module, "capture", capture)
+    monkeypatch.setattr(plugin_module, "run", run)
+
+    async def exec_(*cmd, **kw):
+        return Proc(*cmd)
+    monkeypatch.setattr(plugin_module.asyncio, "create_subprocess_exec", exec_)
+    inst = _server().test
+    backup = docker_zip(tmp_path / "DB_prod_1.zip")
+    await inst.plugin.restore(job(), inst, backup, {"neutralize": True, "load_only": True})
+    loads = [c for c in calls if c[:1] == ["load"]]
+    assert loads == [["load", "odoo", "DB_test", "--neutralize"]]
+    at = calls.index(loads[0])
+    assert ["stop-service", "odoo"] in calls[:at] and ["start"] in calls[at:]
+    # not neutralized (asked so), only the database: nothing stopped, as before
+    calls.clear()
+    await inst.plugin.restore(job(), inst, backup, {"neutralize": False, "load_only": True})
+    assert not [c for c in calls if c[:1] in (["stop-service"], ["stop"], ["start"])]
+
+
 # --- 3. a neutralized 6.1 neutralized again at every start ---------------------------------------------------------
 
 FAKE_PSQL = """#!/bin/sh
 # the test's psql: its arguments and input written down; answers as the test asks
 printf '%s\\n' "psql $*" >> "$DB61_LOG"
+# a server that warns at every connection (a WARNING on stderr, the exit code 0)
+[ -z "${DB61_NOISE:-}" ] || echo 'WARNING:  the connection is not encrypted' >&2
 input="$(cat 2>/dev/null || true)"
 [ -n "$input" ] && printf '%s\\n' "$input" >> "$DB61_LOG"
 case "$*" in
@@ -354,9 +472,9 @@ case "$*" in
       fi
     fi
     echo "${DB61_EXISTS-1}"; exit 0;;
-  *database.is_neutralized*)
+  *to_regclass*)
     [ -z "${DB61_FLAG_FAILS:-}" ] || { echo 'FATAL:  the database system is starting up' >&2; exit 2; }
-    [ -z "${DB61_FLAG:-}" ] || echo 1; exit 0;;
+    echo "${DB61_STATE-yes}"; exit 0;;
 esac
 case "$input" in *BEGIN*) exit "${DB61_FAIL:-0}";; esac
 exit 0
@@ -414,35 +532,52 @@ def test_db61_drops_a_copy_whose_neutralization_fails(db61, tmp_path):
 
 
 def test_db61_neutralizes_a_neutralized_database_again_at_its_start(db61):
-    code, err, ran = db61("start", DB61_FLAG="false")
+    code, err, ran = db61("start", DB61_STATE="yes")
     assert code == 0, err
     assert "UPDATE ir_cron SET active = false" in ran and "smtp_host = 'invalid'" in ran and "BEGIN;" in ran
     # the server of the neutralization once, not one more at each start
     assert "WHERE NOT EXISTS (SELECT 1 FROM ir_mail_server WHERE name = 'neutralization - disable emails')" in ran
-    # a production (no flag), a database not made yet: nothing written
-    for env in ({"DB61_FLAG": ""}, {"DB61_EXISTS": ""}):
+    # a production (no key), a database not initialized yet (no table), one not made yet: nothing written
+    for env in ({"DB61_STATE": "no"}, {"DB61_STATE": "none"}, {"DB61_EXISTS": ""}):
         code, err, ran = db61("start", **env)
-        assert code == 0 and "UPDATE" not in ran
+        assert code == 0 and "UPDATE" not in ran, env
     # one that cannot be neutralized again does not start
-    code, err, ran = db61("start", DB61_FLAG="true", DB61_FAIL="3")
+    code, err, ran = db61("start", DB61_STATE="yes", DB61_FAIL="3")
     assert code != 0
 
 
-def test_db61_start_takes_the_key_alone_as_neutralized(db61):
-    """As cron_guard.py: database.is_neutralized there, whatever its value."""
-    code, err, ran = db61("start", DB61_FLAG="false")
-    asked = next(line for line in ran.splitlines() if "database.is_neutralized" in line and line.startswith("psql"))
-    assert "SELECT 1 FROM ir_config_parameter WHERE key = 'database.is_neutralized'" in asked and "value" not in asked
+def test_db61_start_asks_with_one_query_of_three_answers(db61):
+    """The key there is a neutralized database whatever its value (cron_guard.py); the table not there is a
+    database not initialized: one query, its answers none, yes, no, never a message of PostgreSQL's language."""
+    code, err, ran = db61("start", DB61_STATE="yes")
+    asked = next(line for line in ran.splitlines() if "to_regclass" in line and line.startswith("psql"))
+    assert "to_regclass('ir_config_parameter') IS NULL THEN 'none'" in asked
+    assert "key = 'database.is_neutralized'" in asked and "value" not in asked
     assert code == 0 and "UPDATE ir_cron SET active = false" in ran
+    db61_text = DB61.read_text()
+    assert "does not exist" not in db61_text.split("start)", 1)[1].split(";;", 1)[0]
+
+
+@pytest.mark.parametrize("env", [{"DB61_EXISTS": "maybe"}, {"DB61_STATE": "maybe"}, {"DB61_STATE": "1\nyes"}])
+def test_db61_start_fails_closed_on_an_answer_it_does_not_know(db61, env):
+    code, err, ran = db61("start", DB61_START_WAIT="0", DB61_START_TRIES="2", **env)
+    assert code != 0 and "OpenERP not started" in err and "UPDATE" not in ran
+
+
+def test_db61_start_is_not_fooled_by_a_warning_of_the_server(db61):
+    """A WARNING on stderr and the exit code 0 (a connection not encrypted): the answer read from stdout alone."""
+    code, err, ran = db61("start", DB61_STATE="yes", DB61_NOISE="1")
+    assert code == 0, err
+    assert "UPDATE ir_cron SET active = false" in ran
 
 
 def test_db61_start_waits_for_its_database_server(db61):
-    code, err, ran = db61("start", DB61_FLAG="1", DB61_DOWN="2", DB61_START_WAIT="0")
+    code, err, ran = db61("start", DB61_STATE="yes", DB61_DOWN="2", DB61_START_WAIT="0")
     assert code == 0, err
     assert ran.count("pg_database") == 3 and "UPDATE ir_cron SET active = false" in ran
 
 
-@pytest.mark.parametrize("env", [{"DB61_DOWN": "99"}, {"DB61_FLAG": "1", "DB61_FLAG_FAILS": "1"}])
+@pytest.mark.parametrize("env", [{"DB61_DOWN": "99"}, {"DB61_STATE": "yes", "DB61_FLAG_FAILS": "1"}])
 def test_db61_start_fails_closed_when_its_database_does_not_answer(db61, env):
     code, err, ran = db61("start", DB61_START_WAIT="0", DB61_START_TRIES="3", **env)
     assert code != 0 and "OpenERP not started" in err and "UPDATE" not in ran
@@ -453,7 +588,7 @@ def test_db61_start_fails_closed_when_its_database_does_not_answer(db61, env):
 def test_db61_start_lets_a_database_not_made_yet_start(db61):
     """psql answered, the database is not there (init makes it): nothing to keep neutralized."""
     code, err, ran = db61("start", DB61_EXISTS="")
-    assert code == 0 and "UPDATE" not in ran and "is_neutralized" not in ran
+    assert code == 0 and "UPDATE" not in ran and "to_regclass" not in ran
 
 
 def test_the_image_neutralizes_again_before_openerp_starts():
