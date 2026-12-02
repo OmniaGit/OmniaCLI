@@ -1787,32 +1787,41 @@ made for the same address. git runs under `env` with `GIT_CONFIG_GLOBAL=/dev/nul
 `-c credential.helper=` and `protocol.allow=never` (https only; ssh only with
 the workspace's own keys, `ssh -F /dev/null`; a local path only when named on
 the command, never a submodule's). The keys are the workspace's:
-`credentials/workspaces/<ws>/` holds its account key and its deploy keys. A
-deploy key made before, kept by address in `credentials/deploy-keys/`, is given
-the first time OmniaCLI meets it after the update to the workspaces whose
-instances then have a repository at that address, and recorded in
-`credentials/deploy-keys/owners.yaml`: their pulls keep using it. One that two
-workspaces use stays theirs, and «its key» shows it as **shared** (to a
-workspace's admin with how many other workspaces, to the machine's admins with
-their names); a workspace that types that address later does not get it and
-makes its own. `owners.yaml` that cannot be read gives no key and is not
-written again; while a workspace's working copy cannot be read (its storage not
-mounted yet, a folder gone) that workspace waits: the others get the key, and
-it joins once, the first time it reads, if it uses the address
-(`owners-pending.yaml`); a copy read with no remote (an archive's whose address
-was refused) stops nothing. A remote that is a
-local folder is never read (`protocol.file.allow=never`): the only fetch from a
-folder is a staging's from its production's clone, named on the command. Each
-workspace keeps its own `known_hosts`. A workspace's keys go with its handover
-(the ones kept by address only when given to it alone: one shared with other
-workspaces stays, and the customer is told to make its own) and with the move
-of an instance (the keys of that instance's addresses), into the workspace's
-folder there. A workspace deleted is put aside at once: its keys to
+`credentials/workspaces/<ws>/` holds its account key and its deploy keys.
+
+**A deploy key made before** (kept by address in `credentials/deploy-keys/`):
+*a legacy key kept by address is given once, at the first bind after the
+upgrade, to exactly the workspaces whose repository could be read then with
+that address. Nothing ever adds a workspace to it afterwards. A workspace that
+could not be read then gets no legacy key, and makes its own key (the pull says
+where).* The record is `credentials/deploy-keys/owners.yaml`; one that cannot be
+read gives no key and is not written again. A working copy read with no remote
+(an archive's whose address was refused), one that cannot be read (a folder
+gone) and a workspace whose storage cannot be used give no address and stop
+nothing for the others. A key two workspaces use stays theirs, and «its key»
+shows it as **shared** (to a workspace's admin with how many other workspaces,
+to the machine's admins with their names).
+
+A remote that is a local folder is never read (`protocol.file.allow=never`): the
+only fetch from a folder is a staging's from its production's clone, named on
+the command. Each workspace keeps its own `known_hosts`. A workspace's keys go
+with its handover (the ones kept by address only when given to it alone: one
+shared with other workspaces stays, and the customer is told to make its own)
+and with the move of an instance (the keys of that instance's addresses), into
+the workspace's folder there.
+
+**A workspace deleted** is put aside at once: its keys to
 `credentials/workspaces/.deleted-<name>-<time>`, its name out of `owners.yaml`,
 its git credentials to the scope `deleted:<name>.<time>` that no server reads,
 given to the sync of its GitHub webhooks and dropped after it (kept while a
-webhook waits for its retry); its name cannot be given to a new workspace while
-that runs, and its servers that stay keep their git fenced. A failed pull says its reason first, then where the workspace's
+webhook waits for its retry, at most 30 days); its name cannot be given to a new
+workspace while its folder aside is there (the refusal names it). At the start a
+folder aside older than a day is removed and a `deleted:` scope older than 30
+days is dropped, each said in the log; a `deleted:` scope is never changed nor
+removed by hand. Its servers that stay are **fenced as servers** (`fenced: true`
+in the servers file): their git stays fenced, and saving them from the server
+form keeps it (the form never sends it; a row fenced alone keeps it too). A
+failed pull says its reason first, then where the workspace's
 credentials go. «Add a repository» over ssh is refused until the workspace has its
 own key for it. The machine's own servers (outside the workspaces) keep the
 machine's git as before.

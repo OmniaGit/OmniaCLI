@@ -308,6 +308,9 @@ class Server:
     type: str = "odoo"
     # its plugin is not installed or is disabled (error says which)
     missing_plugin: bool = False
+    # left by a workspace deleted: every git command on its repositories fenced as a workspace's (config.GIT_FENCE),
+    # whatever its rows say; never from the server form (the servers' save keeps it from the server as it was)
+    fenced: bool = False
 
     @property
     def active(self) -> bool:
@@ -806,7 +809,17 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
                 raise
             servers[name] = Server(name=name, instances={}, status=status, data=written,
                                    error=str(exc), type=kind)
+        if srv.get("fenced") is True:
+            mark_fenced(servers[name])
     return servers
+
+
+def mark_fenced(server: Server) -> None:
+    """A server fenced (left by a workspace deleted), and each of its repositories with it."""
+    server.fenced = True
+    for inst in server.instances.values():
+        for repo in inst.repositories:
+            repo.fenced = True
 
 
 def _parse_server(name: str, srv: dict, status: str, logs_dir: Path | None, plugin) -> Server:
@@ -868,7 +881,7 @@ def instance_to_dict(instance: Instance) -> dict:
 
 
 def server_to_dict(server: Server) -> dict:
-    data = {"status": server.status, "type": server.type}
+    data = {"status": server.status, "type": server.type, **({"fenced": True} if server.fenced else {})}
     if server.data is not None:
         data.update(server.data)
     data.update({role: instance_to_dict(i) for role, i in server.instances.items()})

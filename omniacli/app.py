@@ -127,6 +127,7 @@ from .config import (
     MONITOR_MINUTES_LIMITS,
     RESTART_AFTER_LIMITS,
     RESTART_EVERY_LIMITS,
+    mark_fenced,
     monitor_to_dict,
     parse_options,
     parse_publication,
@@ -749,6 +750,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # the deploys of each instance (deploys.py): a job that moved its commits, recorded by its end
     deploys_folder = deploys.folder_of(settings)
     jobs.watchers.append(deploys.Recorder(deploys_folder, instance_of_key))
+    if settings.credentials_file is not None:
+        # what a workspace deleted put aside and its removal did not finish, a deleted: scope past its days
+        gitcredentials.sweep(settings.credentials_file)
     gitcredentials.bind(settings)
     updater = AutoUpdater(settings, jobs)
     async def workspace_networks() -> dict[str, list[str]]:
@@ -5442,6 +5446,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 parsed = parse_servers({name: server_data}, settings.logs_dir)[name]
             except (ConfigError, TypeError, ValueError, AttributeError) as exc:
                 return refuse(str(exc))
+            # the fence of the server as it was (a workspace deleted left it), and of each row by name (a token's):
+            # never from the form, which neither shows nor sends it
+            before = settings.servers.get(original) if original is not None else None
+            parsed.fenced = False
+            if before is not None:
+                for role, inst in parsed.instances.items():
+                    was = {r.name: r.fenced for r in (getattr(before, role).repositories
+                                                      if getattr(before, role) is not None else [])}
+                    for repo in inst.repositories:
+                        repo.fenced = was.get(repo.name, False)
+                if before.fenced:
+                    mark_fenced(parsed)
             if parsed.production is not None and parsed.production.auto_update.enabled \
                     and name not in stagings.load(stagings_file):
                 return refuse(BY_HAND)
@@ -6191,8 +6207,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                       "credentials": credential_rows(found, f"workspace:{n}")} for n in sorted(settings.workspaces)])
         return {"scopes": scopes, "error": error, "credentials_file": settings.credentials_file}
 
+    def not_deleted(kind: str):
+        """deleted: the credentials of a workspace deleted, kept for the sync of its webhooks: never a person's to
+        change or remove (only that sync, or the start after 30 days, drops them)."""
+        if kind == "deleted":
+            return refuse("The credentials of a workspace deleted are kept for the sync of its GitHub webhooks and "
+                          "go by themselves: they are not changed nor deleted by hand")
+        return None
+
     @app.post("/api/credentials/save", dependencies=[Depends(admin)])
     async def credentials_save(payload: dict = Body(...)):
+        refused = not_deleted(str(payload.get("kind") or ""))
+        if refused is not None:
+            return refused
         try:
             scope = gitcredentials.scope_of(str(payload.get("kind") or ""), str(payload.get("name") or ""))
         except gitcredentials.CredentialError as exc:
@@ -6204,6 +6231,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/api/credentials/delete", dependencies=[Depends(admin)])
     async def credentials_delete(payload: dict = Body(...)):
+        refused = not_deleted(str(payload.get("kind") or ""))
+        if refused is not None:
+            return refused
         try:
             scope = gitcredentials.scope_of(str(payload.get("kind") or ""), str(payload.get("name") or ""))
         except gitcredentials.CredentialError as exc:
@@ -6832,10 +6862,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         async with workspaces_lock:
             if new and name in settings.workspaces:
                 return refuse(f"A workspace named {name} already exists")
-            if new and settings.credentials_file is not None and await asyncio.to_thread(
-                    gitcredentials.pending_removal, settings.credentials_file, name):
+            aside = (await asyncio.to_thread(gitcredentials.pending_removal, settings.credentials_file, name)
+                     if new and settings.credentials_file is not None else None)
+            if aside is not None:
                 return refuse(f"A workspace named {name} was deleted and is still being taken away (the sync of its "
-                              "GitHub webhooks): try again when that job ends")
+                              f"GitHub webhooks): try again when that job ends; or, if no such job runs any more, a "
+                              f"machine's admin removes {aside}")
             if not new and name not in settings.workspaces:
                 return refuse(f"No workspace {name}", status.HTTP_404_NOT_FOUND)
             data = {key: payload.get(key) for key in ("label", "domain", "storage", "limits", "servers", "members",
@@ -6948,11 +6980,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 if mine is not None:
                     await asyncio.to_thread(gitcredentials.save, settings.credentials_file, creds)
                 aside = await asyncio.to_thread(gitcredentials.set_aside, settings.credentials_file, name, stamp)
-        for server in ws.servers:
-            srv = settings.servers.get(server)
-            if srv is not None:
-                await set_repositories(server, {role: [{**row, "fenced": True} for row in repository_rows(
-                    getattr(srv, role).repositories)] for role in ROLES if getattr(srv, role) is not None})
+        left = [s for s in ws.servers if s in settings.servers]
+        if left:
+            # its servers that stay: fenced as servers (config.Server.fenced), which the server form never drops
+            async with config_lock:
+                fenced = {}
+                for server in left:
+                    data = server_to_dict(settings.servers[server])
+                    data["fenced"] = True
+                    fenced[server] = parse_servers({server: data}, settings.logs_dir)[server]
+                error = await store({**settings.servers, **fenced})
+            if error is not None:
+                return error
         if settings.credentials_file is not None:
             await asyncio.to_thread(gitcredentials.bind, settings)
         gh_scopes = [kept_scope if s == own else s for s in gh_scopes]
