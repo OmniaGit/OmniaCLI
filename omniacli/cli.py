@@ -52,12 +52,52 @@ def _new_token(args) -> int:
 
 
 def _new_link_token(args) -> int:
+    if args.save:
+        return _save_link_token(args)
     token = new_token()
     print(f"Token for the linked instance {args.name} (enter it in its link, it is not shown again):")
     print(f"  {token}")
     print("Add to auth.links in the main configuration:")
     user = f", user: {args.user}" if args.user else ""
     print(f"  {args.name}: {{token: \"{hash_token(token)}\", role: {args.role}{user}}}")
+    return 0
+
+
+def _save_link_token(args) -> int:
+    """The link straight into the users file (as the Users page writes it),
+    with a new token or the hash given (a VM made from a template: the other
+    OmniaCLI made the token and keeps it). A link of that name there is
+    replaced; one of the main configuration is not."""
+    from .config import MEMBER_NAME, LinkAccess, _TOKEN_HASH, load_access, save_access
+
+    if not MEMBER_NAME.fullmatch(args.name):
+        print("A link's name is 1-64 letters, digits or . _ @ -", file=sys.stderr)
+        return 1
+    if args.hash and not _TOKEN_HASH.fullmatch(args.hash):
+        print("--hash: a token hash, sha256$<64 hex digits>", file=sys.stderr)
+        return 1
+    try:
+        settings = load_settings(args.config)
+        if args.name in settings.fixed.links:
+            print(f"The link {args.name} is set in the main configuration {args.config}: change it there", file=sys.stderr)
+            return 1
+        if args.user and args.user not in settings.users:
+            print(f"No user {args.user} here", file=sys.stderr)
+            return 1
+        access = load_access(settings.users_file)
+    except ConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    token = None if args.hash else new_token()
+    access.links[args.name] = LinkAccess(args.hash or hash_token(token), args.role, args.user)
+    try:
+        save_access(settings.users_file, access)
+    except OSError as exc:
+        print(f"Cannot write {settings.users_file}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Link {args.name} saved in {settings.users_file}, role {args.role}: restart OmniaCLI to use it")
+    if token:
+        print(f"Its token (enter it in the link, it is not shown again):\n  {token}")
     return 0
 
 
@@ -220,6 +260,12 @@ def main(argv: list[str] | None = None) -> int:
     link.add_argument("--user", default="",
                       help="the user of this machine the link acts as: at most its role, and on a server "
                            "the Shell opens in its sandbox")
+    link.add_argument("--save", action="store_true",
+                      help="write it in the users file of the configuration (-c) instead of printing the line")
+    link.add_argument("--hash", default="",
+                      help="with --save: the hash of a token made elsewhere (sha256$...) instead of a new token")
+    link.add_argument("-c", "--config", default="/etc/omniacli/omniacli.yaml",
+                      help="with --save: the main configuration")
     link.set_defaults(func=_new_link_token)
 
     key = sub.add_parser("package-key", help="create the key that signs published Debian packages")

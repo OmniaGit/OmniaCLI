@@ -893,6 +893,23 @@ there; SSH encrypts it. The row shows the tunnel's state and why it is down;
   whole key is refused.
 - ssh ends with OmniaCLI, also when OmniaCLI is killed.
 
+### Virtual machines
+
+Where VirtualBox is installed (`VBoxManage` on the PATH of OmniaCLI's user),
+the admins get **Configure → Virtual machines**: the VirtualBox machines of
+that user, started, shut down or powered off from there. A VM you prepared,
+with OmniaCLI installed in it, is marked as a **template**; **New VM from a
+template** copies it with the disk, CPUs and memory asked, gives the copy its
+own host name, machine-id, SSH keys and a random root password (kept in
+`vm_passwords.yaml` next to the servers file, readable by its owner only),
+grows its root partition, and adds a link through SSH to its OmniaCLI: its
+servers then show on the Dashboard under Linked. What a template needs and
+every step: [docs/vms.md](docs/vms.md).
+
+`omniacli new-link-token <name> --save [--hash sha256$…] [-c config]` writes
+a link token straight into the users file instead of printing the line (the
+VMs made from a template get theirs so); OmniaCLI reads it at its next start.
+
 ### Git credentials
 
 On a machine whose working copies already have their git user (an ssh key,

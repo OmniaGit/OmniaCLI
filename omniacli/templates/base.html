@@ -425,6 +425,7 @@ summary { cursor: pointer; color: var(--muted); }
     <div class="menu-items">
       {% if is_admin %}<a href="{{ prefix }}/config">Servers</a>
       <a href="{{ prefix }}/links">Links</a>
+      {% if virtual_machines %}<a href="{{ prefix }}/vms" title="The VirtualBox machines of this machine, and the templates new ones are made from">Virtual machines</a>{% endif %}
       <a href="{{ prefix }}/pullers">Pullers</a>
       <a href="{{ prefix }}/schedules">Schedules</a>{% endif %}
       {% if can_act and account and not prefix %}<a href="/tunnels">Tunnels</a>{% endif %}

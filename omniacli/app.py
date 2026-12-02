@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import datetime
 import functools
 import importlib.metadata
 import importlib.util
@@ -16,6 +17,7 @@ import os
 import pwd
 import re
 import shutil
+import socket
 import tempfile
 import time
 import zipfile
@@ -35,7 +37,8 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
 from . import (backupchoices, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
-               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, workspacehelper, workspaceops)
+               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, workspacehelper,
+               workspaceops)
 from .accesslog import AccessLog
 from .diskhistory import DiskHistory, DiskRecorder
 from .auth import ROLES as ACCESS_ROLES
@@ -124,6 +127,8 @@ def _page_context(request: Request) -> dict:
         "version": _version(),
         # the instances operated through a relay (consumer.py), in the menu
         "puller_connections": sorted(settings.connections) if settings else [],
+        # VirtualBox on this machine: the Virtual machines page (vbox.py)
+        "virtual_machines": vbox.available(),
     }
 
 
@@ -3289,6 +3294,182 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         kept = {k: resp.headers[k] for k in _LINK_RESPONSE_HEADERS if k in resp.headers}
         return StreamingResponse(resp.aiter_raw(), status_code=resp.status_code, headers=kept,
                                  background=BackgroundTask(resp.aclose))
+
+    # --- VirtualBox machines (vbox.py, docs/vms.md) ------------------------
+
+    vm_lock = asyncio.Lock()
+
+    def vbox_needed() -> None:
+        if not vbox.available():
+            raise HTTPException(status.HTTP_404_NOT_FOUND,
+                                f"No VirtualBox here: {vbox.VBOXMANAGE} is not on the PATH of OmniaCLI's user")
+
+    async def a_vm(vm: str) -> "vbox.Machine":
+        vbox_needed()
+        try:
+            return await vbox.machine(vm)
+        except vbox.VBoxError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No VM {vm}: {exc}") from None
+
+    def vm_passwords() -> dict[str, dict]:
+        try:
+            return vbox.load_passwords(settings.vm_passwords_file)
+        except vbox.VBoxError as exc:
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
+
+    @app.get("/vms", dependencies=[Depends(admin)])
+    async def vms_page(request: Request):
+        vbox_needed()
+        error, found = "", []
+        try:
+            found = await vbox.machines()
+        except vbox.VBoxError as exc:
+            error = str(exc)
+        known = vm_passwords()
+        rows = []
+        for m in found:
+            row = m.to_dict()
+            row["password"] = m.uuid in known
+            # a VM made here: its link, if it still exists
+            link = (m.managed or {}).get("link")
+            row["link"] = link if link in settings.link_targets else ""
+            rows.append(row)
+        return _TEMPLATES.TemplateResponse(request, "vms.html", {
+            "vms": rows, "error": error, "templates": [r for r in rows if r["template"] is not None],
+            "passwords_file": settings.vm_passwords_file})
+
+    @app.post("/api/vms/{vm}/start", dependencies=[Depends(admin)])
+    async def vm_start(vm: str):
+        m = await a_vm(vm)
+        if not m.stopped:
+            return refuse(f"{m.name} is {m.state}")
+        try:
+            await vbox.vbox("startvm", m.uuid, "--type", "headless")
+        except vbox.VBoxError as exc:
+            return refuse(str(exc))
+        return {"ok": True}
+
+    @app.post("/api/vms/{vm}/shutdown", dependencies=[Depends(admin)])
+    async def vm_shutdown(vm: str):
+        """The power button: the guest shuts down by itself."""
+        return await vm_stop(vm, "shutdown")
+
+    @app.post("/api/vms/{vm}/poweroff", dependencies=[Depends(admin)])
+    async def vm_poweroff(vm: str):
+        """The plug pulled out."""
+        return await vm_stop(vm, "poweroff")
+
+    async def vm_stop(vm: str, how: str):
+        m = await a_vm(vm)
+        if m.state not in ("running", "paused"):
+            return refuse(f"{m.name} is {m.state}")
+        try:
+            await vbox.vbox("controlvm", m.uuid, "acpipowerbutton" if how == "shutdown" else "poweroff")
+        except vbox.VBoxError as exc:
+            return refuse(str(exc))
+        return {"ok": True}
+
+    @app.post("/api/vms/{vm}/template/set", dependencies=[Depends(admin)])
+    async def vm_template_set(vm: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """Mark a VM as a template, with root's password in it (guestcontrol
+        logs in with it in the VMs made from it)."""
+        m = await a_vm(vm)
+        label = str(payload.get("label") or "").strip()[:200]
+        password = str(payload.get("password") or "")
+        if not m.stopped:
+            return refuse(f"{m.name} is {m.state}: a template is cloned shut down")
+        problems = await vbox.template_problems(m)
+        if problems:
+            return refuse(f"{m.name} cannot be a template: " + "; ".join(problems))
+        if not password and m.uuid not in vm_passwords():
+            return refuse("Root's password in the VM is needed: OmniaCLI logs in with it in the VMs made from it")
+        async with vm_lock:
+            if password:
+                known = vm_passwords()
+                known[m.uuid] = {"name": m.name, "user": vbox.GUEST_USER, "password": password}
+                try:
+                    await asyncio.to_thread(vbox.save_passwords, settings.vm_passwords_file, known)
+                except OSError as exc:
+                    return refuse(f"Cannot write {settings.vm_passwords_file}: {exc}", 500)
+            try:
+                await vbox.set_extradata(m.uuid, vbox.TEMPLATE_KEY, {
+                    "label": label, "by": me.name, "at": datetime.date.today().isoformat()})
+            except vbox.VBoxError as exc:
+                return refuse(str(exc))
+        return {"ok": True}
+
+    @app.post("/api/vms/{vm}/template/unset", dependencies=[Depends(admin)])
+    async def vm_template_unset(vm: str):
+        m = await a_vm(vm)
+        async with vm_lock:
+            try:
+                await vbox.set_extradata(m.uuid, vbox.TEMPLATE_KEY, None)
+            except vbox.VBoxError as exc:
+                return refuse(str(exc))
+            known = vm_passwords()
+            if known.pop(m.uuid, None) is not None:
+                await asyncio.to_thread(vbox.save_passwords, settings.vm_passwords_file, known)
+        return {"ok": True}
+
+    @app.post("/api/vms/{vm}/password", dependencies=[Depends(admin)])
+    async def vm_password(vm: str):
+        """Root's password of a template or of a VM made here: to an admin, on asking."""
+        m = await a_vm(vm)
+        known = vm_passwords().get(m.uuid)
+        if not known:
+            return refuse(f"OmniaCLI keeps no password of {m.name}", status.HTTP_404_NOT_FOUND)
+        return {"ok": True, "user": known.get("user", vbox.GUEST_USER), "password": known["password"]}
+
+    @app.post("/api/vms/create")
+    async def vm_create(payload: dict = Body(...), me: Principal = Depends(admin)):
+        vbox_needed()
+        try:
+            spec = vbox.NewMachine(template=str(payload.get("template") or ""), name=str(payload.get("name") or "").strip(),
+                                   disk_gb=int(payload.get("disk_gb") or 0), cpus=int(payload.get("cpus") or 0),
+                                   memory_mb=int(payload.get("memory_mb") or 0))
+        except (TypeError, ValueError):
+            return refuse("Disk, CPUs and memory are numbers")
+        try:
+            existing = {m.name for m in await vbox.machines()}
+            vbox.check_new(spec, existing, set(settings.link_targets))
+        except vbox.VBoxError as exc:
+            return refuse(str(exc))
+        except ValueError as exc:
+            return refuse(str(exc))
+        template = await a_vm(spec.template)
+        if template.template is None:
+            return refuse(f"{template.name} is not a template")
+        try:
+            public = await sshlinks.ensure_key(ssh_tunnels.folder)
+        except (sshlinks.SshError, OSError) as exc:
+            return refuse(f"OmniaCLI's SSH key: {exc}", 500)
+        here = re.sub(r"[^A-Za-z0-9._@-]+", "-", socket.gethostname())[:64] or "omniacli"
+
+        async def save_link(link: LinkTarget) -> None:
+            async with links_lock:
+                if link.name in settings.link_targets:
+                    raise JobFailed(f"A link named {link.name} was made meanwhile: the VM's is not saved")
+                refused = await store_links({**settings.link_targets, link.name: link})
+                if refused is not None:
+                    raise JobFailed(f"Cannot save the link {link.name}")
+
+        async def action(job):
+            link = await vbox.create(job, spec, passwords_file=settings.vm_passwords_file,
+                                     private_dir=settings.vm_passwords_file.parent, public_key=public,
+                                     link_name_here=here, save_link=save_link)
+            job.log(f"--- link {link.name} saved: {link.ssh.user}@{link.ssh.host}, OmniaCLI at {link.url}")
+            state = None
+            for _ in range(max(1, int(vbox.TUNNEL_WAIT / vbox.POLL))):
+                state = ssh_tunnels.status(link.name)
+                if state and state["state"] == "up":
+                    job.log("SSH tunnel up")
+                    return
+                await asyncio.sleep(vbox.POLL)
+            job.log(f"The SSH tunnel is not up yet ({(state or {}).get('detail') or 'starting'}): see the Links page")
+
+        job = jobs.submit(f"Create VM {spec.name} from {template.name}",
+                          [f"vms/{spec.name}", f"vms/{template.name}"], f"manual: {me}", action)
+        return {"job": job.id}
 
     # --- the shell of an instance ---------------------------------------
 

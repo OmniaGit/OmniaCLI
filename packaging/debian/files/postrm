@@ -30,6 +30,7 @@ case "$1" in
             /var/lib/omniacli/servers.yaml.tmp \
             /var/lib/omniacli/users.yaml /var/lib/omniacli/users.yaml.tmp \
             /var/lib/omniacli/links.yaml /var/lib/omniacli/links.yaml.tmp \
+            /var/lib/omniacli/vm_passwords.yaml /var/lib/omniacli/vm_passwords.yaml.tmp \
             /var/lib/omniacli/groups.yaml /var/lib/omniacli/groups.yaml.tmp \
             /var/lib/omniacli/options.yaml /var/lib/omniacli/options.yaml.tmp \
             /var/lib/omniacli/pullers.yaml /var/lib/omniacli/pullers.yaml.tmp \
