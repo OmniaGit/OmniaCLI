@@ -429,6 +429,37 @@ async def test_a_neutralized_load_only_pauses_a_running_odoo(helper, tmp_path):
     assert any("stopped during the load when neutralized" in line for line in done.lines)
 
 
+@pytest.mark.parametrize("state, again", [
+    # docker compose before 2.21: one JSON array, not one object a line
+    ('[{"Service": "odoo", "State": "running"}, {"Service": "db", "State": "running"}]\n', True),
+    # a crash loop: stopped for the load too, and started again
+    ('{"Service": "odoo", "State": "restarting"}\n{"Service": "db", "State": "running"}\n', True),
+    ('WARNING: a warning of docker compose\n[{"Service": "odoo", "State": "restarting"}]\n', True),
+    ('{"Service": "odoo", "State": "paused"}\n', False),
+])
+async def test_a_neutralized_load_only_reads_the_state_as_compose_writes_it(helper, tmp_path, state, again):
+    calls, answers = helper
+    answers["version"] = (0, "Odoo Server 20.0-20260926")
+    answers["state"] = (0, state)
+    inst = _server().test
+    await inst.plugin.restore(job(), inst, docker_zip(tmp_path / "DB_prod_1.zip"), {"neutralize": True, "load_only": True})
+    assert calls[:4] == [["version", "odoo"], ["state"], ["stop-service", "odoo"], ["load", "odoo", "DB_test", "--neutralize"]]
+    assert (["start-service", "odoo"] in calls) is again
+
+
+@pytest.mark.parametrize("answer", [(1, "compose-helper: docker compose ps failed"), (0, '{"Service": "odoo", "State": \n')])
+async def test_a_state_not_read_stops_odoo_all_the_same(helper, tmp_path, answer):
+    """Closed when it cannot tell: stopped for the neutralized load, not started again (it may not have run), said."""
+    calls, answers = helper
+    answers["version"] = (0, "Odoo Server 20.0-20260926")
+    answers["state"] = answer
+    inst = _server().test
+    done = job()
+    await inst.plugin.restore(done, inst, docker_zip(tmp_path / "DB_prod_1.zip"), {"neutralize": True, "load_only": True})
+    assert ["stop-service", "odoo"] in calls and ["start-service", "odoo"] not in calls
+    assert any("its state could not be read" in line for line in done.lines)
+
+
 async def test_a_neutralized_load_only_leaves_a_stopped_odoo_stopped(helper, tmp_path):
     calls, answers = helper
     answers["version"] = (0, "Odoo Server 20.0-20260926")
