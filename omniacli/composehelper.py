@@ -528,7 +528,7 @@ WITH_ARGUMENTS = ("logs", "log-read", "version", "port", "dump", "load", "update
                   "pg-report", "pg-terminate", "pg-mail", "pg-space", "neutralize", "pip-requirements", "terminal",
                   "mail-list", "mail-get", "mail-clear", "pg-settings", "pg-set", "pg-reset", "db-restart",
                   "modules", "modules-info", "mail-send", "mail-inbox", "update-list",
-                  "next-update", "next-start", "next-stop", "next-state", "stop-service", "crons")
+                  "next-update", "next-start", "next-stop", "next-state", "stop-service", "start-service", "crons")
 # the crons of a database that moves (AD-011): those on switched off, their ids said; on again by id
 CRONS_OFF = ("WITH off AS (UPDATE ir_cron SET active = false WHERE active RETURNING id) "
              "SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM off")
@@ -1253,6 +1253,11 @@ def commands(project: Path, action: str, args: list[str], major: int | None = No
         if len(args) != 1:
             raise HelperError("usage: stop-service <service>")
         return [["stop", service(project, args[0])]]
+    if action == "start-service":
+        # start-service <service>: that one's container started again (stop-service before), nothing else
+        if len(args) != 1:
+            raise HelperError("usage: start-service <service>")
+        return [["start", service(project, args[0])]]
     if action == "setup":
         # setup <odoo service> <database>: the values on the helper's input
         if len(args) != 2:

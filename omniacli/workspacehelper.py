@@ -4333,30 +4333,11 @@ def _meta(folder: Path) -> dict:
     return meta
 
 
-# docker compose's options that take a value (up, run, create), before the services named
-_DC_VALUED = frozenset({"--timeout", "-t", "--pull", "--wait-timeout", "--scale", "--exit-code-from", "--attach",
-                        "--no-attach", "--entrypoint", "-e", "--env", "-u", "--user", "-w", "--workdir", "-v",
-                        "--volume", "-p", "--publish", "--name", "-l", "--label"})
-
-
-def _database_only(args: tuple[str, ...]) -> bool:
-    """docker compose up/run/create naming the database service alone: no container of Odoo, no image of it."""
-    named, skip = [], False
-    for arg in args[1:]:
-        if skip:
-            skip = False
-        elif arg in _DC_VALUED:
-            skip = True
-        elif not arg.startswith("-"):
-            named.append(arg)
-            if args[0] != "up":
-                break  # run, create: the service, then its command
-    return bool(named) and set(named) <= {"db"}
-
-
 def _dc(project: Path, *args: str, input=None, stdout=None, check: bool = True,
-        timeout: float | None = None) -> subprocess.CompletedProcess:
-    if args and args[0] in composehelper.MAKES_CONTAINERS and not _database_only(args):
+        timeout: float | None = None, database_only: bool = False) -> subprocess.CompletedProcess:
+    """docker compose in project; database_only: the caller names the database service alone (no container of
+    Odoo, no image of it to build)."""
+    if args and args[0] in composehelper.MAKES_CONTAINERS and not database_only:
         # an image built on the machine docker has not (reset, the instance moved here): built again first
         try:
             composehelper.built_image(project, build=lambda template: image(template)["image"])
@@ -4440,11 +4421,11 @@ def db_pgvector(name: str, storage: str, instance: str, role: str) -> dict:
         _write(compose_file, before.replace(f"image: {was}\n", f"image: {new}\n"))
         started = time.monotonic()
         try:
-            _dc(project, "up", "-d", "--no-deps", "--timeout", "120", "db", timeout=600)
+            _dc(project, "up", "-d", "--no-deps", "--timeout", "120", "db", timeout=600, database_only=True)
             _dedicated_ready(project)
         except (HelperError, subprocess.TimeoutExpired) as exc:
             _write(compose_file, before)
-            _dc(project, "up", "-d", "--no-deps", "db", check=False, timeout=600)
+            _dc(project, "up", "-d", "--no-deps", "db", check=False, timeout=600, database_only=True)
             raise HelperError(f"the database of {instance}/{role} did not start on {new} ({exc}): it runs on {was} "
                               "again") from None
         seconds = round(time.monotonic() - started, 1)
@@ -4680,7 +4661,7 @@ def _to_dedicated(name, storage, mount, instance, folder, project, meta, templat
         if not (project / "dbinit" / "odoo-role.sh").is_file():
             (project / "dbinit").mkdir(mode=0o755, exist_ok=True)
             _write(project / "dbinit" / "odoo-role.sh", DB_ROLE_SCRIPT)
-        _dc(project, "up", "-d", "db", timeout=600)
+        _dc(project, "up", "-d", "db", timeout=600, database_only=True)
         _dedicated_ready(project)
         _dedicated_sql(project, "postgres", f"DROP DATABASE IF EXISTS {machinedb.ident(old)} WITH (FORCE);\n")
         _dedicated_sql(project, "postgres", f"CREATE DATABASE {machinedb.ident(old)} OWNER odoo TEMPLATE template0 "
@@ -5983,7 +5964,7 @@ def db_dump(name: str, storage: str, instance: str) -> None:
     project, database, env = _database_place(name, storage, instance)
     sys.stdout.flush()
     if env is None:
-        _dc(project, "up", "-d", "--no-deps", "db", timeout=600)
+        _dc(project, "up", "-d", "--no-deps", "db", timeout=600, database_only=True)
         _dedicated_ready(project)
     if env is not None:
         machinedb._run(machinedb.project_of(env["major"]), "exec", "-T", machinedb.SERVICE, "pg_dump", "-Fc", "-U",
@@ -6043,7 +6024,7 @@ def db_restore(name: str, storage: str, instance: str) -> dict:
             machinedb.close(cluster, database, database)
             after = _counts_line(machinedb.sql(cluster, database, machinedb.COUNTS))
         else:
-            _dc(project, "up", "-d", "--no-deps", "db", timeout=600)
+            _dc(project, "up", "-d", "--no-deps", "db", timeout=600, database_only=True)
             _dedicated_ready(project)
             there = _dedicated_sql(project, "postgres", f"SELECT count(*) FROM pg_database WHERE datname = '{database}';\n")
             if there.strip() != "0":

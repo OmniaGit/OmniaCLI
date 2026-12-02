@@ -643,8 +643,8 @@ class DockerPlugin(ServicePlugin):
     def restore_fields(self) -> list[Field]:
         return [Field("neutralize", "Neutralize: no scheduled actions, no outgoing mail", kind="checkbox",
                       default=True),
-                Field("load_only", "Only load the database: not stopped, no module update, no restart "
-                      "(development)", kind="checkbox", default=False)]
+                Field("load_only", "Only load the database: not stopped (stopped during the load when "
+                      "neutralized), no module update, no restart (development)", kind="checkbox", default=False)]
 
     def backup_problem(self, backup_zip: Path) -> str | None:
         return _backup_problem(backup_zip)
@@ -679,15 +679,17 @@ class DockerPlugin(ServicePlugin):
         if not neutralize:
             job.log("WARNING: not neutralized: the copy keeps the scheduled actions and outgoing mail "
                     "servers of the backup")
-        # a neutralized load is the dump loaded, then neutralized: its Odoo never serves (nor runs the crons of)
-        # the copy in between, also when only the database is loaded
-        paused = load_only and neutralize
-        if load_only:
-            job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted"
-                    + (f"; {opts.odoo_service} stopped during the load, until the copy is neutralized" if paused
-                       else ", nor stopped"))
-            if paused:
-                await _helper(job, instance, "stop-service", opts.odoo_service, timeout=HELPER_TIMEOUT)
+        # a neutralized load is the dump loaded, then neutralized: a running Odoo would serve (and run the crons
+        # of) the copy in between; also when only the database is loaded, its Odoo service alone is stopped for
+        # it, and started again after, when it ran
+        service = opts.odoo_service
+        paused = load_only and neutralize and await self._service_runs(instance, service)
+        if paused:
+            job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted; {service} "
+                    "stopped during the load when neutralized, started again after")
+            await _helper(job, instance, "stop-service", service, timeout=HELPER_TIMEOUT)
+        elif load_only:
+            job.log(f"--- only the database is loaded: {instance.key} is not stopped, updated or restarted")
         else:
             await stop(job, instance)
         job.log(f"--- restore {backup_zip.name} into database {opts.database}"
@@ -696,19 +698,40 @@ class DockerPlugin(ServicePlugin):
             # in a container of its own, which starts the database it needs
             await _helper(job, instance, "load", opts.odoo_service, opts.database,
                           *(["--neutralize"] if neutralize else []), stdin=backup_zip)
-            if paused:
-                await start(job, instance)
             if not load_only:
                 await self._update_changed(job, instance, force=True)
         except JobFailed:
-            job.log(f"{instance.key}" + ("" if load_only else " is left stopped")
-                    + ": its database may be missing or half restored")
+            if paused:
+                job.log(f"{instance.key}: {service} is left stopped: its database may be missing or half restored")
+            else:
+                job.log(f"{instance.key}" + ("" if load_only else " is left stopped")
+                        + ": its database may be missing or half restored")
             raise
+        if paused:
+            try:
+                await _helper(job, instance, "start-service", service, timeout=HELPER_TIMEOUT)
+            except JobFailed as exc:
+                raise JobFailed(f"{instance.key}: the database is restored and neutralized, but {service} did not "
+                                f"start again: start it ({exc})") from None
         if load_only:
-            job.log(f"WARNING: the modules of {instance.key} are not updated and it is not restarted: "
-                    "do it by hand when the code differs from the backup's")
+            job.log(f"WARNING: the modules of {instance.key} are not updated and it is not restarted (its Odoo "
+                    "stopped during the load when neutralized): do it by hand when the code differs from the backup's")
             return
         await start(job, instance)
+
+    async def _service_runs(self, instance: Instance, service: str) -> bool:
+        """Whether the container of the project's service runs (compose-helper state)."""
+        code, out = await capture(instance.restart.command("state"), timeout=HELPER_TIMEOUT)
+        if code:
+            raise JobFailed(f"the state of {instance.key} cannot be read: {out.strip()[-300:]}")
+        for line in out.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # a warning of docker compose
+            if isinstance(row, dict) and row.get("Service") == service and row.get("State") == "running":
+                return True
+        return False
 
     # --- the pages ---------------------------------------------------------
 

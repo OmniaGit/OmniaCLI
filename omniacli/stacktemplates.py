@@ -526,6 +526,8 @@ def check_compose(template: Template) -> list[str]:
         found += [f"{where}.{key}: not allowed" for key in svc if key not in SERVICE_KEYS]
         if "pull_policy" in svc and svc["pull_policy"] != "never":
             found.append(f"{where}.pull_policy: never only (an image built on the machine)")
+        elif svc.get("image") == BUILT_VARIABLE and svc.get("pull_policy") != "never":
+            found.append(f"{where}: an image built on the machine says pull_policy: never (no registry asked for it)")
         if svc.get("cgroup_parent") != CGROUP_PARENT:
             found.append(f"{where}.cgroup_parent: must be {CGROUP_PARENT} (the workspace's CPU and memory)")
         if svc.get("security_opt") != SECURITY_OPT:
