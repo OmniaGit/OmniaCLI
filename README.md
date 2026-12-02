@@ -2602,9 +2602,12 @@ meanwhile go at the next build); one build at a time, its network picked
 under the same lock as a creation's. The base is `debian:stretch-slim` by
 its digest. An image docker no longer has (reset, pruned, the instance moved
 to another machine) is built again, with the same step, before its
-containers are made (start, restart, restore, a staging, a move's arrival);
-a `build/` changed since (the package upgraded) gives the new tag, written
-in the project's `.env`.
+containers are made (start, restart, update, restore, a staging, a move's
+arrival); there too an instance whose `build/` changed since (the package
+upgraded) gets the image of the new one, its tag written in the project's
+`.env` and said in the job's log, as an updated image of Odoo would. A read
+(a version, the modules, a backup's dump or check) never builds: without its
+image it answers *the image must be prepared: start the instance*.
 
 The image: Debian 9 from archive.debian.org, Python 2.7.13, OpenERP
 6.1-20140804 from nightly.odoo.com, psycopg2 2.6.2, the client 14.5 of
@@ -2620,8 +2623,12 @@ the users' Google password, `base_synchro`'s servers, the companies' PayPal
 account; 6.1 has no payment acquirer nor EDI). A neutralized database
 (`database.is_neutralized`) has its crons and mail servers neutralized again
 at every start of OpenERP (`db61 start`, the image's entrypoint): an update
-of modules in OpenERP writes them again from their data; one that cannot be
-neutralized again does not start. What the panel does not do
+of modules in OpenERP writes them again from their data. The key there is a
+neutralized database, whatever its value (as `cron_guard.py`). It fails
+closed: a database server that does not answer within about a minute, a
+database that does not say whether it is neutralized, or one that cannot be
+neutralized again, and OpenERP does not start; only a database PostgreSQL
+says is not there yet starts. What the panel does not do
 for it, each said on the instance's Overview with why, refused where asked
 and in its summary (REST, MCP): **Log in as…**, the admin's password and
 country at the creation, the Extended options, the update of the changed

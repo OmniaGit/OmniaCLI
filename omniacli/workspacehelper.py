@@ -1613,6 +1613,9 @@ def template_named(name: str) -> stacktemplates.Template:
 # address of the machine nor of its private networks; measured on lab5, 01/12/2026); never a build argument
 IMAGE_BUILD_TIMEOUT = 3600
 BUILD_NETWORK = "omniacli-build-"
+# the name a build gives its network (secrets.token_hex(4)): docker's filter matches a part of a name, a project's
+# network (<workspace>-<instance>-<role>_default) never has this form
+BUILD_NETWORK_NAME = re.compile(r"omniacli-build-[0-9a-f]{8}")
 
 
 def _has_image(tag: str) -> bool:
@@ -1648,7 +1651,7 @@ def image(name: str) -> dict:
         # the networks of a build before that did not end (the machine stopped meanwhile): no build runs now
         for left in _run("docker", "network", "ls", "--filter", f"name={BUILD_NETWORK}", "--format",
                          "{{.Name}}").split():
-            if left.startswith(BUILD_NETWORK):
+            if BUILD_NETWORK_NAME.fullmatch(left):
                 _run("docker", "network", "rm", left, check=False)
         network = f"{BUILD_NETWORK}{secrets.token_hex(4)}"
         with _subnet_lock():

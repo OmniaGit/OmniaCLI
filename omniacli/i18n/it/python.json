@@ -1558,6 +1558,7 @@
  "the file did not arrive whole": "il file non è arrivato intero",
  "the filestore folder of {instance}/{role} is not a folder": "la cartella del filestore di {instance}/{role} non è una cartella",
  "the history of the jobs, this machine's access log and the load measured stay here": "lo storico dei job, il registro degli accessi di questa macchina e il carico misurato restano qui",
+ "the image must be prepared: start the instance": "l'immagine va preparata: avvia l'istanza",
  "the instance is removed, but the servers file was not written: {error}": "l'istanza è rimossa, ma il file dei server non è stato scritto: {error}",
  "the instance runs, but the servers file was not written: {error}": "l'istanza è in esecuzione, ma il file dei server non è stato scritto: {error}",
  "the line of {path} in a manifest has no size or no digest": "la riga di {path} in un manifesto non ha la dimensione o l'impronta",

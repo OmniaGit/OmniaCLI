@@ -261,7 +261,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import machinedb
+from . import machinedb, stacktemplates
 
 # the files docker compose reads in a project's folder by itself
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
@@ -2085,7 +2085,13 @@ BUILT_STEP = "--- Preparing the image (the first time 5-10 minutes)"
 NEEDS_IMAGE = ("start", "restart", "load", "dump", "init", "verify", "neutralize", "setup", "login", "options",
                "update", "next-update", "next-start", "update-list", "modules", "modules-info", "crons", "terminal",
                "pip-requirements", "pip-freeze", "version")
+# those of a container that stays (the service, the database loaded or made): the image built when missing or of a
+# build context of before; a read (a version, the modules, a backup's dump or check) refuses, under its short time
+BUILDS_IMAGE = ("start", "restart", "update", "next-update", "next-start", "load", "init", "neutralize")
+NOT_PREPARED = "the image must be prepared: start the instance"
 MAKES_CONTAINERS = ("up", "run", "create")
+# the package's templates (workspacehelper.TEMPLATES; OMNIACLI_TEMPLATES is for the tests)
+TEMPLATES = Path(os.environ.get("OMNIACLI_TEMPLATES", "/usr/share/omniacli/templates"))
 
 
 def _image_present(tag: str) -> bool:
@@ -2112,9 +2118,23 @@ def build_by_helper(template: str) -> str:
         raise HelperError(f"workspace-helper image {template} answered no image") from None
 
 
-def built_image(project: Path, build=None) -> None:
-    """The image built on the machine the project's .env names, built when docker has it not (build: the template's
-    name to its tag; the root helper's image by default)."""
+def package_tag(template: str) -> str | None:
+    """The tag of the package's build context of template now (stacktemplates.Template.image_tag); None when the
+    package has it no longer."""
+    folder = TEMPLATES / template
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    try:
+        return stacktemplates.load_template(folder, may_build=True).image_tag
+    except stacktemplates.TemplateError:
+        return None
+
+
+def built_image(project: Path, build=None, long_lived: bool = True) -> None:
+    """The image built on the machine the project's .env names: for a container that stays (long_lived), the image
+    of the package's build context of now, built when docker has it not (build: the template's name to its tag; the
+    root helper's image by default) and its tag written in .env when it is another; for a read, the image .env
+    names, or a refusal."""
     path = Path(project) / ".env"
     try:
         text = path.read_text(encoding="utf-8")
@@ -2128,10 +2148,18 @@ def built_image(project: Path, build=None) -> None:
     found = BUILT_TAG.fullmatch(tag)
     if found is None:
         raise HelperError(f"{tag!r} is not an image built on the machine ({BUILT_TAG.pattern})")
-    if _image_present(tag):
-        return
-    print(BUILT_STEP, flush=True)
-    made = (build or build_by_helper)(found.group(1))
+    if not long_lived:
+        if _image_present(tag):
+            return
+        raise HelperError(NOT_PREPARED)
+    current = package_tag(found.group(1))
+    if current is None or current == tag or not _image_present(current):
+        if current in (None, tag) and _image_present(tag):
+            return
+        print(BUILT_STEP, flush=True)
+        made = (build or build_by_helper)(found.group(1))
+    else:
+        made = current
     if made != tag:
         if BUILT_TAG.fullmatch(made) is None:
             raise HelperError(f"{made!r} is not an image built on the machine")
@@ -2163,7 +2191,7 @@ def run(argv: list[str]) -> int:
         raise HelperError(f"{project} has its database on the cluster of a linked machine, where its role makes no "
                           f"database: {action} would drop it and not make it again")
     if action in NEEDS_IMAGE:
-        built_image(project)
+        built_image(project, long_lived=action in BUILDS_IMAGE)
     if action == "link-filestore":
         return link_filestore(project, args, uid, groups)
     if action == "image":
