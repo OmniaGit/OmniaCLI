@@ -25,8 +25,8 @@ from .test_workspaces import basic, post_as, workspaces  # noqa: F401 - the work
 TEMPLATE = Path(__file__).parent.parent / "templates" / "odooplm-20"
 
 
-def make_archive(path: Path, commit: str, tamper: bool = False) -> None:
-    """A full archive as instancearchive.make writes one."""
+def make_archive(path: Path, commit: str, tamper: bool = False, row: dict | None = None) -> None:
+    """A full archive as instancearchive.make writes one; row: what its repository's row says instead."""
     code = io.BytesIO()
     with tarfile.open(fileobj=code, mode="w:gz") as tar:
         for name, text in (("custom_mod/__manifest__.py", b"{'name': 'x'}\n"), ("README.md", b"hello\n")):
@@ -39,7 +39,7 @@ def make_archive(path: Path, commit: str, tamper: bool = False) -> None:
     parts = {
         "backup.zip": b"PK backup",
         "repositories.json": json.dumps([{"name": "custom", "branch": "17.0", "url": "https://github.com/acme/custom.git",
-                                          "commit": commit, "code": "code/custom.tar.gz"}]).encode(),
+                                          "commit": commit, "code": "code/custom.tar.gz", **(row or {})}]).encode(),
         "code/custom.tar.gz": code.getvalue(),
         "config/instance.json": json.dumps({"template": "odooplm-20", "version": "x", "database": "old"}).encode(),
         "config/omniacli.json": json.dumps({"parameters": {"workers": 2}, "debug": False,
