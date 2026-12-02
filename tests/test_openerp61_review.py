@@ -101,11 +101,16 @@ def test_a_killed_build_removes_its_network(tmp_path):
 
 def test_a_build_removes_the_networks_left_by_one_before(root, monkeypatch, tmp_path):  # noqa: F811
     ran = []
-    _fake_build(monkeypatch, tmp_path, ran, leftovers="omniacli-build-dead0001\nomniacli-build-dead0002\n")
+    # docker's filter matches a part of the name: a project's network may have it too, never removed
+    _fake_build(monkeypatch, tmp_path, ran, leftovers="omniacli-build-dead0001\nomniacli-build-dead0002\n"
+                "omniacli-build-shop-production_default\nx-omniacli-build-dead0003\nomniacli-build-dead00041\n")
     workspacehelper.image("openerp-6.1")
     create = ran.index(next(c for c in ran if c[:3] == ["docker", "network", "create"]))
     for dead in ("omniacli-build-dead0001", "omniacli-build-dead0002"):
         assert ran.index(["docker", "network", "rm", dead]) < create
+    removed = [c[-1] for c in ran if c[:3] == ["docker", "network", "rm"]]
+    assert not {"omniacli-build-shop-production_default", "x-omniacli-build-dead0003",
+                "omniacli-build-dead00041"} & set(removed)
 
 
 # --- 4. one network picked at a time -----------------------------------------------------------------------------
@@ -181,6 +186,7 @@ def test_a_missing_image_is_built_before_its_containers(tmp_path, monkeypatch, c
     tag = "omniacli-local/openerp-6.1:0123456789abcdef"
     project = _project(tmp_path, tag)
     built = []
+    monkeypatch.setattr(composehelper, "package_tag", lambda name: tag, raising=False)
     monkeypatch.setattr(composehelper, "_image_present", lambda name: False, raising=False)
     composehelper.built_image(project, build=lambda name: built.append(name) or tag)
     assert built == ["openerp-6.1"] and STEP in capsys.readouterr().out
@@ -197,6 +203,7 @@ def test_a_build_context_changed_since_names_its_new_image(tmp_path, monkeypatch
     """A package upgraded and docker reset: the template's build context of now, its tag written in .env."""
     old, new = "omniacli-local/openerp-6.1:0123456789abcdef", "omniacli-local/openerp-6.1:fedcba9876543210"
     project = _project(tmp_path, old)
+    monkeypatch.setattr(composehelper, "package_tag", lambda name: new, raising=False)
     monkeypatch.setattr(composehelper, "_image_present", lambda name: False, raising=False)
     composehelper.built_image(project, build=lambda name: new)
     text = (project / ".env").read_text()
@@ -208,12 +215,77 @@ def test_a_build_context_changed_since_names_its_new_image(tmp_path, monkeypatch
         composehelper.built_image(project, build=lambda name: pytest.fail("built"))
 
 
+def test_an_old_tag_moves_to_the_build_context_of_now(tmp_path, monkeypatch, capsys):
+    """build/ changed (the package upgraded) while the old image is still there: a start builds the new one and
+    writes its tag, said in the job's log; a read keeps the old one."""
+    old, new = "omniacli-local/openerp-6.1:0123456789abcdef", "omniacli-local/openerp-6.1:fedcba9876543210"
+    project = _project(tmp_path, old)
+    present = {old}
+    monkeypatch.setattr(composehelper, "package_tag", lambda name: new, raising=False)
+    monkeypatch.setattr(composehelper, "_image_present", lambda name: name in present, raising=False)
+    composehelper.built_image(project, build=lambda name: pytest.fail("a read built"), long_lived=False)
+    assert f"BUILT_IMAGE={old}\n" in (project / ".env").read_text()
+    built = []
+    composehelper.built_image(project, build=lambda name: built.append(name) or new, long_lived=True)
+    assert built == ["openerp-6.1"] and f"BUILT_IMAGE={new}\n" in (project / ".env").read_text()
+    out = capsys.readouterr().out
+    assert STEP in out and f"is {new} now" in out and old in out
+    # the new one there: nothing more
+    present.add(new)
+    composehelper.built_image(project, build=lambda name: pytest.fail("built again"), long_lived=True)
+    # a template no longer in the package: the tag of .env kept
+    monkeypatch.setattr(composehelper, "package_tag", lambda name: None)
+    composehelper.built_image(project, build=lambda name: pytest.fail("built"), long_lived=True)
+
+
+def test_a_read_on_a_missing_image_asks_to_start_the_instance(tmp_path, monkeypatch):
+    tag = "omniacli-local/openerp-6.1:0123456789abcdef"
+    project = _project(tmp_path, tag)
+    monkeypatch.setattr(composehelper, "package_tag", lambda name: tag, raising=False)
+    monkeypatch.setattr(composehelper, "_image_present", lambda name: False, raising=False)
+    with pytest.raises(HelperError, match="the image must be prepared: start the instance"):
+        composehelper.built_image(project, build=lambda name: pytest.fail("a read built"), long_lived=False)
+    from omniacli import i18n
+    assert i18n.tr("it", "the image must be prepared: start the instance") == \
+        "l'immagine va preparata: avvia l'istanza"
+
+
+def test_the_tag_of_the_package_s_build_context(tmp_path, monkeypatch):
+    shutil.copytree(OE, tmp_path / "openerp-6.1")
+    monkeypatch.setattr(composehelper, "TEMPLATES", tmp_path, raising=False)
+    assert composehelper.package_tag("openerp-6.1") == stacktemplates.load_template(OE).image_tag
+    assert composehelper.package_tag("odoo-99") is None
+
+
+@pytest.mark.parametrize("action, long_lived", [("start", True), ("restart", True), ("update", True),
+                                                ("load", True), ("init", True), ("neutralize", True),
+                                                ("verify", False), ("dump", False), ("version", False),
+                                                ("modules-info", False), ("crons", False)])
+def test_the_helper_builds_only_for_a_container_that_stays(tmp_path, monkeypatch, action, long_lived):
+    project = _project(tmp_path, "omniacli-local/openerp-6.1:0123456789abcdef")
+    asked = []
+    monkeypatch.setattr(composehelper, "problems", lambda project, uid, groups: [])
+
+    class Asked(Exception):
+        pass
+
+    def built_image(project, build=None, long_lived=True):
+        asked.append(long_lived)
+        raise Asked()
+    monkeypatch.setattr(composehelper, "built_image", built_image, raising=False)
+    # what follows the question is not this test's: it stops there
+    with contextlib.suppress(Asked, HelperError):
+        composehelper.run([str(project), action, "odoo", "shop"])
+    assert asked == [long_lived]
+
+
 @pytest.mark.parametrize("action", ["start", "restart", "load", "init", "verify", "dump"])
 def test_the_helper_builds_a_missing_image_before_compose(tmp_path, monkeypatch, action):
     project = _project(tmp_path, "omniacli-local/openerp-6.1:0123456789abcdef")
     order = []
     monkeypatch.setattr(composehelper, "problems", lambda project, uid, groups: [])
-    monkeypatch.setattr(composehelper, "built_image", lambda project, build=None: order.append("image"), raising=False)
+    monkeypatch.setattr(composehelper, "built_image", lambda project, build=None, long_lived=True:
+                        order.append("image"), raising=False)
     monkeypatch.setattr(composehelper, "commands", lambda project, action, args, major=None: [["up", "-d"]])
     monkeypatch.setattr(composehelper, "odoo_major", lambda *a, **kw: 6)
     monkeypatch.setattr(composehelper, "on_cluster", lambda project: None)
@@ -255,8 +327,8 @@ def test_the_workspace_helper_builds_a_missing_image_before_up(tmp_path, monkeyp
     """A staging, a restore, a move's arrival: the workspace helper's own docker compose up."""
     project = _project(tmp_path, "omniacli-local/openerp-6.1:0123456789abcdef")
     order = []
-    monkeypatch.setattr(composehelper, "built_image", lambda project, build=None: order.append(("image", build)),
-                        raising=False)
+    monkeypatch.setattr(composehelper, "built_image", lambda project, build=None, long_lived=True:
+                        order.append(("image", build)), raising=False)
     monkeypatch.setattr(workspacehelper.subprocess, "run", lambda cmd, **kw: order.append("compose") or
                         subprocess.CompletedProcess(cmd, 0, "", ""))
     workspacehelper._dc(project, "up", "-d")
@@ -274,8 +346,17 @@ printf '%s\\n' "psql $*" >> "$DB61_LOG"
 input="$(cat 2>/dev/null || true)"
 [ -n "$input" ] && printf '%s\\n' "$input" >> "$DB61_LOG"
 case "$*" in
-  *pg_database*) echo "${DB61_EXISTS:-1}"; exit 0;;
-  *database.is_neutralized*) echo "${DB61_FLAG:-}"; exit 0;;
+  *pg_database*)
+    if [ -n "${DB61_DOWN:-}" ]; then
+      n=$(( $(cat "$DB61_LOG.down" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$DB61_LOG.down"
+      if [ "$n" -le "$DB61_DOWN" ]; then
+        echo 'psql: error: could not connect to server: Connection refused' >&2; exit 2
+      fi
+    fi
+    echo "${DB61_EXISTS-1}"; exit 0;;
+  *database.is_neutralized*)
+    [ -z "${DB61_FLAG_FAILS:-}" ] || { echo 'FATAL:  the database system is starting up' >&2; exit 2; }
+    [ -z "${DB61_FLAG:-}" ] || echo 1; exit 0;;
 esac
 case "$input" in *BEGIN*) exit "${DB61_FAIL:-0}";; esac
 exit 0
@@ -333,7 +414,7 @@ def test_db61_drops_a_copy_whose_neutralization_fails(db61, tmp_path):
 
 
 def test_db61_neutralizes_a_neutralized_database_again_at_its_start(db61):
-    code, err, ran = db61("start", DB61_FLAG="true")
+    code, err, ran = db61("start", DB61_FLAG="false")
     assert code == 0, err
     assert "UPDATE ir_cron SET active = false" in ran and "smtp_host = 'invalid'" in ran and "BEGIN;" in ran
     # the server of the neutralization once, not one more at each start
@@ -345,6 +426,34 @@ def test_db61_neutralizes_a_neutralized_database_again_at_its_start(db61):
     # one that cannot be neutralized again does not start
     code, err, ran = db61("start", DB61_FLAG="true", DB61_FAIL="3")
     assert code != 0
+
+
+def test_db61_start_takes_the_key_alone_as_neutralized(db61):
+    """As cron_guard.py: database.is_neutralized there, whatever its value."""
+    code, err, ran = db61("start", DB61_FLAG="false")
+    asked = next(line for line in ran.splitlines() if "database.is_neutralized" in line and line.startswith("psql"))
+    assert "SELECT 1 FROM ir_config_parameter WHERE key = 'database.is_neutralized'" in asked and "value" not in asked
+    assert code == 0 and "UPDATE ir_cron SET active = false" in ran
+
+
+def test_db61_start_waits_for_its_database_server(db61):
+    code, err, ran = db61("start", DB61_FLAG="1", DB61_DOWN="2", DB61_START_WAIT="0")
+    assert code == 0, err
+    assert ran.count("pg_database") == 3 and "UPDATE ir_cron SET active = false" in ran
+
+
+@pytest.mark.parametrize("env", [{"DB61_DOWN": "99"}, {"DB61_FLAG": "1", "DB61_FLAG_FAILS": "1"}])
+def test_db61_start_fails_closed_when_its_database_does_not_answer(db61, env):
+    code, err, ran = db61("start", DB61_START_WAIT="0", DB61_START_TRIES="3", **env)
+    assert code != 0 and "OpenERP not started" in err and "UPDATE" not in ran
+    if "DB61_DOWN" in env:
+        assert ran.count("pg_database") == 3
+
+
+def test_db61_start_lets_a_database_not_made_yet_start(db61):
+    """psql answered, the database is not there (init makes it): nothing to keep neutralized."""
+    code, err, ran = db61("start", DB61_EXISTS="")
+    assert code == 0 and "UPDATE" not in ran and "is_neutralized" not in ran
 
 
 def test_the_image_neutralizes_again_before_openerp_starts():
