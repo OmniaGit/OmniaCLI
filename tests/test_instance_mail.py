@@ -541,3 +541,34 @@ def test_the_words_of_the_mail_said_plainly():
         assert gone not in template
     for kind in MAIL_CLASSES:
         assert re.search(rf"{kind}: \{{\{{ _\(\"\{{n\}} ", template), kind
+
+
+# the review of 02/12/2026: Odoo 12 to 14 through psql as Odoo connects, as through the helper's pg-mail
+
+async def test_the_mail_s_count_through_psql_without_failure_type(env, monkeypatch):
+    venv = env["settings"].servers["srv"].test
+    asked = []
+
+    async def capture(cmd, env=None, timeout=None, **kw):
+        asked.append(cmd)
+        if len(asked) == 1:
+            return 1, 'ERROR:  column m.failure_type does not exist\nLINE 1: ...'
+        return 0, json.dumps({"version": "14.0.1.3", "top": 5, "lo": 0, "received": [], "failed_now": 0,
+                              "failed": []})
+    monkeypatch.setattr(ops, "capture", capture)
+    assert (await instancemail.ask(venv, 77))["top"] == 5
+    assert asked[0][-1] == composehelper.mail_query(77)
+    assert asked[1][-1] == composehelper.mail_query(77, legacy=True)
+
+
+async def test_any_other_error_of_the_mail_is_said(env, monkeypatch):
+    venv = env["settings"].servers["srv"].test
+    asked = []
+
+    async def capture(cmd, env=None, timeout=None, **kw):
+        asked.append(cmd)
+        return 1, "FATAL:  password authentication failed"
+    monkeypatch.setattr(ops, "capture", capture)
+    with pytest.raises(Exception, match="password authentication failed"):
+        await instancemail.ask(venv, 77)
+    assert len(asked) == 1

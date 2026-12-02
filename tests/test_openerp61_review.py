@@ -1,0 +1,421 @@
+# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The review of OpenERP 6.1 and of the images built on the machine (02/12/2026): a build stopped or failed leaves
+no network behind, a missing image is built again before its containers are made, a neutralized 6.1 database is
+neutralized again at every start, the build and a creation pick their networks one at a time, the image's base is
+named by its digest, the Templates page agrees with the helper, the mail's count of Odoo 12 to 14 through psql too;
+db61.sh and pg-mail run, not only read."""
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from omniacli import composehelper, stacktemplates, templatestore, workspacehelper, workspaceops
+from omniacli.composehelper import HelperError
+
+from .test_stacktemplates import REPO_TEMPLATES, root  # noqa: F401 - the root fixture
+
+OE = REPO_TEMPLATES / "openerp-6.1"
+DB61 = OE / "build" / "db61.sh"
+STEP = "--- Preparing the image (the first time 5-10 minutes)"
+
+
+def _fake_build(monkeypatch, tmp_path, ran, stream=None, leftovers=""):
+    shutil.copytree(OE, tmp_path / "templates" / "openerp-6.1")
+
+    def run(*cmd, check=True, env=None):
+        ran.append(list(cmd))
+        if cmd[:3] == ("docker", "network", "ls"):
+            return leftovers
+        return ""
+    monkeypatch.setattr(workspacehelper, "_run", run)
+    monkeypatch.setattr(workspacehelper, "_stream", stream or (lambda *cmd, env=None: ran.append(list(cmd))))
+    monkeypatch.setattr(workspacehelper, "_has_image", lambda tag: False)
+    monkeypatch.setattr(workspacehelper, "pick_subnets", lambda count: ["10.213.77.0/24"] * count)
+    monkeypatch.setattr(workspacehelper, "firewall_in_place", lambda: True)
+
+
+def _network(ran) -> str:
+    return next(c for c in ran if c[:3] == ["docker", "network", "create"])[-1]
+
+
+# --- 1. the build's network never left behind ------------------------------------------------------------------
+
+def test_a_failed_build_removes_its_network(root, monkeypatch, tmp_path):  # noqa: F811
+    ran = []
+
+    def fails(*cmd, env=None):
+        raise HelperError("docker build ended with exit code 1")
+    _fake_build(monkeypatch, tmp_path, ran, stream=fails)
+    with pytest.raises(HelperError, match="exit code 1"):
+        workspacehelper.image("openerp-6.1")
+    assert ["docker", "network", "rm", _network(ran)] in ran
+
+
+KILLED = textwrap.dedent("""
+    import json, os, signal, sys, time
+    from pathlib import Path
+    from omniacli import stacktemplates, workspacehelper
+    log, templates, locks = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+    workspacehelper.TEMPLATES, workspacehelper.LOCKS = templates, locks
+
+    def record(*cmd, check=True, env=None):
+        with log.open("a") as out:
+            out.write(json.dumps(list(cmd)) + "\\n")
+        return ""
+
+    def killed(*cmd, env=None):
+        record(*cmd)
+        # a stopped job, or the job's time up: sudo hands the helper SIGTERM
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(10)
+    workspacehelper._run, workspacehelper._stream = record, killed
+    workspacehelper._has_image = lambda tag: False
+    workspacehelper.pick_subnets = lambda count: ["10.213.77.0/24"]
+    workspacehelper.firewall_in_place = lambda: True
+    workspacehelper._template_in = lambda folder, may_build=False: stacktemplates.load_template(folder, may_build)
+    workspacehelper.image("openerp-6.1")
+""")
+
+
+def test_a_killed_build_removes_its_network(tmp_path):
+    shutil.copytree(OE, tmp_path / "templates" / "openerp-6.1")
+    log = tmp_path / "ran.jsonl"
+    done = subprocess.run([sys.executable, "-c", KILLED, str(log), str(tmp_path / "templates"), str(tmp_path / "locks")],
+                          cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=60)
+    ran = [json.loads(line) for line in log.read_text().splitlines()]
+    assert ["docker", "network", "rm", _network(ran)] in ran, (done.returncode, done.stderr[-600:])
+    # it ends as killed, with its own code: the job says the build did not end
+    assert done.returncode == 143
+
+
+def test_a_build_removes_the_networks_left_by_one_before(root, monkeypatch, tmp_path):  # noqa: F811
+    ran = []
+    _fake_build(monkeypatch, tmp_path, ran, leftovers="omniacli-build-dead0001\nomniacli-build-dead0002\n")
+    workspacehelper.image("openerp-6.1")
+    create = ran.index(next(c for c in ran if c[:3] == ["docker", "network", "create"]))
+    for dead in ("omniacli-build-dead0001", "omniacli-build-dead0002"):
+        assert ran.index(["docker", "network", "rm", dead]) < create
+
+
+# --- 4. one network picked at a time -----------------------------------------------------------------------------
+
+def test_the_build_and_a_creation_pick_their_networks_one_at_a_time(root, monkeypatch, tmp_path):  # noqa: F811
+    held, seen = [], []
+
+    @contextlib.contextmanager
+    def lock():
+        held.append(1)
+        try:
+            yield
+        finally:
+            held.pop()
+    monkeypatch.setattr(workspacehelper, "_subnet_lock", lock, raising=False)
+    ran = []
+    _fake_build(monkeypatch, tmp_path, ran)
+
+    def pick(count):
+        seen.append(("pick", bool(held)))
+        return ["10.213.77.0/24"] * count
+    monkeypatch.setattr(workspacehelper, "pick_subnets", pick)
+    real_run = workspacehelper._run
+
+    def run(*cmd, check=True, env=None):
+        if cmd[:3] == ("docker", "network", "create"):
+            seen.append(("network", bool(held)))
+        return real_run(*cmd, check=check)
+    monkeypatch.setattr(workspacehelper, "_run", run)
+    workspacehelper.image("openerp-6.1")
+    assert seen == [("pick", True), ("network", True)]
+    # a creation holds it until its .env names the network, where the next pick finds it
+    seen.clear()
+    real_write = workspacehelper._write
+
+    def write(path, text, mode=0o644):
+        if Path(path).name == ".env":
+            seen.append(("env", bool(held)))
+        return real_write(path, text, mode=mode)
+    monkeypatch.setattr(workspacehelper, "_write", write)
+    monkeypatch.setattr(workspacehelper, "_has_image", lambda tag: True)
+    storage = root["storage"]
+    workspacehelper.disk("acme", str(storage), "2")
+    workspacehelper.limits("acme", "2", "4")
+    workspacehelper.create("acme", str(storage), "shop", "odoo-16", json.dumps({"_roles": ["production"]}))
+    assert seen == [("pick", True), ("env", True)]
+
+
+# --- 2. a missing image built again ------------------------------------------------------------------------------
+
+def test_a_creation_builds_the_image_of_the_tag_it_writes(root, monkeypatch, tmp_path):  # noqa: F811
+    """The package changed between the job's image and its create: the tag create writes is built there."""
+    ran = []
+    _fake_build(monkeypatch, tmp_path, ran)
+    storage = root["storage"]
+    workspacehelper.disk("acme", str(storage), "2")
+    workspacehelper.limits("acme", "2", "4")
+    workspacehelper.create("acme", str(storage), "old", "openerp-6.1", json.dumps({"_roles": ["production"]}))
+    tag = stacktemplates.load_template(tmp_path / "templates" / "openerp-6.1").image_tag
+    build = next(c for c in ran if c[:2] == ["docker", "build"])
+    assert build[build.index("-t") + 1] == tag
+    assert f"BUILT_IMAGE={tag}\n" in (storage / "acme" / "old" / "production" / ".env").read_text()
+
+
+def _project(tmp_path, tag) -> Path:
+    project = tmp_path / "acme-old" / "production"
+    project.mkdir(parents=True)
+    (project / ".env").write_text(f"PROJECT=acme-old-production\nBUILT_IMAGE={tag}\nSUBNET=10.213.9.0/24\n")
+    return project
+
+
+def test_a_missing_image_is_built_before_its_containers(tmp_path, monkeypatch, capsys):
+    tag = "omniacli-local/openerp-6.1:0123456789abcdef"
+    project = _project(tmp_path, tag)
+    built = []
+    monkeypatch.setattr(composehelper, "_image_present", lambda name: False, raising=False)
+    composehelper.built_image(project, build=lambda name: built.append(name) or tag)
+    assert built == ["openerp-6.1"] and STEP in capsys.readouterr().out
+    # there: nothing built
+    monkeypatch.setattr(composehelper, "_image_present", lambda name: True)
+    composehelper.built_image(project, build=lambda name: pytest.fail("built again"))
+    # a project of a published image: nothing asked
+    (project / ".env").write_text("PROJECT=x\nIMAGE=odoo:16.0\n")
+    monkeypatch.setattr(composehelper, "_image_present", lambda name: pytest.fail("asked docker"))
+    composehelper.built_image(project, build=lambda name: pytest.fail("built"))
+
+
+def test_a_build_context_changed_since_names_its_new_image(tmp_path, monkeypatch, capsys):
+    """A package upgraded and docker reset: the template's build context of now, its tag written in .env."""
+    old, new = "omniacli-local/openerp-6.1:0123456789abcdef", "omniacli-local/openerp-6.1:fedcba9876543210"
+    project = _project(tmp_path, old)
+    monkeypatch.setattr(composehelper, "_image_present", lambda name: False, raising=False)
+    composehelper.built_image(project, build=lambda name: new)
+    text = (project / ".env").read_text()
+    assert f"BUILT_IMAGE={new}\n" in text and old not in text and "SUBNET=10.213.9.0/24\n" in text
+    assert new in capsys.readouterr().out
+    # a tag that is not of a built image is refused, nothing built
+    (project / ".env").write_text("BUILT_IMAGE=evil/../image:latest\n")
+    with pytest.raises(HelperError, match="not an image built"):
+        composehelper.built_image(project, build=lambda name: pytest.fail("built"))
+
+
+@pytest.mark.parametrize("action", ["start", "restart", "load", "init", "verify", "dump"])
+def test_the_helper_builds_a_missing_image_before_compose(tmp_path, monkeypatch, action):
+    project = _project(tmp_path, "omniacli-local/openerp-6.1:0123456789abcdef")
+    order = []
+    monkeypatch.setattr(composehelper, "problems", lambda project, uid, groups: [])
+    monkeypatch.setattr(composehelper, "built_image", lambda project, build=None: order.append("image"), raising=False)
+    monkeypatch.setattr(composehelper, "commands", lambda project, action, args, major=None: [["up", "-d"]])
+    monkeypatch.setattr(composehelper, "odoo_major", lambda *a, **kw: 6)
+    monkeypatch.setattr(composehelper, "on_cluster", lambda project: None)
+    monkeypatch.setattr(composehelper, "on_linked", lambda project: False)
+    monkeypatch.setattr(composehelper.subprocess, "run", lambda cmd, **kw: order.append("compose") or
+                        subprocess.CompletedProcess(cmd, 0))
+    args = {"load": ["odoo", "shop"], "init": ["odoo", "shop", "base"], "verify": ["odoo"],
+            "dump": ["odoo", "shop"]}.get(action, [])
+    composehelper.run([str(project), action, *args])
+    assert order[:2] == ["image", "compose"]
+
+
+def test_the_helper_asks_the_root_helper_to_build(monkeypatch, capsys):
+    """compose-helper runs workspace-helper image: its output in the job's log, its tag read from its answer."""
+    asked = []
+
+    class Proc:
+        def __init__(self, cmd, **kw):
+            asked.append(cmd)
+            self.stdout = iter(["building omniacli-local/openerp-6.1:fedcba9876543210\n",
+                                '{"image": "omniacli-local/openerp-6.1:fedcba9876543210", "built": true}\n'])
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+    monkeypatch.setattr(composehelper.subprocess, "Popen", Proc)
+    assert composehelper.build_by_helper("openerp-6.1") == "omniacli-local/openerp-6.1:fedcba9876543210"
+    assert asked[0][-3:] == ["workspace-helper", "image", "openerp-6.1"]
+    assert "building omniacli-local" in capsys.readouterr().out
+
+
+def test_the_workspace_helper_builds_a_missing_image_before_up(tmp_path, monkeypatch):
+    """A staging, a restore, a move's arrival: the workspace helper's own docker compose up."""
+    project = _project(tmp_path, "omniacli-local/openerp-6.1:0123456789abcdef")
+    order = []
+    monkeypatch.setattr(composehelper, "built_image", lambda project, build=None: order.append(("image", build)),
+                        raising=False)
+    monkeypatch.setattr(workspacehelper.subprocess, "run", lambda cmd, **kw: order.append("compose") or
+                        subprocess.CompletedProcess(cmd, 0, "", ""))
+    workspacehelper._dc(project, "up", "-d")
+    assert order[0][0] == "image" and order[0][1] is not None and order[1] == "compose"
+    order.clear()
+    workspacehelper._dc(project, "ps")
+    assert order == ["compose"]
+
+
+# --- 3. a neutralized 6.1 neutralized again at every start ---------------------------------------------------------
+
+FAKE_PSQL = """#!/bin/sh
+# the test's psql: its arguments and input written down; answers as the test asks
+printf '%s\\n' "psql $*" >> "$DB61_LOG"
+input="$(cat 2>/dev/null || true)"
+[ -n "$input" ] && printf '%s\\n' "$input" >> "$DB61_LOG"
+case "$*" in
+  *pg_database*) echo "${DB61_EXISTS:-1}"; exit 0;;
+  *database.is_neutralized*) echo "${DB61_FLAG:-}"; exit 0;;
+esac
+case "$input" in *BEGIN*) exit "${DB61_FAIL:-0}";; esac
+exit 0
+"""
+
+
+@pytest.fixture
+def db61(tmp_path):
+    """db61.sh run by sh, with a psql, createdb, dropdb of the test's (written down in DB61_LOG)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "psql").write_text(FAKE_PSQL)
+    for name in ("createdb", "dropdb", "pg_dump"):
+        (bin_dir / name).write_text(f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> "$DB61_LOG"\n')
+    (bin_dir / "python").write_text(f'#!/bin/sh\nexec {sys.executable} "$@"\n')
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    log = tmp_path / "db61.log"
+    conf = tmp_path / "odoo.conf"
+    conf.write_text("[options]\ndb_name = shop\n")
+
+    def run(*args, stdin=b"", **env):
+        log.write_text("")
+        done = subprocess.run(["sh", str(DB61), *args], input=stdin, capture_output=True,
+                              env={"PATH": f"{bin_dir}:/usr/bin:/bin", "DB61_LOG": str(log),
+                                   "OPENERP_CONF": str(conf), **env}, timeout=30)
+        return done.returncode, done.stderr.decode(), log.read_text()
+    return run
+
+
+@pytest.mark.parametrize("name", ["", "-shop", "shop;drop", "shop name", "../shop"])
+def test_db61_refuses_a_name_that_is_no_database(db61, name):
+    code, err, ran = db61("dump", name)
+    assert code == 2 and "is not a database name" in err and ran == ""
+
+
+def _zip(tmp_path) -> bytes:
+    import zipfile
+    path = tmp_path / "b.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("dump.sql", "SELECT 1;\n")
+        zf.writestr("manifest.json", "{}")
+    return path.read_bytes()
+
+
+def test_db61_drops_a_copy_whose_neutralization_fails(db61, tmp_path):
+    code, err, ran = db61("load", "shop", "--neutralize", stdin=_zip(tmp_path), DB61_FAIL="3")
+    assert code == 1 and "not neutralized: the database shop dropped" in err
+    lines = ran.splitlines()
+    assert lines.index("createdb -T template0 -E UTF8 shop") < len(lines) - 1
+    assert lines[-1] == "dropdb --if-exists shop"
+    # the same load neutralized: kept, its flag set in the same transaction
+    code, err, ran = db61("load", "shop", "--neutralize", stdin=_zip(tmp_path))
+    assert code == 0 and ran.count("dropdb") == 1 and "database.is_neutralized" in ran and "COMMIT;" in ran
+
+
+def test_db61_neutralizes_a_neutralized_database_again_at_its_start(db61):
+    code, err, ran = db61("start", DB61_FLAG="true")
+    assert code == 0, err
+    assert "UPDATE ir_cron SET active = false" in ran and "smtp_host = 'invalid'" in ran and "BEGIN;" in ran
+    # the server of the neutralization once, not one more at each start
+    assert "WHERE NOT EXISTS (SELECT 1 FROM ir_mail_server WHERE name = 'neutralization - disable emails')" in ran
+    # a production (no flag), a database not made yet: nothing written
+    for env in ({"DB61_FLAG": ""}, {"DB61_EXISTS": ""}):
+        code, err, ran = db61("start", **env)
+        assert code == 0 and "UPDATE" not in ran
+    # one that cannot be neutralized again does not start
+    code, err, ran = db61("start", DB61_FLAG="true", DB61_FAIL="3")
+    assert code != 0
+
+
+def test_the_image_neutralizes_again_before_openerp_starts():
+    docker = (OE / "build" / "Dockerfile").read_text()
+    serve = next(line for line in docker.splitlines() if "openerp-server|odoo)" in line)
+    assert serve.index("db61 start || exit 1") < serve.index("exec /opt/openerp/openerp-server")
+
+
+# --- 5. the base named by its digest -------------------------------------------------------------------------------
+
+def test_the_base_image_is_named_by_its_digest():
+    docker = (OE / "build" / "Dockerfile").read_text()
+    [base] = [line for line in docker.splitlines() if line.startswith("FROM ")]
+    assert re.fullmatch(r"FROM debian:stretch-slim@sha256:[0-9a-f]{64}", base)
+
+
+# --- build/ holds regular files only -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["link", "folder"])
+def test_a_link_or_a_folder_in_build_is_refused(tmp_path, kind):
+    folder = tmp_path / "openerp-6.1"
+    shutil.copytree(OE, folder)
+    if kind == "link":
+        (folder / "build" / "passwd").symlink_to("/etc/passwd")
+    else:
+        (folder / "build" / "more").mkdir()
+    with pytest.raises(stacktemplates.TemplateError, match="regular"):
+        stacktemplates.load_template(folder)
+
+
+# --- 6. the Templates page as the helper -------------------------------------------------------------------------
+
+def test_the_templates_page_lists_no_downloaded_template_that_builds(tmp_path, monkeypatch):
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    shutil.copytree(OE, installed / "openerp-6.1")
+    package = tmp_path / "package"
+    package.mkdir()
+    monkeypatch.setattr(templatestore, "INSTALLED", installed)
+    monkeypatch.setattr(workspacehelper, "TEMPLATES", package)
+    # the helper refuses it: the page does not list it as downloaded either
+    with pytest.raises(HelperError):
+        workspacehelper.template_named("openerp-6.1")
+    assert [r["name"] for r in workspaceops.template_rows()] == []
+
+
+# --- 7. the mail's count of Odoo 12 to 14 through psql (and tests/test_instance_mail.py) -------------------------------------------------------------
+
+PG_MAIL_PSQL = """#!/bin/sh
+for last; do :; done
+case "$last" in
+  NEW) echo 'ERROR:  column m.failure_type does not exist' >&2; exit 1;;
+  OLD) echo '{"top": 3}';;
+  BAD) echo 'FATAL:  password authentication failed' >&2; exit 2;;
+esac
+"""
+
+
+@pytest.mark.parametrize("first, out, code", [("NEW", '{"top": 3}', 0), ("OLD", '{"top": 3}', 0),
+                                              ("BAD", "", 1)])
+def test_pg_mail_runs_the_query_of_before_only_without_failure_type(tmp_path, first, out, code):
+    (tmp_path / "psql").write_text(PG_MAIL_PSQL)
+    (tmp_path / "psql").chmod(0o755)
+    done = subprocess.run(["sh", "-c", composehelper.SCRIPTS["pg-mail"], "sh", "shop", first, "OLD"],
+                          capture_output=True, text=True, env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, timeout=30)
+    assert (done.returncode, done.stdout.strip()) == (code, out)
+    if code:
+        assert "password authentication failed" in done.stderr
+
+
+def test_locks_are_root_s(tmp_path, monkeypatch):
+    """The helper's locks in a folder of root's, never one a user may write."""
+    assert workspacehelper.LOCKS.is_relative_to(tmp_path) and os.path.isabs(workspacehelper.LOCKS)
+    with workspacehelper._subnet_lock():
+        assert (workspacehelper.LOCKS / ".subnets.lock").exists()
+        assert oct(workspacehelper.LOCKS.stat().st_mode & 0o777) == "0o700"
