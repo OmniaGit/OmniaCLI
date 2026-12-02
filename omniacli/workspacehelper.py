@@ -349,6 +349,7 @@ import pwd
 import re
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -1501,6 +1502,28 @@ def _taken_subnets() -> list[ipaddress.IPv4Network]:
     return [net for net in taken if net.version == 4]
 
 
+# the root helper's locks: a folder of root's only (no user may make or hold one of its files)
+LOCKS = Path("/run/omniacli")
+
+
+@contextlib.contextmanager
+def _lock(name: str):
+    LOCKS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(LOCKS, 0o700)
+    fd = os.open(LOCKS / name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _subnet_lock():
+    """One pick of a network at a time, held until the network is docker's or named by a project's .env (where the
+    next pick finds it): a creation and a build, two creations, never given the same one."""
+    return _lock(".subnets.lock")
+
+
 def pick_subnets(count: int) -> list[str]:
     pool = network_pool()
     taken = _taken_subnets() + [net for _, net in _host_networks()]
@@ -1589,6 +1612,7 @@ def template_named(name: str) -> stacktemplates.Template:
 # so they leave from an address of the workspaces' pool, under their firewall as every container of an instance (no
 # address of the machine nor of its private networks; measured on lab5, 01/12/2026); never a build argument
 IMAGE_BUILD_TIMEOUT = 3600
+BUILD_NETWORK = "omniacli-build-"
 
 
 def _has_image(tag: str) -> bool:
@@ -1615,17 +1639,36 @@ def image(name: str) -> dict:
     tag = template.image_tag
     if _has_image(tag):
         return {"image": tag, "built": False}
-    if not firewall_in_place():
-        firewall("on")
-    network = f"omniacli-build-{secrets.token_hex(4)}"
-    _run("docker", "network", "create", "--subnet", pick_subnets(1)[0], network)
-    try:
-        print(f"building {tag} from {template.build}", flush=True)
-        _stream("docker", "build", "--pull", "--network", network, "--label", f"omniacli.template={name}",
-                "-t", tag, str(template.build), env={**ENV, "DOCKER_BUILDKIT": "0"})
-    finally:
-        _run("docker", "network", "rm", network, check=False)
+    # one build at a time on the machine: a second one waits, then finds the image there
+    with _lock(".build.lock"):
+        if _has_image(tag):
+            return {"image": tag, "built": False}
+        if not firewall_in_place():
+            firewall("on")
+        # the networks of a build before that did not end (the machine stopped meanwhile): no build runs now
+        for left in _run("docker", "network", "ls", "--filter", f"name={BUILD_NETWORK}", "--format",
+                         "{{.Name}}").split():
+            if left.startswith(BUILD_NETWORK):
+                _run("docker", "network", "rm", left, check=False)
+        network = f"{BUILD_NETWORK}{secrets.token_hex(4)}"
+        with _subnet_lock():
+            _run("docker", "network", "create", "--subnet", pick_subnets(1)[0], network)
+        # a stopped job or its time up: sudo hands the helper SIGTERM, which Python ends with no finally; turned
+        # into an exit of its own (128 + 15), the network is removed and docker build's client stopped
+        before = signal.signal(signal.SIGTERM, _terminated)
+        try:
+            print(f"building {tag} from {template.build}", flush=True)
+            _stream("docker", "build", "--pull", "--network", network, "--label", f"omniacli.template={name}",
+                    "-t", tag, str(template.build), env={**ENV, "DOCKER_BUILDKIT": "0"})
+        finally:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            _run("docker", "network", "rm", network, check=False)
+            signal.signal(signal.SIGTERM, before)
     return {"image": tag, "built": True}
+
+
+def _terminated(signum, frame):
+    raise SystemExit(128 + signum)
 
 
 def template_install(name: str) -> dict:
@@ -1798,9 +1841,9 @@ def replica_refused(template_name: str, remote: dict | None) -> str | None:
 
 
 def create(name: str, storage: str, instance: str, template_name: str, values_json: str) -> dict:
-    image, mount = workspace(name, storage)
+    disk_image, mount = workspace(name, storage)
     _name("instance", instance)
-    if not mounted(image, mount):
+    if not mounted(disk_image, mount):
         raise HelperError(f"the disk of workspace {name} is not mounted: workspace-helper disk first")
     folder = mount / instance
     if folder.exists() or folder.is_symlink():
@@ -1859,6 +1902,12 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
     ports = pick_ports(2 * len(roles))
     if not firewall_in_place():
         firewall("on")
+    if template.build is not None:
+        # the tag this creation writes: built here when the package changed since the job's image
+        image(template.name)
+    # its networks named by its .env before another pick looks (released at the end, or with the helper's exit)
+    picking = contextlib.ExitStack()
+    picking.enter_context(_subnet_lock())
     subnets = pick_subnets(len(roles))
     database = machine["role"] if machine else remote["database"] if remote else instance.replace("-", "_")
     made = {"workspace": name, "instance": instance, "template": template.name, "version": template.version,
@@ -1962,6 +2011,8 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
             db_remote_set(Path(str(folder / role) + REPLICA_SUFFIX), None)
         shutil.rmtree(folder, ignore_errors=True)
         raise
+    finally:
+        picking.close()
     if mail:
         # its network may not reach SMTP outside itself, from now and at every boot
         made["mail_guarded"] = mail_guard_apply()["mail_guarded"]
@@ -4281,6 +4332,9 @@ def _meta(folder: Path) -> dict:
 
 def _dc(project: Path, *args: str, input=None, stdout=None, check: bool = True,
         timeout: float | None = None) -> subprocess.CompletedProcess:
+    if args and args[0] in composehelper.MAKES_CONTAINERS:
+        # an image built on the machine docker has not (reset, the instance moved here): built again first
+        composehelper.built_image(project, build=lambda template: image(template)["image"])
     text = stdout is None and not isinstance(input, bytes)
     done = subprocess.run(composehelper.compose(project, *args), env=ENV, cwd=project, input=input, timeout=timeout,
                           stdout=stdout if stdout is not None else subprocess.PIPE, stderr=subprocess.PIPE, text=text)

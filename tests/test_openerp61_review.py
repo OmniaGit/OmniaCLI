@@ -30,12 +30,14 @@ STEP = "--- Preparing the image (the first time 5-10 minutes)"
 
 def _fake_build(monkeypatch, tmp_path, ran, stream=None, leftovers=""):
     shutil.copytree(OE, tmp_path / "templates" / "openerp-6.1")
+    before = workspacehelper._run
 
     def run(*cmd, check=True, env=None):
         ran.append(list(cmd))
         if cmd[:3] == ("docker", "network", "ls"):
             return leftovers
-        return ""
+        # the root fixture's (systemd, iptables...)
+        return before(*cmd, check=check)
     monkeypatch.setattr(workspacehelper, "_run", run)
     monkeypatch.setattr(workspacehelper, "_stream", stream or (lambda *cmd, env=None: ran.append(list(cmd))))
     monkeypatch.setattr(workspacehelper, "_has_image", lambda tag: False)
@@ -148,7 +150,7 @@ def test_the_build_and_a_creation_pick_their_networks_one_at_a_time(root, monkey
     storage = root["storage"]
     workspacehelper.disk("acme", str(storage), "2")
     workspacehelper.limits("acme", "2", "4")
-    workspacehelper.create("acme", str(storage), "shop", "odoo-16", json.dumps({"_roles": ["production"]}))
+    workspacehelper.create("acme", str(storage), "shop", "odooplm-20", json.dumps({"_roles": ["production"]}))
     assert seen == [("pick", True), ("env", True)]
 
 

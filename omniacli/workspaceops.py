@@ -40,6 +40,17 @@ def templates() -> dict[str, stacktemplates.Template]:
     return stacktemplates.available([workspacehelper.TEMPLATES, templatestore.INSTALLED])
 
 
+def template_rows() -> list[dict]:
+    """The templates here (the Templates page): the package's and those downloaded, and which one is used; a
+    downloaded one that builds its image is none, as for the root helper."""
+    package = stacktemplates.available([workspacehelper.TEMPLATES])
+    downloaded = stacktemplates.available([templatestore.INSTALLED], package=False)
+    used = templates()
+    return [{"name": name, "label": used[name].label, "package": package[name].version if name in package else None,
+             "downloaded": downloaded[name].version if name in downloaded else None,
+             "used": used[name].version} for name in sorted(used)]
+
+
 def storage_path(ws: Workspace) -> Path:
     """The root path the workspace's storage is bound on: what root uses, so
     what OmniaCLI reads and writes too (README, Workspaces)."""

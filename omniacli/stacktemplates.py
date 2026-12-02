@@ -703,11 +703,12 @@ def version_key(version: str) -> tuple:
     return tuple(int(p) for p in parts) if all(p.isdigit() for p in parts) else ()
 
 
-def available(folders: list[Path]) -> dict[str, Template]:
+def available(folders: list[Path], package: bool = True) -> dict[str, Template]:
     """The templates of folders: of two with one name (the package's and a
     downloaded one) the higher version, the first folder's when equal; a
-    folder that is not a valid template is left out. Only the first folder
-    (the package's) may hold a template that builds its image."""
+    folder that is not a valid template is left out. Only the first folder,
+    when it is the package's (package), may hold a template that builds its
+    image: as the root helper (workspacehelper.template_named)."""
     found: dict[str, Template] = {}
     for index, base in enumerate(folders):
         if not base.is_dir():
@@ -716,7 +717,7 @@ def available(folders: list[Path]) -> dict[str, Template]:
             if not folder.is_dir() or folder.is_symlink():
                 continue
             try:
-                template = load_template(folder, may_build=index == 0)
+                template = load_template(folder, may_build=package and index == 0)
             except TemplateError:
                 continue
             if folder.name not in found or version_key(template.version) > version_key(found[folder.name].version):

@@ -2074,6 +2074,79 @@ def pg_tune(project: Path, action: str, args: list[str], raw: bytes) -> int:
     return 0
 
 
+# an image built on the machine from a template's build context (stacktemplates.IMAGE_PREFIX, the variable
+# BUILT_IMAGE of the project's .env; OpenERP 6.1): docker may not have it when a container is to be made (docker
+# reset or pruned, the instance moved to this machine). Built again first by the root helper's image, the job's
+# step said; a template whose build context changed since (the package upgraded) gives another tag, written in .env.
+BUILT_TAG = re.compile(r"omniacli-local/([a-z0-9][a-z0-9.-]{0,62}):([0-9a-f]{16})")
+BUILT_STEP = "--- Preparing the image (the first time 5-10 minutes)"
+# compose-helper's actions that make a container of the project; docker compose's commands that do (_dc of
+# workspace-helper: a staging, a restore, a move's arrival)
+NEEDS_IMAGE = ("start", "restart", "load", "dump", "init", "verify", "neutralize", "setup", "login", "options",
+               "update", "next-update", "next-start", "update-list", "modules", "modules-info", "crons", "terminal",
+               "pip-requirements", "pip-freeze", "version")
+MAKES_CONTAINERS = ("up", "run", "create")
+
+
+def _image_present(tag: str) -> bool:
+    return subprocess.run([shutil.which("docker", path=ENV["PATH"]) or "docker", "image", "inspect", tag], env=ENV,
+                          capture_output=True).returncode == 0
+
+
+def build_by_helper(template: str) -> str:
+    """workspace-helper image <template>, run by this root helper: its output in the job's log as it comes, the tag
+    of its answer (its last line)."""
+    last = ""
+    with subprocess.Popen([str(Path(sys.executable).parent / "omniacli"), "workspace-helper", "image", template],
+                          env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+        for line in proc.stdout:
+            print(line.rstrip("\n"), flush=True)
+            if line.strip():
+                last = line
+        code = proc.wait()
+    if code:
+        raise HelperError(f"the image of {template} was not built (workspace-helper image: exit code {code})")
+    try:
+        return str(json.loads(last)["image"])
+    except (ValueError, KeyError, TypeError):
+        raise HelperError(f"workspace-helper image {template} answered no image") from None
+
+
+def built_image(project: Path, build=None) -> None:
+    """The image built on the machine the project's .env names, built when docker has it not (build: the template's
+    name to its tag; the root helper's image by default)."""
+    path = Path(project) / ".env"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    lines = text.splitlines(keepends=True)
+    at = next((i for i, line in enumerate(lines) if line.partition("=")[0].strip() == "BUILT_IMAGE"), None)
+    if at is None:
+        return
+    tag = lines[at].partition("=")[2].strip()
+    found = BUILT_TAG.fullmatch(tag)
+    if found is None:
+        raise HelperError(f"{tag!r} is not an image built on the machine ({BUILT_TAG.pattern})")
+    if _image_present(tag):
+        return
+    print(BUILT_STEP, flush=True)
+    made = (build or build_by_helper)(found.group(1))
+    if made != tag:
+        if BUILT_TAG.fullmatch(made) is None:
+            raise HelperError(f"{made!r} is not an image built on the machine")
+        lines[at] = f"BUILT_IMAGE={made}\n"
+        st = path.stat()
+        tmp = path.with_name(".env.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, st.st_mode & 0o777)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            if os.geteuid() == 0:
+                os.fchown(out.fileno(), st.st_uid, st.st_gid)
+            out.write("".join(lines))
+        os.replace(tmp, path)
+        print(f"the image of {found.group(1)} is {made} now: its build context changed since {tag}", flush=True)
+
+
 def run(argv: list[str]) -> int:
     """compose-helper <project> <action> [arguments]: the exit code of the action."""
     if len(argv) < 2:
@@ -2089,6 +2162,8 @@ def run(argv: list[str]) -> int:
         # Odoo drops the database and makes it again: there its role makes none, the database would be lost
         raise HelperError(f"{project} has its database on the cluster of a linked machine, where its role makes no "
                           f"database: {action} would drop it and not make it again")
+    if action in NEEDS_IMAGE:
+        built_image(project)
     if action == "link-filestore":
         return link_filestore(project, args, uid, groups)
     if action == "image":

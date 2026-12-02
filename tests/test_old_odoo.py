@@ -259,7 +259,7 @@ def test_openerp_61_s_image_and_database():
     assert "sha256sum -c -" in docker and "ARG PG_MAJOR=14" in docker and "python-psycopg2=2.6.2-1" in docker
     assert "sed -i 's/) WITH OIDS/) WITHOUT OIDS/'" in docker and "useradd -u 101 -g 101" in docker
     db61 = (OPENERP / "build" / "db61.sh").read_text()
-    assert "UPDATE ir_cron SET active = false;" in db61 and "'invalid', 1025" in db61
+    assert "UPDATE ir_cron SET active = false WHERE active;" in db61 and "'invalid', 1025" in db61
     assert 'ON_ERROR_STOP=1 -d "$1" -f "$work/dump.sql"' in db61 and "not a zip: nothing loaded" in db61
 
 

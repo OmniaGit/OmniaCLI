@@ -10,6 +10,10 @@
 #   db61 neutralize <database>
 #   db61 verify < backup.zip                       the zip loaded into a database of its own, neutralized,
 #                                                   read (OMNIACLI-VERIFY <json>), dropped
+#   db61 start                                     before OpenERP starts (the image's entrypoint): the
+#                                                   database of odoo.conf's db_name, when neutralized
+#                                                   (database.is_neutralized), its crons and mail servers
+#                                                   neutralized again; one that cannot be does not start
 #
 # The zip is made and read by the image's Python 2.7 (zipfile); dump.sql is pg_dump's plain SQL,
 # read back by psql with ON_ERROR_STOP: a dump that does not load whole leaves the job failed. A
@@ -20,6 +24,10 @@ export PGHOST="${PGHOST:-$HOST}" PGPORT="${PGPORT:-$PORT}" PGUSER="${PGUSER:-$US
 action="${1:-}"
 if [ "$action" = verify ]; then
     db="${OMNIACLI_VERIFY:-omniacli_verify_}$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+elif [ "$action" = start ]; then
+    db="$(sed -n 's/^db_name *= *//p' "${OPENERP_CONF:-/etc/odoo/odoo.conf}" | head -n 1)"
+    # no database named in odoo.conf: nothing kept neutralized
+    [ -n "$db" ] || exit 0
 else
     db="${2:-}"
 fi
@@ -29,17 +37,24 @@ esac
 work="$(mktemp -d /tmp/db61-XXXXXX)"
 trap 'rm -rf "$work"' EXIT
 
-neutralize() {
-    # one transaction: all of it or nothing (set -e does not stop a function called in a condition)
-    psql -X -q -v ON_ERROR_STOP=1 -d "$1" <<'SQL' || return 1
-BEGIN;
-UPDATE ir_cron SET active = false;
+crons_and_mail() {
+    # what an update of modules in OpenERP writes again from their data (crons active, mail servers): of
+    # neutralize, and of every start of a neutralized database
+    cat <<'SQL'
+UPDATE ir_cron SET active = false WHERE active;
 -- 6.1's mail servers have no active: each one sent to the staging's catcher instead (invalid:1025),
--- without its user and password, and the neutralization's server first of all
+-- without its user and password, and the neutralization's server first of all, once
 UPDATE ir_mail_server SET smtp_host = 'invalid', smtp_port = 1025, smtp_encryption = 'none',
     smtp_user = NULL, smtp_pass = NULL;
 INSERT INTO ir_mail_server (name, smtp_host, smtp_port, smtp_encryption, sequence, smtp_debug)
-VALUES ('neutralization - disable emails', 'invalid', 1025, 'none', 0, false);
+SELECT 'neutralization - disable emails', 'invalid', 1025, 'none', 0, false
+WHERE NOT EXISTS (SELECT 1 FROM ir_mail_server WHERE name = 'neutralization - disable emails');
+SQL
+}
+
+neutralize() {
+    # one transaction: all of it or nothing (set -e does not stop a function called in a condition)
+    { echo 'BEGIN;'; crons_and_mail; cat <<'SQL'; } | psql -X -q -v ON_ERROR_STOP=1 -d "$1" || return 1
 -- the credentials OpenERP 6.1 keeps of other services, where their module is installed (its addons,
 -- read 01/12/2026: no payment acquirer nor EDI in 6.1): the incoming mail servers (fetchmail), the
 -- Google account of the users (google_base_account), the servers base_synchro writes to, the PayPal
@@ -123,6 +138,13 @@ load)
 neutralize)
     neutralize "$db"
     ;;
+start)
+    [ "$(psql -X -At -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$db'")" = 1 ] || exit 0
+    flag="$(psql -X -At -d "$db" -c "SELECT value FROM ir_config_parameter WHERE key = 'database.is_neutralized'" 2>/dev/null || true)"
+    [ "$flag" = true ] || exit 0
+    { echo 'BEGIN;'; crons_and_mail; echo 'COMMIT;'; } | psql -X -q -v ON_ERROR_STOP=1 -d "$db"
+    echo "db61: $db is neutralized: its crons and mail servers neutralized again before OpenERP starts" >&2
+    ;;
 verify)
     cat > "$work/backup.zip"
     trap 'dropdb --if-exists "$db" >&2 2>&1; rm -rf "$work"' EXIT
@@ -134,6 +156,6 @@ verify)
         'last', (SELECT to_char(max(write_date), 'YYYY-MM-DD HH24:MI') FROM res_partner))")"
     ;;
 *)
-    echo "usage: db61 init|dump|load|neutralize|verify ..." >&2; exit 2
+    echo "usage: db61 init|dump|load|neutralize|verify|start ..." >&2; exit 2
     ;;
 esac

@@ -14,7 +14,9 @@
 #   psycopg1 module OpenERP 6.1 imports);
 # - PostgreSQL's client of the template's server (PG_MAJOR, from apt-archive.postgresql.org,
 #   the archive of stretch's packages): its pg_dump dumps that server, never a newer one.
-FROM debian:stretch-slim
+# the base by its digest (the manifest list of debian:stretch-slim, read 02/12/2026): the tag names the same
+# bytes on every machine
+FROM debian:stretch-slim@sha256:abaa313c7e1dfe16069a1a42fa254014780f165d4fd084844602edbe29915e70
 
 ARG OPENERP_URL=https://nightly.odoo.com/old/openerp-6.1/6.1.20140804/openerp-6.1-20140804-233536.tar.gz
 ARG OPENERP_SHA256=d7ca0b701f50827a260c2156f25d029b319c3392f35a578e07573941a8f3de29
@@ -67,7 +69,7 @@ RUN set -eux; \
         ': "${HOST:=db}" "${PORT:=5432}" "${USER:=odoo}" "${PASSWORD:=odoo}"' \
         'export PGHOST="${PGHOST:-$HOST}" PGPORT="${PGPORT:-$PORT}" PGUSER="${PGUSER:-$USER}" PGPASSWORD="${PGPASSWORD:-$PASSWORD}"' \
         'case "${1:-}" in' \
-        '  ""|openerp-server|odoo) [ $# -gt 0 ] && shift; exec /opt/openerp/openerp-server -c /etc/odoo/odoo.conf --db_host "$PGHOST" --db_port "$PGPORT" --db_user "$PGUSER" --db_password "$PGPASSWORD" "$@";;' \
+        '  ""|openerp-server|odoo) [ $# -gt 0 ] && shift; /usr/local/bin/db61 start || exit 1; exec /opt/openerp/openerp-server -c /etc/odoo/odoo.conf --db_host "$PGHOST" --db_port "$PGPORT" --db_user "$PGUSER" --db_password "$PGPASSWORD" "$@";;' \
         '  *) exec "$@";;' \
         'esac' > /entrypoint.sh; \
     chmod 755 /entrypoint.sh; \

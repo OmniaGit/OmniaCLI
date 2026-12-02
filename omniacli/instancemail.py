@@ -77,6 +77,11 @@ async def ask(instance, from_id: int) -> dict:
         code, out = await ops.capture([*cmd, "-X", "-At", "-q", "-v", "ON_ERROR_STOP=1", "-d", CONNECT,
                                        "-c", mail_query(from_id)],
                                       env=env, timeout=TIMEOUT)
+        if code and "failure_type" in out:
+            # Odoo 12 to 14: mail_mail has no failure_type; the same count with NULL for it, as pg-mail asks
+            code, out = await ops.capture([*cmd, "-X", "-At", "-q", "-v", "ON_ERROR_STOP=1", "-d", CONNECT,
+                                           "-c", mail_query(from_id, legacy=True)],
+                                          env=env, timeout=TIMEOUT)
     if code:
         answer(out)  # NoMail when it is that
         raise JobFailed(f"the mail of the database cannot be read: {out[-300:]}")

@@ -6597,7 +6597,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "storage_roots": settings.storage_roots, "storage_error": settings.storage_error,
                 "system_config": pluginstore.SYSTEM_CONFIG,
                 "roles": ACCESS_ROLES, "limits": WORKSPACE_LIMITS,
-                "templates": await asyncio.to_thread(template_rows),
+                "templates": await asyncio.to_thread(workspaceops.template_rows),
                 "templates_index": templatestore.index_url(settings.plugin_source)}
 
     @app.get("/workspaces")
@@ -6607,15 +6607,6 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         machine (?edit=<name>, ?new) for the machine's admins."""
         return _TEMPLATES.TemplateResponse(request, "workspaces.html",
                                            await workspaces_context(request, dict(request.query_params)))
-
-    def template_rows() -> list[dict]:
-        """The templates here: the package's and those downloaded, and which one is used."""
-        package = stacktemplates.available([workspacehelper.TEMPLATES])
-        downloaded = stacktemplates.available([templatestore.INSTALLED])
-        used = workspaceops.templates()
-        return [{"name": name, "label": used[name].label, "package": package[name].version if name in package else None,
-                 "downloaded": downloaded[name].version if name in downloaded else None,
-                 "used": used[name].version} for name in sorted(used)]
 
     @app.get("/api/templates/available", dependencies=[Depends(admin)])
     async def templates_available():

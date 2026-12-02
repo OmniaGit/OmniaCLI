@@ -140,6 +140,8 @@ def test_the_helper_builds_for_the_package_s_templates_only(root, monkeypatch, t
 
 def test_a_new_instance_runs_its_built_image(root, monkeypatch, tmp_path):  # noqa: F811
     shutil.copytree(OE, tmp_path / "templates" / "openerp-6.1")
+    # the job built it before (workspace-helper image): there
+    monkeypatch.setattr(workspacehelper, "_has_image", lambda tag: True)
     storage = root["storage"]
     workspacehelper.disk("acme", str(storage), "2")
     workspacehelper.limits("acme", "2", "4")

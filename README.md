@@ -2596,7 +2596,15 @@ is given; the Dockerfile pins OpenERP by its SHA-256 and the key of
 PostgreSQL's archive by its fingerprint; docker's classic builder runs its
 steps on a network of the workspaces' pool made for the build, so they go
 out under the workspaces' firewall (no address of the machine nor of its
-private networks), and the network is removed after.
+private networks), and the network is removed after, also when the build
+fails or its job is stopped (a build's networks left by a machine stopped
+meanwhile go at the next build); one build at a time, its network picked
+under the same lock as a creation's. The base is `debian:stretch-slim` by
+its digest. An image docker no longer has (reset, pruned, the instance moved
+to another machine) is built again, with the same step, before its
+containers are made (start, restart, restore, a staging, a move's arrival);
+a `build/` changed since (the package upgraded) gives the new tag, written
+in the project's `.env`.
 
 The image: Debian 9 from archive.debian.org, Python 2.7.13, OpenERP
 6.1-20140804 from nightly.odoo.com, psycopg2 2.6.2, the client 14.5 of
@@ -2609,7 +2617,11 @@ filestore: 6.1 keeps the attachments in the database), the check of a backup
 and the neutralization (crons off, every mail server sent to
 `invalid:1025`, the incoming mail servers off and their passwords emptied,
 the users' Google password, `base_synchro`'s servers, the companies' PayPal
-account; 6.1 has no payment acquirer nor EDI). What the panel does not do
+account; 6.1 has no payment acquirer nor EDI). A neutralized database
+(`database.is_neutralized`) has its crons and mail servers neutralized again
+at every start of OpenERP (`db61 start`, the image's entrypoint): an update
+of modules in OpenERP writes them again from their data; one that cannot be
+neutralized again does not start. What the panel does not do
 for it, each said on the instance's Overview with why, refused where asked
 and in its summary (REST, MCP): **Log in as…**, the admin's password and
 country at the creation, the Extended options, the update of the changed
