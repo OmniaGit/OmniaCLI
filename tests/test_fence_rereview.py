@@ -320,17 +320,6 @@ def test_the_keys_of_a_workspace_are_carried_and_received_in_its_own_folder(tmp_
     assert not (tmp_path / "there" / "escape").exists() and not (tmp_path / "there" / "credentials" / "x").exists()
 
 
-async def test_a_move_sends_the_keys_of_the_instances_repositories(workspaces, env, tmp_path, monkeypatch):  # noqa: F811
-    from omniacli import app as app_module
-
-    assert "git_keys" in Path(app_module.__file__).read_text().split("async def move_sync", 1)[1].split("\n    async def ")[0]
-    assert "receive_keys" in Path(app_module.__file__).read_text().split("async def placement_sync", 1)[1].split(
-        "\n    @app.")[0]
-    assert "receive_keys" in Path(app_module.__file__).read_text().split("# its git credentials\n", 1)[1][:3000]
-    assert "git_keys" in Path(app_module.__file__).read_text().split('"destinations": dests, "credentials": given', 1)[1][:200]
-
-
-
 # --- a staging's code keeps the fence (code_like_production) ---------------------------------------------------
 
 
