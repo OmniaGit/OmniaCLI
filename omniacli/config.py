@@ -84,11 +84,13 @@ class Repository:
         return [*git_command(options), *args]
 
 
-# the -c options a fenced git command starts with (a repository a token added, its clone included): none of the
-# machine's credential helpers, https only (no ssh with the machine's keys, no git:// nor http://, a submodule's
-# included); a local path only when named on the command itself (protocol.file.allow=user: never a submodule's)
+# the -c options a fenced git command starts with (a workspace's repository, a token's, its clone included): none
+# of the machine's credential helpers, https only (no ssh but with the workspace's own keys, no git:// nor http://,
+# a submodule's included), and never a local path: a remote set to a folder (another customer's clone) is refused
+# too, since protocol.file.allow=user lets a configured remote through. The only fetch from a folder, the staging's
+# from its production's clone, names it with ops.LOCAL_FETCH
 GIT_FENCE = ("-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
-             "-c", "protocol.file.allow=user")
+             "-c", "protocol.file.allow=never")
 # what a fenced git command takes from its environment: nothing of the machine's git configuration nor its askpass
 _FENCE_UNSET = ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS",
                 "GIT_CONFIG_COUNT", "XDG_CONFIG_HOME")

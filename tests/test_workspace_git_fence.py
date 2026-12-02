@@ -106,7 +106,7 @@ async def test_an_existing_ssh_repository_keeps_its_deploy_key_after_the_update(
     assert gitcredentials.keys_for(settings, "beta-x", SSH_URL) == []
     settings.workspaces["beta"].members["eva"] = "admin"
     made = (await client.post("/api/workspaces/beta/git-key", headers=post_as("eva"), json={"url": SSH_URL})).json()
-    assert made.get("kind") == "deploy" and made["shared"] == [], made
+    assert made.get("kind") == "deploy" and made["shared"] == {}, made
     beta_key = gitcredentials.deploy_key(settings.credentials_file, SSH_URL, "beta")
     assert beta_key.is_file() and beta_key != by_address
     gitcredentials.bind(settings)
@@ -137,9 +137,9 @@ async def test_a_deploy_key_two_workspaces_use_is_shared_by_them_only(workspaces
         assert gitcredentials.keys_for(settings, server, other_url)[0] == legacy
     settings.workspaces["zeta"] = dataclasses.replace(settings.workspaces["beta"], name="zeta", servers=["zeta-x"])
     assert gitcredentials.keys_for(settings, "zeta-x", other_url) == []
-    # the panel says it is shared, and with whom
+    # the panel says it is shared, with how many; the names of the others to the machine's admins only
     shown = (await client.post("/api/workspaces/acme/git-key", headers=post_as("mario"), json={"url": other_url})).json()
-    assert shown["public_key"].startswith("ssh-ed25519 AAAA shared") and shown["shared"] == ["acme", "beta"], shown
+    assert shown["public_key"].startswith("ssh-ed25519 AAAA shared") and shown["shared"] == {"others": 1}, shown
 
 
 async def test_the_dialog_over_ssh_needs_the_workspaces_own_key(instance, client):  # noqa: F811
@@ -224,8 +224,8 @@ def test_the_hint_reads_in_italian():
     from pathlib import Path
 
     italian = json.loads((Path(__file__).parent.parent / "omniacli" / "i18n" / "it" / "python.json").read_text())
-    found = [v for k, v in italian.items() if k.startswith(HINT)]
-    assert found and found[0].startswith("questo repository usava le credenziali della macchina: salva le "
+    found = [v for k, v in italian.items() if HINT in k]
+    assert found and found[0].startswith("{reason} — questo repository usava le credenziali della macchina: salva le "
                                          "credenziali git del workspace"), found
     assert "Servizi esterni › Credenziali git" in found[0]
 

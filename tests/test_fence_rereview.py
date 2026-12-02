@@ -7,6 +7,7 @@ known_hosts per workspace, the keys carried by a handover and a move, a staging'
 
 import dataclasses
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from .test_app import AUTH, HOST, client, wait_job  # noqa: F401
 from .test_archive_import import TEMPLATE, make_archive
 from .test_catalog_sources import _uploaded, gh, pushes  # noqa: F401
 from .test_github import TOKEN
+from .test_handover import customer, provider  # noqa: F401
+from .test_handover_switch import FAR, switch, to_ready  # noqa: F401
 from .test_module_upload import uploads  # noqa: F401
 from .test_modules_catalog import modules  # noqa: F401
 from .test_workspace_repositories import instance  # noqa: F401
@@ -109,14 +112,14 @@ def archives(workspaces, env, monkeypatch, tmp_path):  # noqa: F811
     return tmp_path / "storage"
 
 
-async def _from_archive(client, tmp_path, row):
-    path = tmp_path / "archive_x.zip"
+async def _from_archive(client, tmp_path, row, n=0):
+    path = tmp_path / f"archive_x{n}.zip"
     make_archive(path, "c" * 40, row=row)
     resp = await client.post(f"/api/workspaces/acme/archives/upload?name={path.name}",
                              headers={**post_as("mario"), "Content-Type": "application/zip"}, content=path.read_bytes())
     assert resp.status_code == 200, resp.text
     resp = await client.post("/api/workspaces/acme/instances/from-archive", headers=post_as("mario"),
-                             json={"instance": "moved", "archive": "upload/archive_x.zip"})
+                             json={"instance": f"moved{n or ''}", "archive": f"upload/{path.name}"})
     return await wait_job(client, resp.json()["job"])
 
 
@@ -137,8 +140,8 @@ async def test_an_archive_never_names_a_folder_outside_the_instance(archives, cl
     job = await _from_archive(client, tmp_path, {"name": "../../../victim"})
     assert job["status"] == "failed", job
     assert (victim / "keep.txt").read_text() == "another customer's code\n"
-    for bad in ({"branch": "--upload-pack=x"}, {"commit": "--hard"}):
-        job = await _from_archive(client, tmp_path, bad)
+    for n, bad in enumerate(({"branch": "--upload-pack=x"}, {"commit": "--hard"}), 1):
+        job = await _from_archive(client, tmp_path, bad, n)
         assert job["status"] == "failed", (bad, job)
 
 
@@ -154,10 +157,11 @@ def test_the_fence_never_reads_a_local_path_but_the_staging_fetch_that_names_one
     sh("git", "init", "-q", "-b", "main", str(mine))
     sh("git", "remote", "add", "origin", str(source), cwd=mine)
     repo = Repository("mine", mine, "main", git_options=GIT_FENCE)
-    done = subprocess.run(repo.git("fetch", "origin"), cwd=mine, capture_output=True, text=True)
+    env = {**os.environ, "LC_ALL": "C"}
+    done = subprocess.run(repo.git("fetch", "origin"), cwd=mine, capture_output=True, text=True, env=env)
     assert done.returncode != 0 and "not allowed" in done.stderr, done.stderr
     done = subprocess.run(repo.git(*ops.LOCAL_FETCH, str(source), "+HEAD:refs/x"), cwd=mine, capture_output=True,
-                          text=True)
+                          text=True, env=env)
     assert done.returncode == 0, done.stderr
 
 
@@ -300,6 +304,7 @@ def test_the_keys_of_a_workspace_are_carried_and_received_in_its_own_folder(tmp_
         path.write_text(f"private of {path.name}\n")
         path.with_name(path.name + ".pub").write_text(f"public of {path.name}\n")
     legacy = gitcredentials.deploy_key(here, "git@github.com:shared/x.git")
+    legacy.parent.mkdir(parents=True)
     legacy.write_text("private legacy\n")
     gitcredentials.write_owners(here, {legacy.name: ["acme"]})
     other = gitcredentials.deploy_key(here, "git@github.com:beta/y.git", "beta")
@@ -340,3 +345,26 @@ async def test_a_staging_rebuilt_with_its_code_keeps_the_fence(two, acme, env): 
     job = await wait_job(two, resp.json()["job"])
     assert job["status"] == "success", job["lines"]
     assert all(r.get("fenced") is True for r in server_repositories(settings, name)), server_repositories(settings, name)
+
+
+async def test_a_handover_carries_the_workspaces_keys(switch, provider, env):  # noqa: F811
+    """The provider's keys of acme (its account key, a deploy key) arrive in the customer's folder of acme-in;
+    another workspace's never."""
+    here = env["settings"].credentials_file
+    account = gitcredentials.git_key(here, "acme")
+    own = gitcredentials.deploy_key(here, SSH_URL, "acme")
+    own.parent.mkdir(parents=True, exist_ok=True)
+    for path in (account, own):
+        path.write_text(f"private of {path.name}\n")
+    other = gitcredentials.deploy_key(here, SSH_URL, "beta")
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_text("beta's\n")
+    async with switch as c:
+        hid = await to_ready(provider, env, c)
+        resp = await c.post(f"/api/handover/{hid}/switch", headers=FAR, json={"confirm": "acme-in"})
+        job = await wait_job(c, resp.json()["job"])
+        assert job["status"] == "success", job["lines"]
+    far = provider.far_settings.credentials_file
+    assert gitcredentials.git_key(far, "acme-in").read_text() == f"private of {account.name}\n"
+    assert gitcredentials.deploy_key(far, SSH_URL, "acme-in").read_text() == f"private of {own.name}\n"
+    assert not gitcredentials.deploy_key(far, SSH_URL, "beta").exists()

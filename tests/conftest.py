@@ -397,3 +397,16 @@ def pytest_runtest_protocol(item, nextitem):
         yield
     finally:
         timer.cancel()
+
+
+@pytest.fixture
+def local_remotes(monkeypatch):
+    """The fixtures' working copies have local bare repositories as their remotes; on a workspace's server the
+    fence (config.GIT_FENCE) refuses a local path, which a real workspace's repository never has (its address is
+    https or ssh, workspaceops.check_repository). For the tests that are about something else (a branch switch, a
+    deploy) on those copies: the fence with local paths allowed, everything else of it as it is."""
+    from omniacli import gitcredentials, ops
+
+    fence = tuple("protocol.file.allow=always" if o == "protocol.file.allow=never" else o for o in config.GIT_FENCE)
+    for module in (config, gitcredentials, ops):
+        monkeypatch.setattr(module, "GIT_FENCE", fence)

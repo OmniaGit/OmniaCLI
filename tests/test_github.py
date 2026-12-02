@@ -354,6 +354,7 @@ async def test_the_webhook_follows_the_ci_and_a_production_never_moves(client, e
 
 
 @pytest.mark.parametrize("answers", [True, False, "workspace"])
+@pytest.mark.usefixtures("local_remotes")
 async def test_a_deleted_instance_takes_its_webhook_away(instance, client, env, fake, monkeypatch, tmp_path, answers):
     """23/11/2026: a staging deleted with its CI on left its webhook on GitHub
     and its record in github-hooks.json. Its deletion runs the sync of the CI

@@ -295,16 +295,24 @@ _NO_CREDENTIALS = ("could not read Username", "could not read Password", "Authen
                    "Could not read from remote repository", "Repository not found", "transport 'ssh' not allowed")
 
 
-def fenced_failure(repo: Repository, lines: list[str]) -> str | None:
-    """The words of a fenced git command of repo that failed for want of credentials (lines: its output), saying
-    where the workspace's own go; None for any other failure, or a repository that is not fenced."""
+LOCAL_FETCH = ("-c", "protocol.file.allow=always", "fetch", "--no-recurse-submodules")
+"""A fetch from a folder named on the command (a staging's from its production's clone): the only local path a
+fenced git command reads (config.GIT_FENCE), its submodules not fetched from where their own addresses say."""
+
+
+def fenced_failure(repo: Repository, lines: list[str], said: str | None = None) -> str | None:
+    """The words of a fenced git command of repo that failed for want of credentials (lines: its output; said: what
+    git_failure made of it): the reason first, then where the workspace's own credentials go; None for any other
+    failure, or a repository that is not fenced. It may be the machine's credentials it used, or another cause
+    (a wrong address): the reason says which."""
     if not (repo.fenced or tuple(repo.git_options[:len(GIT_FENCE)]) == GIT_FENCE):
         return None
-    text = "\n".join(lines)
-    if not any(sign in text for sign in _NO_CREDENTIALS):
+    signs = [re.sub(r"^\d\d:\d\d:\d\d\s+", "", line).strip() for line in lines
+             if any(sign in line for sign in _NO_CREDENTIALS)]
+    if not signs:
         return None
-    return (f"this repository used the machine's credentials: save the workspace's git credentials (the workspace's "
-            f"page › External services › Git credentials) ({repo.name})")
+    return (f"{said or signs[-1]} — this repository used the machine's credentials: save the workspace's git "
+            f"credentials (the workspace's page › External services › Git credentials) ({repo.name})")
 
 
 # the choice of the package among the repositories (a repository named so would be taken for it)
@@ -380,10 +388,9 @@ async def pull(job: Job, instance: Instance, only: set[str] | None = None) -> bo
         except JobFailed:
             code, url = await capture(["git", "remote", "get-url", repo.remote], cwd=repo.path)
             said = git_failure(url.strip() if code == 0 else "", job.lines[first:])
-            hint = fenced_failure(repo, job.lines[first:])
+            # the reason first, then where the workspace's own credentials go
+            hint = fenced_failure(repo, job.lines[first:], said)
             if hint is not None:
-                if said:
-                    job.log(said)
                 raise JobFailed(hint) from None
             if said is None:
                 raise
