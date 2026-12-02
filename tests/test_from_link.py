@@ -143,6 +143,26 @@ async def test_load_only(here, env):
     assert any("only the database is loaded" in line for line in job["lines"])
 
 
+@pytest.mark.parametrize("state, paused", [("active", True), ("inactive", False)])
+async def test_load_only_neutralized_pauses_a_running_odoo(here, env, monkeypatch, state, paused):
+    """A systemd Odoo running: stopped during the neutralized load (loaded, then neutralized: never served in
+    between) and started again; one stopped stays so."""
+    from omniacli import odoo as odoo_plugin
+
+    async def service_state(instance):
+        return state
+    monkeypatch.setattr(odoo_plugin, "service_state", service_state, raising=False)
+    resp = await here.post(URL, headers=as_user("dev", post=True), json={"neutralize": True, "load_only": True})
+    job = await wait(here, resp.json()["job"])
+    assert job["status"] == "success", job
+    done = calls(env)
+    if paused:
+        assert done[0].startswith("backup ") and done[1] == "stop odoo-test" and done[2].startswith("restore ")
+        assert done[3] == "start odoo-test" and len(done) == 4
+    else:
+        assert done[0].startswith("backup ") and done[1].startswith("restore ") and len(done) == 2
+
+
 async def test_passwords_need_the_odoo_version(here, env):
     resp = await here.post(URL, headers=as_user("dev", post=True), json={"reset_passwords": True})
     job = await wait(here, resp.json()["job"])
