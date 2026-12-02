@@ -423,6 +423,10 @@ def _fenced(creds: dict, store: Path | None) -> tuple[str, ...]:
 # who may use each deploy key made before keys were a workspace's (credentials/deploy-keys/<name>): written once, the
 # first time OmniaCLI meets the key after the update, never widened afterwards
 DEPLOY_OWNERS = "owners.yaml"
+# written with the first DEPLOY_OWNERS: the adoption was made; DEPLOY_OWNERS gone afterwards is not a first one
+ADOPTED = ".adopted"
+# the file of the workspaces that waited for a key (acf8226 and before): taken away at the start, never read
+PENDING_OF_BEFORE = "owners-pending.yaml"
 
 
 def _read_owners(credentials_file: Path, name: str = DEPLOY_OWNERS) -> dict[str, list[str]] | None:
@@ -496,6 +500,12 @@ def adopt_deploy_keys(settings, addresses: dict[str, tuple[str, set]], unread: s
             _logger.warning("%s cannot be read: no deploy key kept by address is given until it is mended",
                             folder / DEPLOY_OWNERS)
             return
+        if not (folder / DEPLOY_OWNERS).exists() and _adopted_already(settings.credentials_file):
+            # the adoption was made (its sentinel, or the workspaces' own key folders of an install of before it):
+            # a DEPLOY_OWNERS gone is never a first one, which would give the keys again
+            _logger.warning("%s is missing after the adoption: no deploy key kept by address is given until it is "
+                            "put back", folder / DEPLOY_OWNERS)
+            return
         changed = False
         for key in sorted(folder.iterdir()):
             if not key.is_file() or key.name.startswith(".") or key.suffix or key.name in owners:
@@ -505,6 +515,29 @@ def adopt_deploy_keys(settings, addresses: dict[str, tuple[str, set]], unread: s
             changed = True
         if changed:
             write_owners(settings.credentials_file, owners)
+            _write_atomic(folder / ADOPTED, time.strftime("%Y-%m-%d %H:%M:%S\n"))
+
+
+def _adopted_already(credentials_file: Path) -> bool:
+    """The adoption of the keys kept by address was made: its sentinel, or (an install of acf8226 or before, which
+    wrote none) a folder of a workspace's own keys."""
+    if (store_dir(credentials_file) / DEPLOY_KEYS / ADOPTED).exists():
+        return True
+    folder = store_dir(credentials_file) / WORKSPACE_KEYS
+    return folder.is_dir() and any(p.is_dir() and not p.name.startswith(".") for p in folder.iterdir())
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 ASIDE = ".deleted-"
@@ -542,19 +575,55 @@ ASIDE_DAYS = 1
 # a deleted: scope (a workspace deleted, its credentials kept for the sync of its webhooks) older than this goes
 DELETED_SCOPE_DAYS = 30
 _DELETED_SCOPE = re.compile(r"deleted:.+\.(\d{14})")
+_ASIDE_NAME = re.compile(rf"{re.escape(ASIDE)}.+-(\d{{14}})")
+
+
+def _stamp_time(stamp: str) -> float | None:
+    try:
+        return time.mktime(time.strptime(stamp, "%Y%m%d%H%M%S"))
+    except (ValueError, OverflowError):
+        return None
 
 
 def sweep(credentials_file: Path, now: float | None = None) -> list[str]:
-    """At the start: the folders aside older than ASIDE_DAYS removed, the deleted: scopes older than
-    DELETED_SCOPE_DAYS dropped (none of them read by a server), each said in the log. What went."""
+    """At the start: the folders aside older than ASIDE_DAYS (by the stamp in their name) removed, the deleted:
+    scopes older than DELETED_SCOPE_DAYS dropped (none of them read by a server), an owners-pending.yaml of before
+    taken away, each said in the log; what cannot be done is said too, and never stops the start. What went."""
     now = time.time() if now is None else now
     gone: list[str] = []
     folder = store_dir(credentials_file) / WORKSPACE_KEYS
-    for path in sorted(folder.iterdir()) if folder.is_dir() else ():
-        if path.name.startswith(ASIDE) and path.is_dir() and now - path.stat().st_mtime > ASIDE_DAYS * 86400:
-            shutil.rmtree(path)
-            _logger.info("the keys aside of a workspace deleted, %s, removed: its removal had not ended", path)
-            gone.append(str(path))
+    try:
+        entries = sorted(folder.iterdir()) if folder.is_dir() else []
+    except OSError as exc:
+        _logger.warning("the folders aside in %s cannot be read: %s", folder, exc)
+        entries = []
+    for path in entries:
+        found = _ASIDE_NAME.fullmatch(path.name)
+        if not found:
+            continue
+        made = _stamp_time(found[1])
+        if made is None or now - made <= ASIDE_DAYS * 86400:
+            continue
+        try:
+            if path.is_symlink():
+                _logger.warning("%s is a symbolic link, not a folder aside: left as it is", path)
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+                _logger.info("the keys aside of a workspace deleted, %s, removed: its removal had not ended", path)
+                gone.append(str(path))
+        except OSError as exc:
+            _logger.warning("the keys aside %s could not be removed: %s", path, exc)
+    pending = store_dir(credentials_file) / DEPLOY_KEYS / PENDING_OF_BEFORE
+    try:
+        if pending.is_file():
+            said = pending.read_text(encoding="utf-8", errors="replace")
+            pending.unlink()
+            _logger.info("%s of before taken away; the workspaces that waited there get no key kept by address: "
+                         "%s", pending, said.strip() or "none")
+            gone.append(str(pending))
+    except OSError as exc:
+        _logger.warning("%s could not be taken away: %s", pending, exc)
     try:
         creds = load(credentials_file)
     except CredentialError:
@@ -562,15 +631,15 @@ def sweep(credentials_file: Path, now: float | None = None) -> list[str]:
     old = []
     for scope in creds:
         found = _DELETED_SCOPE.fullmatch(scope)
-        if found:
-            try:
-                made = time.mktime(time.strptime(found[1], "%Y%m%d%H%M%S"))
-            except ValueError:
-                continue
-            if now - made > DELETED_SCOPE_DAYS * 86400:
-                old.append(scope)
+        made = _stamp_time(found[1]) if found else None
+        if made is not None and now - made > DELETED_SCOPE_DAYS * 86400:
+            old.append(scope)
     if old:
-        save(credentials_file, {k: v for k, v in creds.items() if k not in old})
+        try:
+            save(credentials_file, {k: v for k, v in creds.items() if k not in old})
+        except OSError as exc:
+            _logger.warning("the git credentials of workspaces deleted could not be dropped: %s", exc)
+            return gone
         for scope in old:
             _logger.info("the git credentials %s of a workspace deleted dropped after %d days", scope,
                          DELETED_SCOPE_DAYS)

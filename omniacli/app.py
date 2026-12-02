@@ -751,8 +751,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     deploys_folder = deploys.folder_of(settings)
     jobs.watchers.append(deploys.Recorder(deploys_folder, instance_of_key))
     if settings.credentials_file is not None:
-        # what a workspace deleted put aside and its removal did not finish, a deleted: scope past its days
-        gitcredentials.sweep(settings.credentials_file)
+        # what a workspace deleted put aside and its removal did not finish, a deleted: scope past its days; never
+        # a reason for this panel not to start (each entry says its own failure in the log)
+        try:
+            gitcredentials.sweep(settings.credentials_file)
+        except Exception:  # noqa: BLE001 - said, not fatal: the start goes on
+            _logger.exception("the sweep of the git keys and credentials put aside failed")
     gitcredentials.bind(settings)
     updater = AutoUpdater(settings, jobs)
     async def workspace_networks() -> dict[str, list[str]]:
@@ -5424,6 +5428,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"url": f"{base}{loginas.LOGIN_PATH}?t={token}", "login": made.get("login"),
                 "seconds": loginas.TOKEN_SECONDS}
 
+    def over_fenced_folders(parsed, original) -> bool:
+        """A repository of parsed is, or sits in, a repository's folder of a server that is fenced or a workspace's
+        (another than original, the server it replaces)."""
+        roots = [repo.path.resolve() for key, srv in settings.servers.items()
+                 if key != original and (srv.fenced or settings.workspace_of(key))
+                 for inst in srv.instances.values() for repo in inst.repositories]
+        for inst in parsed.instances.values():
+            for repo in inst.repositories:
+                path = repo.path.resolve()
+                if any(path == root or root in path.parents for root in roots):
+                    return True
+        return False
+
     @app.post("/api/servers/save", dependencies=[Depends(admin)])
     async def config_save(request: Request, payload: dict = Body(...)):
         original = payload.get("original") or None
@@ -5458,6 +5475,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         repo.fenced = was.get(repo.name, False)
                 if before.fenced:
                     mark_fenced(parsed)
+            # a server over the folders of a fenced server or of a workspace's (a clone, «Clone of»): fenced too, its
+            # git never the machine's over a customer's working copies
+            if not parsed.fenced and over_fenced_folders(parsed, original):
+                mark_fenced(parsed)
             if parsed.production is not None and parsed.production.auto_update.enabled \
                     and name not in stagings.load(stagings_file):
                 return refuse(BY_HAND)
