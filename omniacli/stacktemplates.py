@@ -89,7 +89,8 @@ TOP_KEYS = {"name", "services", "networks"}
 NETWORKS = {"default": {"ipam": {"config": [{"subnet": "${SUBNET}"}]}}}
 SERVICE_KEYS = {"image", "restart", "depends_on", "ports", "environment", "volumes", "healthcheck",
                 "logging", "command", "user", "working_dir", "labels", "stop_grace_period", "cgroup_parent",
-                "security_opt", "cap_drop", "cap_add", "pids_limit", "read_only", "tmpfs", "profiles", "networks"}
+                "security_opt", "cap_drop", "cap_add", "pids_limit", "read_only", "tmpfs", "profiles", "networks",
+                "pull_policy"}
 # a service that runs only when its profile is on (COMPOSE_PROFILES in .env,
 # written by the helper); its networks: the project's one, with other names
 # in it at most (a DNS name of the project's network opens nothing)
@@ -523,6 +524,8 @@ def check_compose(template: Template) -> list[str]:
             found.append(f"{where}: not a mapping")
             continue
         found += [f"{where}.{key}: not allowed" for key in svc if key not in SERVICE_KEYS]
+        if "pull_policy" in svc and svc["pull_policy"] != "never":
+            found.append(f"{where}.pull_policy: never only (an image built on the machine)")
         if svc.get("cgroup_parent") != CGROUP_PARENT:
             found.append(f"{where}.cgroup_parent: must be {CGROUP_PARENT} (the workspace's CPU and memory)")
         if svc.get("security_opt") != SECURITY_OPT:

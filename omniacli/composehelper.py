@@ -258,6 +258,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -2130,6 +2131,19 @@ def package_tag(template: str) -> str | None:
         return None
 
 
+def built_tag(project: Path) -> str | None:
+    """The BUILT_IMAGE of the project's .env, or None."""
+    try:
+        text = (Path(project) / ".env").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "BUILT_IMAGE":
+            return value.strip()
+    return None
+
+
 def built_image(project: Path, build=None, long_lived: bool = True) -> None:
     """The image built on the machine the project's .env names: for a container that stays (long_lived), the image
     of the package's build context of now, built when docker has it not (build: the template's name to its tag; the
@@ -2165,13 +2179,18 @@ def built_image(project: Path, build=None, long_lived: bool = True) -> None:
             raise HelperError(f"{made!r} is not an image built on the machine")
         lines[at] = f"BUILT_IMAGE={made}\n"
         st = path.stat()
-        tmp = path.with_name(".env.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, st.st_mode & 0o777)
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            if os.geteuid() == 0:
-                os.fchown(out.fileno(), st.st_uid, st.st_gid)
-            out.write("".join(lines))
-        os.replace(tmp, path)
+        # a file of its own (O_EXCL: no link followed, no name shared with another start at the same time)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".env.", suffix=".new")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                os.fchmod(out.fileno(), st.st_mode & 0o777)
+                if os.geteuid() == 0:
+                    os.fchown(out.fileno(), st.st_uid, st.st_gid)
+                out.write("".join(lines))
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         print(f"the image of {found.group(1)} is {made} now: its build context changed since {tag}", flush=True)
 
 
@@ -2190,6 +2209,9 @@ def run(argv: list[str]) -> int:
         # Odoo drops the database and makes it again: there its role makes none, the database would be lost
         raise HelperError(f"{project} has its database on the cluster of a linked machine, where its role makes no "
                           f"database: {action} would drop it and not make it again")
+    if action == "pull" and built_tag(project):
+        # pull_policy: never in its compose.yaml too; a registry may have an image of the same name
+        raise HelperError(f"{project.name}'s image is built on this machine: it is not pulled")
     if action in NEEDS_IMAGE:
         built_image(project, long_lived=action in BUILDS_IMAGE)
     if action == "link-filestore":

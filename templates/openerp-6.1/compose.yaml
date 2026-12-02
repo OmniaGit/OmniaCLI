@@ -31,6 +31,8 @@ networks:
 services:
   odoo:
     image: ${BUILT_IMAGE}
+    # built on this machine (workspace-helper image): never asked of a registry, where another may have its name
+    pull_policy: never
     restart: unless-stopped
     read_only: true
     security_opt:

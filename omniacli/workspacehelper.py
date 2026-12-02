@@ -4333,11 +4333,38 @@ def _meta(folder: Path) -> dict:
     return meta
 
 
+# docker compose's options that take a value (up, run, create), before the services named
+_DC_VALUED = frozenset({"--timeout", "-t", "--pull", "--wait-timeout", "--scale", "--exit-code-from", "--attach",
+                        "--no-attach", "--entrypoint", "-e", "--env", "-u", "--user", "-w", "--workdir", "-v",
+                        "--volume", "-p", "--publish", "--name", "-l", "--label"})
+
+
+def _database_only(args: tuple[str, ...]) -> bool:
+    """docker compose up/run/create naming the database service alone: no container of Odoo, no image of it."""
+    named, skip = [], False
+    for arg in args[1:]:
+        if skip:
+            skip = False
+        elif arg in _DC_VALUED:
+            skip = True
+        elif not arg.startswith("-"):
+            named.append(arg)
+            if args[0] != "up":
+                break  # run, create: the service, then its command
+    return bool(named) and set(named) <= {"db"}
+
+
 def _dc(project: Path, *args: str, input=None, stdout=None, check: bool = True,
         timeout: float | None = None) -> subprocess.CompletedProcess:
-    if args and args[0] in composehelper.MAKES_CONTAINERS:
+    if args and args[0] in composehelper.MAKES_CONTAINERS and not _database_only(args):
         # an image built on the machine docker has not (reset, the instance moved here): built again first
-        composehelper.built_image(project, build=lambda template: image(template)["image"])
+        try:
+            composehelper.built_image(project, build=lambda template: image(template)["image"])
+        except HelperError as exc:
+            if check:
+                raise
+            # a clean-up (check=False, in an except): its up runs all the same, the error it handles stays the one
+            print(f"workspace-helper: {exc}", file=sys.stderr, flush=True)
     text = stdout is None and not isinstance(input, bytes)
     done = subprocess.run(composehelper.compose(project, *args), env=ENV, cwd=project, input=input, timeout=timeout,
                           stdout=stdout if stdout is not None else subprocess.PIPE, stderr=subprocess.PIPE, text=text)

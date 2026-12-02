@@ -679,8 +679,15 @@ class DockerPlugin(ServicePlugin):
         if not neutralize:
             job.log("WARNING: not neutralized: the copy keeps the scheduled actions and outgoing mail "
                     "servers of the backup")
+        # a neutralized load is the dump loaded, then neutralized: its Odoo never serves (nor runs the crons of)
+        # the copy in between, also when only the database is loaded
+        paused = load_only and neutralize
         if load_only:
-            job.log(f"--- only the database is loaded: {instance.key} is not stopped, updated or restarted")
+            job.log(f"--- only the database is loaded: {instance.key} is not updated or restarted"
+                    + (f"; {opts.odoo_service} stopped during the load, until the copy is neutralized" if paused
+                       else ", nor stopped"))
+            if paused:
+                await _helper(job, instance, "stop-service", opts.odoo_service, timeout=HELPER_TIMEOUT)
         else:
             await stop(job, instance)
         job.log(f"--- restore {backup_zip.name} into database {opts.database}"
@@ -689,6 +696,8 @@ class DockerPlugin(ServicePlugin):
             # in a container of its own, which starts the database it needs
             await _helper(job, instance, "load", opts.odoo_service, opts.database,
                           *(["--neutralize"] if neutralize else []), stdin=backup_zip)
+            if paused:
+                await start(job, instance)
             if not load_only:
                 await self._update_changed(job, instance, force=True)
         except JobFailed:

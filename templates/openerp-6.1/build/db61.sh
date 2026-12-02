@@ -140,26 +140,35 @@ neutralize)
     ;;
 start)
     # closed when it cannot tell: the database server answering (its container may be starting: a few tries),
-    # then whether the database is neutralized; only a database psql says is not there (init makes it) starts
+    # then whether the database is neutralized; only a database psql says is not there (init makes it), or not
+    # initialized yet, or not neutralized, starts. An answer is psql's output alone, exactly one of those it may
+    # give (a WARNING of the server goes to $errors, never into it); any other is refused.
+    errors="$work/start.err"
     tries=0
-    until exists="$(psql -X -At -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$db'" 2>&1)"; do
+    until exists="$(psql -X -At -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$db'" 2>"$errors")"; do
         tries=$((tries + 1))
         if [ "$tries" -ge "${DB61_START_TRIES:-30}" ]; then
-            echo "db61: the database server did not answer ($exists): OpenERP not started, $db may be neutralized" >&2
+            echo "db61: the database server did not answer ($(tail -n 1 "$errors")): OpenERP not started, $db may be neutralized" >&2
             exit 1
         fi
         sleep "${DB61_START_WAIT:-2}"
     done
-    [ "$exists" = 1 ] || exit 0
-    # the key there is a neutralized database, whatever its value (cron_guard.py)
-    if ! flag="$(psql -X -At -d "$db" -c "SELECT 1 FROM ir_config_parameter WHERE key = 'database.is_neutralized'" 2>&1)"; then
-        case "$flag" in
-        *'relation "ir_config_parameter" does not exist'*) exit 0;;
-        esac
-        echo "db61: $db did not say whether it is neutralized ($flag): OpenERP not started" >&2
+    case "$exists" in
+    "") exit 0;;
+    1) ;;
+    *) echo "db61: the database server answered '$exists' for $db: OpenERP not started" >&2; exit 1;;
+    esac
+    # one query, three answers, in no language of the server's: none (not initialized yet), yes (the key there,
+    # whatever its value, as cron_guard.py), no
+    if ! state="$(psql -X -At -d "$db" -c "SELECT CASE WHEN to_regclass('ir_config_parameter') IS NULL THEN 'none' WHEN EXISTS (SELECT 1 FROM ir_config_parameter WHERE key = 'database.is_neutralized') THEN 'yes' ELSE 'no' END" 2>"$errors")"; then
+        echo "db61: $db did not say whether it is neutralized ($(tail -n 1 "$errors")): OpenERP not started" >&2
         exit 1
     fi
-    [ "$flag" = 1 ] || exit 0
+    case "$state" in
+    none|no) exit 0;;
+    yes) ;;
+    *) echo "db61: $db answered '$state' to whether it is neutralized: OpenERP not started" >&2; exit 1;;
+    esac
     { echo 'BEGIN;'; crons_and_mail; echo 'COMMIT;'; } | psql -X -q -v ON_ERROR_STOP=1 -d "$db"
     echo "db61: $db is neutralized: its crons and mail servers neutralized again before OpenERP starts" >&2
     ;;
