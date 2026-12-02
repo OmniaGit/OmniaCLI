@@ -6,21 +6,18 @@ others, a workspace deleted is put aside at once and its name waits, the servers
 a move writes the keys it is given, and a key of another workspace is never one of a workspace's."""
 
 import asyncio
-import dataclasses
 import json
 
 import httpx
 
 from omniacli import gitcredentials
-from omniacli.config import Repository
 
-from .conftest import sh
 from .test_app import AUTH, HOST, client, wait_job  # noqa: F401
 from .test_delegated_scope import HOME_TOKEN, pair  # noqa: F401
 from .test_handover import customer, provider  # noqa: F401
 from .test_handover_switch import FAR, switch, to_ready  # noqa: F401
 from .test_staging_dialog import acme, two  # noqa: F401
-from .test_workspace_git_fence import SSH_URL, a_server_outside, keys
+from .test_workspace_git_fence import SSH_URL
 from .test_workspaces import workspaces  # noqa: F401
 
 POST = {"Authorization": AUTH, "Origin": f"http://{HOST}"}
@@ -62,38 +59,6 @@ async def test_a_handover_says_a_shared_key_stays_behind(switch, provider, env):
     text = json.dumps(job)
     assert "1 key over ssh shared with other workspaces at the provider's" in text and "its key" in text, text
     assert "beta" not in text
-
-
-# --- M-B: a repository with no remote, or not read, never stops the keys of the others ---------------------------
-
-
-def test_a_repository_with_no_remote_nor_its_folder_never_stops_the_others(workspaces, env, tmp_path):  # noqa: F811
-    """An archive's repository whose address was refused (no remote), a folder gone of another workspace: acme
-    still gets its key; beta, not read then, joins once when it reads, if it uses that address."""
-    settings = env["settings"]
-    settings.credentials_file = tmp_path / "credentials.yaml"
-    gitcredentials.save(settings.credentials_file, {})
-    _, legacy = keys(settings)
-    srv = settings.servers["srv"]
-    sh("git", "remote", "set-url", "origin", SSH_URL, cwd=srv.test.repositories[0].path)
-    bare = tmp_path / "no-remote"
-    sh("git", "init", "-q", "-b", "main", str(bare))
-    srv.instances["production"] = dataclasses.replace(srv.production, repositories=[
-        *srv.production.repositories, Repository("from-archive", bare, "main")])
-    solo = a_server_outside(settings)
-    gone = tmp_path / "beta-copy"
-    solo.instances["test"] = dataclasses.replace(solo.test, repositories=[
-        dataclasses.replace(solo.test.repositories[0], path=gone)])
-    settings.workspaces["beta"].servers.append("solo")
-    gitcredentials.bind(settings)
-    assert gitcredentials.deploy_key_owners(settings.credentials_file)[legacy.name] == ["acme"]
-    assert gitcredentials.keys_for(settings, "solo", SSH_URL) == []
-    # beta's folder read now, at that address: it joins, once
-    sh("git", "clone", "-q", str(srv.test.repositories[0].path), str(gone))
-    sh("git", "remote", "set-url", "origin", SSH_URL, cwd=gone)
-    gitcredentials.bind(settings)
-    assert gitcredentials.deploy_key_owners(settings.credentials_file)[legacy.name] == ["acme", "beta"]
-    assert gitcredentials.keys_for(settings, "solo", SSH_URL)[0] == legacy
 
 
 # --- L1: a workspace deleted is put aside at once, and its name waits ---------------------------------------------

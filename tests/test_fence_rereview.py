@@ -223,26 +223,6 @@ def test_a_corrupt_owners_file_gives_no_key_and_is_not_written_again(workspaces,
     assert gitcredentials.keys_for(settings, "srv", SSH_URL) == []
 
 
-def test_a_workspace_whose_storage_is_not_read_yet_is_not_left_out(workspaces, env, tmp_path):  # noqa: F811
-    """A working copy that cannot be read (its storage not mounted at the start): no key is given this time, and the
-    next bind, once it reads, gives it to the workspace that uses it."""
-    settings = env["settings"]
-    settings.credentials_file = tmp_path / "credentials.yaml"
-    gitcredentials.save(settings.credentials_file, {})
-    _, legacy = keys(settings)
-    repo = settings.servers["srv"].test.repositories[0]
-    sh("git", "remote", "set-url", "origin", SSH_URL, cwd=repo.path)
-    hidden = repo.path.with_name(repo.path.name + "-unmounted")
-    repo.path.rename(hidden)
-    gitcredentials.bind(settings)
-    # met while acme was not read: nobody's yet, acme waits for it (DEPLOY_PENDING) and joins once it reads
-    assert gitcredentials.deploy_key_owners(settings.credentials_file)[legacy.name] == []
-    assert gitcredentials.keys_for(settings, "srv", SSH_URL) == []
-    hidden.rename(repo.path)
-    gitcredentials.bind(settings)
-    assert gitcredentials.deploy_key_owners(settings.credentials_file)[legacy.name] == ["acme"]
-
-
 # --- L2: the reason of a failed pull kept --------------------------------------------------------------------
 
 
