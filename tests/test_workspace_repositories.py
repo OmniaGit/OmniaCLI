@@ -3,6 +3,7 @@
 """The customer's repositories of a workspace's instance: https only, cloned
 by OmniaCLI into the role's addons/ with the workspace's git credentials,
 named in that role's odoo.conf, the role restarted; removed the same way."""
+import html
 import os
 import stat
 from pathlib import Path
@@ -251,7 +252,7 @@ async def test_each_repository_over_ssh_gets_its_own_deploy_key(instance, client
     common = (await client.post(url, headers=post_as("mario"), json={"url": "git@github.com:DueEsseTI/Common.git"})).json()
     other = (await client.post(url, headers=post_as("mario"), json={"url": "git@github.com:DueEsseTI/OCA-PR.git"})).json()
     machine = (await client.post(url, headers=post_as("mario"), json={})).json()
-    assert common.get("kind") == "deploy" and machine.get("kind") == "machine", (common, machine)
+    assert common.get("kind") == "deploy" and machine.get("kind") == "account", (common, machine)
     assert len({common["public_key"], other["public_key"], machine["public_key"]}) == 3
     assert common["page"] == "https://github.com/DueEsseTI/Common/settings/keys/new"
     # the same key the next time
@@ -537,3 +538,19 @@ async def test_the_page_explains_itself(workspaces, client, env):
     text = re.sub(r"<[^>]+>", " ", re.sub(r'title="[^"]*"', "", body))
     for word in ("WAL", "base backup", "point-in-time", "pg_stat_statements"):
         assert word not in text, word
+
+
+async def test_the_add_form_names_the_workspace_key_not_the_machine(instance, client):
+    """03/12/2026: since 5538 a workspace's repository over ssh reads only with
+    the workspace's own keys, yet «Add a repository» still offered «The key of
+    this machine, for an account». The form and the API name the workspace's
+    account key, in English and in Italian."""
+    page = (await client.get("/servers/acme-main", headers=post_as("mario"))).text
+    assert "The key of this machine" not in page and "Shows the public key of this machine" not in page
+    assert "The account key of workspace acme" in page
+    page_it = html.unescape((await client.get("/servers/acme-main",
+                                              headers={**post_as("mario"), "Accept-Language": "it"})).text)
+    assert "La chiave di questa macchina" not in page_it
+    assert "La chiave dell'account del workspace acme" in page_it
+    key = (await client.post("/api/workspaces/acme/git-key", headers=post_as("mario"), json={})).json()
+    assert key.get("kind") == "account", key

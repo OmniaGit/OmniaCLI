@@ -1046,10 +1046,10 @@ dialog.sd { --dialog-w: 560px; }
     </details>
     <p class="error" id="addons-error" role="alert"></p>
     <details class="addons-key">
-      <summary title="{{ _('The key of this machine for a GitHub or GitLab account that reads several repositories') }}">{{ _("The key of this machine, for an account") }}</summary>
-      <p class="muted" style="font-size: var(--fs-14); line-height: var(--lh-20);">{{ _("For an account that reads several repositories (a machine user): add it to the account's SSH keys (GitHub: Settings › SSH and GPG keys), not as a deploy key. It is tried after the repository's own deploy key.") }}</p>
+      <summary title="{{ _('The account key of workspace {workspace} for a GitHub or GitLab account that reads several of its repositories', workspace=stagings.workspace.name) }}">{{ _("The account key of workspace {workspace}", workspace=stagings.workspace.name) }}</summary>
+      <p class="muted" style="font-size: var(--fs-14); line-height: var(--lh-20);">{{ _("For an account that reads several repositories (a machine user): add it to the account's SSH keys (GitHub: Settings › SSH and GPG keys), not as a deploy key. It is tried after the repository's own deploy key. Only the repositories of workspace {workspace} read with it: another workspace has its own, and the key of this machine is never used for them.", workspace=stagings.workspace.name) }}</p>
       <button type="button" class="small" id="addons-key-show"
-        title="{{ _('Shows the public key of this machine for the repositories over ssh (made the first time): add it to the SSH keys of an account that reads them.') }}">{{ _("Show the key") }}</button>
+        title="{{ _('Shows the public account key of workspace {workspace} for its repositories over ssh (made the first time): add it to the SSH keys of an account that reads them.', workspace=stagings.workspace.name) }}">{{ _("Show the key") }}</button>
       <pre class="console mono copyable" id="addons-key" hidden style="white-space: pre-wrap; overflow-wrap: anywhere"></pre>
     </details>
   </form>

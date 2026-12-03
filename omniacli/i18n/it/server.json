@@ -326,7 +326,6 @@
  "Folder ID": "ID della cartella",
  "Follow": "Segui",
  "For S3, Azure and Google Cloud: the bucket, then the folder (my-bucket/odoo).": "Per S3, Azure e Google Cloud: il bucket, poi la cartella (mio-bucket/odoo).",
- "For an account that reads several repositories (a machine user): add it to the account's SSH keys (GitHub: Settings › SSH and GPG keys), not as a deploy key. It is tried after the repository's own deploy key.": "Per un account che legge più repository (un utente macchina): aggiungila alle chiavi SSH dell'account (GitHub: Settings › SSH and GPG keys), non come deploy key. Viene provata dopo la deploy key del repository.",
  "Free room on the disk, or give the workspace a larger disk on its page.": "Libera spazio sul disco, o dai al workspace un disco più grande nella sua pagina.",
  "Free the space of before…": "Libera lo spazio di prima…",
  "Full archive": "Archivio completo",
@@ -793,7 +792,6 @@
  "Shows also the options that are rarely changed; the ones the file sets are always shown": "Mostra anche le opzioni che si cambiano di rado; quelle scritte nel file si vedono sempre",
  "Shows the messages of one address only: what it received and what it wrote. Every address of the caught mail is a mailbox.": "Mostra i messaggi di un solo indirizzo: quello che ha ricevuto e quello che ha scritto. Ogni indirizzo della posta catturata è una casella.",
  "Shows the other causes": "Mostra le altre cause",
- "Shows the public key of this machine for the repositories over ssh (made the first time): add it to the SSH keys of an account that reads them.": "Mostra la chiave pubblica di questa macchina per i repository via ssh (creata la prima volta): aggiungila alle chiavi SSH di un account che li legge.",
  "Shows the rows left out of this list": "Mostra le righe lasciate fuori da questo elenco",
  "Shows the workspace the staging goes in on the other machine: the one of the same name by default, made there when it is missing": "Mostra il workspace in cui va la staging sull'altra macchina: per default quello con lo stesso nome, creato là se manca",
  "Since {last} the database has not changed: a later minute would give the same database.": "Dal {last} il database non è cambiato: un minuto successivo darebbe lo stesso database.",
@@ -939,8 +937,6 @@
  "The instance's database and filestore are dropped first, then the backup is loaded.": "Il database e il filestore dell'istanza vengono eliminati prima, poi viene caricato il backup.",
  "The instance, its test and its stagings, and whether it answers": "L'istanza, il suo test e le sue staging, e se risponde",
  "The key of": "La chiave di",
- "The key of this machine for a GitHub or GitLab account that reads several repositories": "La chiave di questa macchina per un account GitHub o GitLab che legge più repository",
- "The key of this machine, for an account": "La chiave di questa macchina, per un account",
  "The largest tables": "Le tabelle più grandi",
  "The last 14 days, all the history kept: a point every 5 minutes, grouped": "Gli ultimi 14 giorni, tutta la storia tenuta: un punto ogni 5 minuti, raggruppati",
  "The last 24 hours, the night of the backups too: a point every 5 minutes": "Le ultime 24 ore, anche la notte dei backup: un punto ogni 5 minuti",
@@ -1407,5 +1403,9 @@
  "{where} · {n} new commits": "{where} · {n} nuovi commit",
  "{who} wrote:": "{who} ha scritto:",
  "· none holds data": "· nessuna contiene dati",
- "· reading the database…": "· lettura del database…"
+ "· reading the database…": "· lettura del database…",
+ "For an account that reads several repositories (a machine user): add it to the account's SSH keys (GitHub: Settings › SSH and GPG keys), not as a deploy key. It is tried after the repository's own deploy key. Only the repositories of workspace {workspace} read with it: another workspace has its own, and the key of this machine is never used for them.": "Per un account che legge più repository (un utente macchina): aggiungila alle chiavi SSH dell'account (GitHub: Settings › SSH and GPG keys), non come deploy key. Viene provata dopo la deploy key del repository. La usano solo i repository del workspace {workspace}: un altro workspace ha la sua, e la chiave di questa macchina non viene mai usata per loro.",
+ "Shows the public account key of workspace {workspace} for its repositories over ssh (made the first time): add it to the SSH keys of an account that reads them.": "Mostra la chiave pubblica dell'account del workspace {workspace} per i suoi repository via ssh (creata la prima volta): aggiungila alle chiavi SSH di un account che li legge.",
+ "The account key of workspace {workspace} for a GitHub or GitLab account that reads several of its repositories": "La chiave dell'account del workspace {workspace}, per un account GitHub o GitLab che legge più suoi repository",
+ "The account key of workspace {workspace}": "La chiave dell'account del workspace {workspace}"
 }
