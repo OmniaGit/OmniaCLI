@@ -1,0 +1,48 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# Delete server of a test or develop server OmniaCLI made (docs/environments.md):
+   its button and dialog. The name typed confirms it; it posts {confirm,
+   backup} and opens the job. -#}
+{% macro delete_server(server, database, disabled) %}
+<button type="button" class="danger" id="delete-server-open" {% if disabled %}disabled title="A job is running"{% endif %}>Delete server…</button>
+<dialog id="delete-server-dialog">
+  <form id="delete-server-form">
+    <h2 style="margin-bottom: 4px">Delete {{ server.stage }} server {{ server.name }}</h2>
+    <p>Its service is stopped and taken away with its folder (repositories, venv, odoo.conf, files),
+      its database <span class="mono">{{ database }}</span> is dropped and it leaves the list. Its backups stay.
+      It cannot be undone.</p>
+    <label style="display: block"><input type="checkbox" name="backup" checked> Back up its database and files first</label>
+    <label>Type <b class="mono">{{ server.name }}</b> to confirm
+      <input type="text" class="mono" name="confirm" autocomplete="off" size="30"></label>
+    <p class="error" id="delete-server-error"></p>
+    <div class="actions">
+      <button type="submit" class="danger" id="delete-server-go" disabled>Delete</button>
+      <button type="button" id="delete-server-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(function () {
+  const dialog = document.getElementById("delete-server-dialog");
+  const form = document.getElementById("delete-server-form");
+  const go = document.getElementById("delete-server-go");
+  const name = {{ server.name | tojson }};
+  document.getElementById("delete-server-open").onclick = () => {
+    form.elements.confirm.value = ""; go.disabled = true;
+    document.getElementById("delete-server-error").textContent = "";
+    dialog.showModal();
+  };
+  document.getElementById("delete-server-cancel").onclick = () => dialog.close();
+  form.elements.confirm.oninput = () => { go.disabled = form.elements.confirm.value.trim() !== name; };
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    go.disabled = true;
+    const resp = await fetch("{{ prefix }}/api/servers/" + encodeURIComponent(name) + "/remove", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({confirm: form.elements.confirm.value.trim(), backup: form.elements.backup.checked})});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { go.disabled = false; document.getElementById("delete-server-error").textContent = data.error || data.detail || ("Error " + resp.status); return; }
+    location.href = "{{ prefix }}/jobs/" + data.job;
+  });
+})();
+</script>
+{% endmacro %}

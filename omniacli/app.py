@@ -1017,6 +1017,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "pair": pair,
                 # New test / New develop on a production made here (None: not offered)
                 "child_form": child_form(srv) if me.can("admin") and me.kind == "user" else None,
+                # Delete server on a test or develop server made here
+                "can_delete": (me.can("admin") and me.kind == "user" and odooservers.managed(srv)
+                               and odooservers.can_delete(srv) is None),
                 "parent": settings.servers.get(srv.parent) if srv.parent else None,
                 "children": [{"name": c.name, "stage": c.stage, "status": c.status,
                               "web": c.test.web_url if c.test else None}
@@ -2309,19 +2312,56 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"No server {name}", status.HTTP_404_NOT_FOUND)
             if server_busy(name):
                 return refuse(f"A job is running on {name}: try again when it ends")
-            children = [c.name for c in settings.children(name)]
-            if children:
-                return refuse(f"{name} is the production of {', '.join(children)}: delete them first",
-                              status.HTTP_409_CONFLICT)
-            servers = {k: v for k, v in settings.servers.items() if k != name}
-            error = await store(servers)
-            if error:
-                return error
-            # out of its workspace: a later server of the same name is not in it
-            error = await rename_in_workspaces(name, None)
+            error = await forget_server(name)
             if error:
                 return error
         return {"ok": True}
+
+    async def forget_server(name: str):
+        """name out of the servers file and of its workspaces (under
+        config_lock); a response when refused."""
+        children = [c.name for c in settings.children(name)]
+        if children:
+            return refuse(f"{name} is the production of {', '.join(children)}: delete them first",
+                          status.HTTP_409_CONFLICT)
+        servers = {k: v for k, v in settings.servers.items() if k != name}
+        error = await store(servers)
+        if error:
+            return error
+        # out of its workspace: a later server of the same name is not in it
+        return await rename_in_workspaces(name, None)
+
+    @app.post("/api/servers/{name}/remove", dependencies=[Depends(admin)])
+    async def server_remove(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """Delete server: a test or develop server made here taken away with
+        its unit, folder, sudoers lines and database (docs/environments.md)."""
+        srv = made_here(name)
+        if isinstance(srv, JSONResponse):
+            return srv
+        problem = odooservers.can_delete(srv)
+        if problem:
+            return refuse(problem)
+        if str(payload.get("confirm") or "") != name:
+            return refuse(f"type the name {name} to confirm")
+        problem = await odooservers.allowed()
+        if problem:
+            return refuse(problem)
+        database = str(srv.test.options.database)
+        shared = any(getattr(i.options, "database", None) == database
+                     for other in settings.servers.values() if other.name != name for i in other.instances.values())
+        backup = bool(payload.get("backup"))
+
+        async def forget():
+            async with config_lock:
+                error = await forget_server(name)
+            if error is not None:
+                raise JobFailed(f"{name} stays in the servers file: {error.body.decode()}")
+
+        async def action(job):
+            await odooservers.delete_child(job, srv, settings.backup_dir, backup, shared, forget)
+
+        job = jobs.submit(f"Delete {srv.stage} server {name}", [srv.test.key], f"manual: {me}", action)
+        return {"job": job.id}
 
     # --- workspaces -------------------------------------------------------
 

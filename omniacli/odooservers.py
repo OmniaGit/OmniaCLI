@@ -726,3 +726,53 @@ async def make_child(job: Job, spec: ChildSpec, production, git_options: tuple, 
     job.log(f"--- {spec.name} is live: http://127.0.0.1:{ports[0]} (database {spec.database}"
             + (", a neutralized copy of production: its users and passwords" if spec.copy_data
                else ", user admin, password admin") + ")")
+
+
+# --- deleting a test or develop server made here (docs/environments.md) ---------------------
+
+
+def helper_role(inst) -> tuple[str, str]:
+    """The helper's (server, role) of an instance made here, from its folder:
+    <base>/<server>/<prod|test>. A test split from its pair, or made by the
+    wizard beside its production, is <production>/test, not <name>/test."""
+    found = instance_folder(inst)
+    roles = {folder_name: role for role, folder_name in odoohelper.ROLES.items()}
+    return found.parent.name, roles[found.name]
+
+
+def can_delete(server) -> str | None:
+    """Why Delete server is not offered for server, None: it is."""
+    if server.stage not in CHILD_STAGES:
+        return f"{server.name} is a production: only a test or develop server is deleted here"
+    if server.production is not None or server.test is None:
+        return f"{server.name} has not one test instance"
+    if not managed(server):
+        return f"{server.name} was not made by OmniaCLI"
+    return None
+
+
+async def delete_child(job: Job, server, backup_dir: Path, backup: bool, shared_database: bool, forget) -> None:
+    """The job of Delete server: a last backup when asked (it stays in its
+    backup folder), the helper's remove (the unit stopped and taken away, the
+    folder, the sudoers lines), the database dropped (not when another server
+    names it too), then the server out of the servers file (forget())."""
+    inst = server.test
+    database = str(inst.options.database)
+    if backup:
+        await ops.backup(job, inst, backup_dir)
+    helper_server, role = helper_role(inst)
+    job.log(f"--- remove {instance_folder(inst)} and the unit {odoohelper.unit_name(helper_server, role)}")
+    await call_helper(job, "remove", helper_server, role)
+    if shared_database:
+        job.log(f"--- the database {database} is kept: another server names it")
+    else:
+        job.log(f"--- drop the database {database}")
+        code = await run(job, as_user("odoo", ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-c",
+                                               f'DROP DATABASE IF EXISTS "{database}"']),
+                         check=False, timeout=120)
+        if code:
+            raise JobFailed(f"the database {database} was not dropped (above): the server stays in the list, "
+                            f"its folder and unit are gone")
+    await forget()
+    kept = backup_dir / server.name
+    job.log(f"--- {server.name} is deleted" + (f"; its backups stay in {kept}" if kept.exists() else ""))

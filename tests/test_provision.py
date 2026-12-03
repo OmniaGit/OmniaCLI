@@ -426,3 +426,57 @@ async def test_new_test_and_develop_from_a_production_made_here(client, monkeypa
     taken = await client.post("/api/servers/acme/children/create", headers=auth(),
                               json={"stage": "test", "name": "acme-dev", "data": "empty"})
     assert taken.status_code == 400 and "exists already" in taken.json()["error"]
+
+
+# --- Delete server (docs/environments.md) --------------------------------------
+
+
+def test_the_helper_role_of_a_server_made_here(tmp_path, monkeypatch):
+    from omniacli.config import parse_servers
+    monkeypatch.setattr(odoohelper, "BASE", tmp_path)
+    pair = parse_servers(provision.server_data(provision.parse_spec(payload(), set())))
+    # the wizard's test lives beside its production: the helper knows it as acme test
+    assert provision.helper_role(pair["acme-test"].test) == ("acme", "test")
+    assert provision.helper_role(pair["acme"].production) == ("acme", "production")
+    assert provision.can_delete(pair["acme-test"]) is None
+    assert "is a production" in provision.can_delete(pair["acme"])
+    prod = made_production(tmp_path / "other", monkeypatch)
+    spec = provision.parse_child(prod, {"stage": "develop", "name": "acme-dev", "data": "empty"}, {"acme"}, set())
+    child = parse_servers({"acme-dev": provision.child_data(spec, prod.production)})["acme-dev"]
+    assert provision.helper_role(child.test) == ("acme-dev", "test")
+
+
+async def test_delete_a_test_server_made_here(client, monkeypatch):
+    monkeypatch.setattr(provision, "allowed", no_problem)
+    monkeypatch.setattr(provision, "python_for", lambda version, found=None: Path("/usr/bin/python3.13"))
+
+    async def made(job, spec, git_options, save):
+        await save(provision.server_data(spec))
+
+    monkeypatch.setattr(provision, "create", made)
+    await wait_job(client, (await client.post("/api/servers/create-odoo", headers=auth(), json=payload())).json()["job"])
+    assert "Delete server…" in (await client.get("/servers/acme-test", headers=auth())).text
+    assert "Delete server…" not in (await client.get("/servers/acme", headers=auth())).text
+    seen = {}
+
+    async def fake_delete(job, server, backup_dir, backup, shared, forget):
+        seen.update(server=server.name, backup=backup, shared=shared)
+        await forget()
+
+    monkeypatch.setattr(provision, "delete_child", fake_delete)
+    refused = await client.post("/api/servers/acme-test/remove", headers=auth(), json={"confirm": "acme"})
+    assert refused.status_code == 400 and "type the name" in refused.json()["error"]
+    production = await client.post("/api/servers/acme/remove", headers=auth(), json={"confirm": "acme"})
+    assert production.status_code == 400 and "is a production" in production.json()["error"]
+    assert (await client.post("/api/servers/acme-test/remove", headers=auth("dev"),
+                              json={"confirm": "acme-test"})).status_code == 403
+    resp = await client.post("/api/servers/acme-test/remove", headers=auth(),
+                             json={"confirm": "acme-test", "backup": True})
+    assert resp.status_code == 200, resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success", job
+    assert job["title"] == "Delete test server acme-test"
+    assert seen == {"server": "acme-test", "backup": True, "shared": False}
+    assert "acme-test" not in client.settings.servers and "acme" in client.settings.servers
+    # its production can now be deleted: no child left
+    assert (await client.post("/api/servers/delete", headers=auth(), json={"name": "acme"})).status_code == 200

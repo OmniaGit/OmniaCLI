@@ -133,6 +133,22 @@ saved live (`stage`, `parent`), started and answering. A step that fails
 drops the database and has the helper remove what it made. The new server
 uses its production's git credentials.
 
+## Delete server
+
+On a test or develop server OmniaCLI made (by New test, New develop, or
+the wizard's test beside its production), admins see **Delete server…**.
+The dialog asks the server's name, typed, and offers a last backup of its
+database and files (ticked). The job: the backup when ticked, then the
+helper's `remove` of its folder (the unit stopped, disabled and taken
+away, its sudoers lines gone; the wizard's test is `<production>/test`,
+removed without touching production's folder), the database dropped (kept
+when another server names it too), then the server out of the servers file
+and of its workspace. Its backups stay in its backup folder; its schedules
+stay and say "no live instance". A production is not deleted here.
+
+**Delete** on Configure still only takes a server out of the servers file:
+for a server made here, its service, folder and database stay.
+
 ## Tried
 
 On 2026-12-03, in a Debian 13 container with systemd (the image of
@@ -188,9 +204,20 @@ New test and New develop, the same day, the same container, Odoo 19.0
   unit, the sudoers lines and the database;
 - `test_deb.sh` on the same package: all six systems passed.
 
+Delete server, the same container, Odoo 19.0 (*verified*):
+
+- `acme` + `acme-test` (wizard) and `acme-dev` (New develop): Delete
+  server… shown on `acme-dev` (dialog seen in Chrome), not on `acme`;
+- a wrong name refused; `acme-dev` deleted with its backup: the zip in
+  `backups/acme-dev/test`, folder, unit and database gone, out of the list;
+- `acme-test` (the wizard's, `acme/test`) deleted without backup: `acme/test`
+  and `odoo-acme-test` gone, `acme/prod` and `odoo-acme-prod` running
+  (200), the helper's state only `acme production`, no sudoers line of the
+  two; Delete on `acme` refused (a production);
+- `acme-dev` made again with the same name: live.
+
 ## Next steps
 
-1. Deleting a test or develop server made here (unit, folder, database).
-2. MCP, links and workspaces.
-3. A develop server on a new branch, made from production's and pushed
+1. MCP, links and workspaces.
+2. A develop server on a new branch, made from production's and pushed
    (today the branch must be on the remote).

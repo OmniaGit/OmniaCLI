@@ -27,6 +27,7 @@
     {# the plugin's actions on the whole server #}
     {% set server_off = "disabled" if busy.values() | select | list else "" %}
     {% for group, found in server_buttons.items() %}{% for b in found %}{{ action_button(b, server_off) }}{% endfor %}{% endfor %}
+    {% if can_delete %}{% from "_delete_server_dialog.html" import delete_server with context %}{{ delete_server(server, server.test.options.database, server_off) }}{% endif %}
   </div>
 </div>
 
