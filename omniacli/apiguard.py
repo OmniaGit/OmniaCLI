@@ -115,7 +115,10 @@ NEUTRAL_HEADER = "x-omniacli-neutralized-only"
 
 def token_replayed(answer: dict) -> dict:
     """What the idempotency keys keep of a token made by create_workspace_token (MCP and the REST API), answered to
-    the same key again: everything but its value, given once only."""
+    the same key again: everything but its value, given once only. A dry run made nothing and has no value: kept as
+    it is."""
+    if answer.get("dry_run"):
+        return answer
     return {**answer, "token": None, "exists": True,
             "note": "This token was made by the first call with this key: its value is shown once only"}
 

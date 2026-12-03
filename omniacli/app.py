@@ -6960,7 +6960,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             refused = await store_workspaces(found)
             if refused:
                 return refused
-        if before is None or not ws.instances():
+        if before is None:
+            # a new one: as it was written (create_workspace answers it, even if it is changed meanwhile)
+            return {"ok": True, "workspace": workspace_summary(ws)}
+        if not ws.instances():
             return {"ok": True}
         names = before.domain != ws.domain
         resources = any(before.limits.get(k) != ws.limits.get(k) for k in ("cpus", "memory_gb"))
@@ -35603,7 +35606,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def workspace_admin_refusal(me: Principal) -> ApiError | None:
         """Why me may not make a workspace or a workspace's token (None: it may): a token of the machine (never a
         workspace's, never one limited to some servers, never a CI's) with the role admin."""
-        if me.scoped:
+        # a token of this machine's token page only: never a link (another machine acting here), an OAuth grant, a
+        # workspace's token, nor one carried through a link (review, 04/12/2026)
+        if (me.scoped or me.kind != "token" or me.via or me.name not in settings.tokens
+                or settings.oauth_grant(me.name) is not None):
             return ApiError(403, "machine_token_required", "A workspace and its tokens are made with a token of the "
                                                            "machine: a workspace's token never reaches them")
         if me.ci or (me.kind == "token" and settings.token_ci(me.name)):
@@ -35641,13 +35647,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                            "members": dict(body.get("members") or {}), "force_disk": bool(body.get("force_disk"))}
                 found = await workspace_store(payload, me, dry_run)
                 if not isinstance(found, Response):
-                    ws = settings.workspaces.get(name) if not dry_run else None
-                    if ws is not None:
+                    shown = found["workspace"]
+                    if not dry_run:
                         access_log.record("action", me.kind, me.name, ip,
-                                          f"workspace {name} created: storage {ws.storage or 'none'}, "
-                                          + ", ".join(f"{k} {v}" for k, v in ws.limits.items()), workspace=name)
-                    found = {"ok": True, "dry_run": dry_run,
-                             "workspace": found.get("workspace") if dry_run else workspace_summary(ws)}
+                                          f"workspace {name} created: storage {shown['storage'] or 'none'}, "
+                                          + ", ".join(f"{k} {v}" for k, v in shown["limits"].items()), workspace=name)
+                    found = {"ok": True, "dry_run": dry_run, "workspace": shown}
             else:
                 name = str(body.get("name") or "").strip()
                 payload = {"name": name, "role": str(body.get("role") or TOKEN_DEFAULT_ROLE), "new": True,

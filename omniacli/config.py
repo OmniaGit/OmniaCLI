@@ -9,6 +9,7 @@ import datetime
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -1548,7 +1549,8 @@ def parse_workspace(name: str, data: dict, storage_roots=()) -> Workspace:
             number = float(value)
         except (TypeError, ValueError):
             raise ConfigError(f"{where}.limits.{key}: {value!r} is not a number") from None
-        if number <= 0 or (key == "instances" and not number.is_integer()):
+        # NaN and infinity are no limit (a JSON body may carry them): refused, never written
+        if not math.isfinite(number) or number <= 0 or (key == "instances" and not number.is_integer()):
             raise ConfigError(f"{where}.limits.{key}: {value!r} is not a positive "
                               + ("whole number" if key == "instances" else "number"))
         limits[key] = int(number) if number.is_integer() else number

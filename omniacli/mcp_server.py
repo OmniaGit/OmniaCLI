@@ -249,6 +249,8 @@ NEUTRAL_HEADER = apiguard.NEUTRAL_HEADER
 # a token of this machine limited to some servers (Settings › Users › API and AI assistants › Servers): the tools of
 # a whole workspace or of the machine (NOT_FOR_LIMITED) are not in its list
 _LIMITED = contextvars.ContextVar("omniacli_mcp_limited", default=False)
+# a token of this machine's token page, neither a link, an OAuth grant nor a token carried by a link
+_PLAIN = contextvars.ContextVar("omniacli_mcp_plain", default=False)
 # the home's scope of that token (placement.scope_decode): its provider's label and its members, for the redaction
 _FOUND = contextvars.ContextVar("omniacli_mcp_found", default=None)
 # the headers a link sends with who acts through it and the most it may do
@@ -425,6 +427,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         role, scope, grant = _ROLE.get(), _SCOPE.get(), _GRANT.get()
         return [t for t in await every_tool() if allowed(t.name, role) and not (scope and t.name in MACHINE_TOOLS)
                 and not (_CI.get() and t.name in NOT_FOR_CI)
+                and not (t.name in WORKSPACE_ADMIN_TOOLS and not _PLAIN.get())
                 and not ((_LIMITED.get() or (grant is not None and grant.servers is not None))
                          and t.name in NOT_FOR_LIMITED)
                 and not (grant is not None and (grant.lacks(capabilities.TOOLS.get(t.name)) or (
@@ -2138,6 +2141,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     async def workspace_admin(ctx: Context, op: str, body: dict, dry_run: bool, workspace: str = "") -> dict:
         need(ctx, op)
         machine_only(ctx, op)
+        if not _PLAIN.get():
+            # a link (another machine acting here), an OAuth grant: never (review, 04/12/2026)
+            raise ToolError(f"machine_token_required: {op} is for a token of the machine made on its token page: "
+                            "never a link, an OAuth grant or a workspace's token")
         if api.get("workspace_admin") is None:
             raise ToolError("This OmniaCLI makes no workspace through MCP")
         request = getattr(ctx.request_context, "request", None)
@@ -2305,6 +2312,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             _NEUTRAL.set(bool(delegated.get("neutralized_only")) if delegated is not None
                          else kind == "link" and headers.get(NEUTRAL_HEADER.encode()) == b"1")
             _LIMITED.set(bool(kind == "mcp" and settings.token_servers(name)))
+            # a token of this machine's token page (not a link, not an OAuth grant, not one carried by a link): the
+            # only caller of the tools that make a workspace or a token (WORKSPACE_ADMIN_TOOLS)
+            _PLAIN.set(bool(kind == "mcp" and delegated is None and name in settings.tokens
+                            and settings.oauth_grant(name) is None))
             _FOUND.set(delegated)
             _GRANT.set(settings.token_grant(name) if kind == "mcp" else _delegated_grant(delegated, role))
             if delegated is not None and delegated.get("token_servers"):
