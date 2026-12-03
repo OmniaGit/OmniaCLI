@@ -161,7 +161,7 @@ async def test_the_dialog_over_ssh_needs_the_workspaces_own_key(instance, client
     assert str(own) in text and str(gitcredentials.git_key(settings.credentials_file)) not in text
     # the account key of the page (no url) is the workspace's, not the machine's
     account = (await client.post("/api/workspaces/acme/git-key", headers=post_as("mario"), json={})).json()
-    assert account.get("kind") == "machine" and gitcredentials.git_key(settings.credentials_file, "acme").is_file()
+    assert account.get("kind") == "account" and gitcredentials.git_key(settings.credentials_file, "acme").is_file()
 
 
 @pytest.mark.skipif(not available(), reason="git http-backend is not installed")

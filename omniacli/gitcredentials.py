@@ -22,7 +22,7 @@ as before, as the machine's git user.
 
 The rewrite to https is for an ssh remote OmniaCLI has no key for (an
 adopted machine's working copies): a repository of a workspace added over
-ssh is read with its keys, its deploy key and the machine's git key, and a
+ssh is read with its keys, its deploy key and its workspace's account key, and a
 token of its host never takes it to https. A GitHub fine-grained token
 reaches the repositories it was given only: on ber (23/11/2026) a token
 limited to one repository took every ssh repository of github.com to https,
@@ -31,9 +31,9 @@ where it could not read them (403).
 The keys of the repositories of the workspaces reached over ssh: one deploy
 key per repository (DEPLOY_KEYS/<its name>), since GitHub refuses a key that
 is a deploy key of another repository already («Key is already in use»),
-and the machine's git key (GIT_KEY_NAME), for an account's SSH keys (an
+and the workspace's account key (GIT_KEY_NAME), for an account's SSH keys (an
 account that reads several repositories). git's ssh offers the deploy key
-first, then the machine's: a server accepts the first key it knows, so the
+first, then the account key: a server accepts the first key it knows, so the
 deploy key of the repository comes before a key that may be another
 repository's.
 """

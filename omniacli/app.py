@@ -10419,7 +10419,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     # shared with other workspaces: how many; their names to the machine's admins only
                     "shared": gitcredentials.shared_with(settings, url, workspace,
                                                          names=not me.scoped and me.can("admin")) or {}}
-        return {"ok": True, "public_key": public, "kind": "machine"}
+        return {"ok": True, "public_key": public, "kind": "account"}
 
     # --- Add a repository «From GitHub» (github.py): its repositories, then its branches ---
 

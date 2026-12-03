@@ -331,7 +331,7 @@ def recorded_options(monkeypatch) -> list:
 
 async def test_a_token_clones_with_its_own_credentials_only(instance, client, env, monkeypatch):
     """A token never reads a repository with what the machine holds for other customers: no git helper of the
-    machine, no ssh (the machine's git key and the deploy keys are kept by address, not by workspace), only the
+    machine, no ssh (a token's clone is over https: the workspace's ssh keys are not its credentials), only the
     instance's or its workspace's own credentials, or none (a public repository). The dialog as before."""
     settings = instance["settings"]
     # the machine's git key and a deploy key of another customer's repository, made on the Addons tab

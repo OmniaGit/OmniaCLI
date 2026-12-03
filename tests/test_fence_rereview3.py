@@ -141,7 +141,9 @@ def test_what_was_put_aside_goes_by_itself(workspaces, env, tmp_path, caplog):  
     settings = env["settings"]
     settings.credentials_file = tmp_path / "credentials.yaml"
     folder = gitcredentials.key_dir(settings.credentials_file, "x").parent
-    old, young = folder / ".deleted-gone-20261101120000", folder / ".deleted-fresh-20261202120000"
+    # the young one put aside now: a fixed date became older than a day on 03/12/2026
+    old, young = (folder / ".deleted-gone-20261101120000",
+                  folder / f".deleted-fresh-{time.strftime('%Y%m%d%H%M%S', time.localtime())}")
     for path in (old, young):
         path.mkdir(parents=True)
     past = time.time() - 2 * 86400
