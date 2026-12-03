@@ -22,7 +22,8 @@ def _serve(args) -> int:
     import uvicorn
 
     os.environ["OMNIACLI_CONFIG"] = args.config
-    load_settings(args.config)  # fail here, not inside uvicorn
+    settings = load_settings(args.config)  # fail here, not inside uvicorn
+    _split_at_start(settings)
     uvicorn.run(
         "omniacli.app:app_from_env",
         factory=True,
@@ -31,6 +32,23 @@ def _serve(args) -> int:
         proxy_headers=True,
     )
     return 0
+
+
+def _split_at_start(settings) -> None:
+    """The servers that hold a production and a test made two servers, before
+    the web starts (docs/environments.md); said in the service's log. As
+    root (a run by hand) nothing is done: the files would become root's."""
+    from . import environments
+
+    if os.geteuid() == 0:
+        if environments.split(settings):
+            print("omniacli: servers holding a production and a test are split only when OmniaCLI runs "
+                  "as its own user (or with omniacli split-servers --apply)", file=sys.stderr)
+        return
+    for one in environments.split(settings, apply=True):
+        print(f"omniacli: {one.server} split: its test is the server {one.child}", file=sys.stderr)
+        for line in one.lines:
+            print(f"omniacli:   {line}", file=sys.stderr)
 
 
 def _hash_password(args) -> int:
@@ -132,7 +150,9 @@ def _check_config(args) -> int:
     settings = load_settings(args.config)
     failed = False
     for server in settings.servers.values():
-        report = asyncio.run(checks.check_server(server, settings.backup_dir, settings.machine))
+        parent = settings.servers.get(server.parent) if server.parent else None
+        report = asyncio.run(checks.check_server(server, settings.backup_dir, settings.machine,
+                                                 parent.production if parent else None))
         ok = checks.passed(report)
         print(f"{server.name} ({server.status}): {'OK' if ok else 'PROBLEMS'}")
         for check in report:

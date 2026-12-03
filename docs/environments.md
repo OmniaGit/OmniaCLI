@@ -36,6 +36,8 @@ servers:
   (409); renaming it renames their `parent`.
 - A test or develop server uses the git credentials of its production, its
   own over them.
+- **`<server>/production` of a test or develop server is its parent's
+  production** (the server's dialogs ask it so: Copy production to test).
 - **`<server>/test` of a production with no test of its own is its only
   test server.** What another machine, a schedule there or an MCP client
   named before the split (`acme/test`) still reaches `acme-test`; with no
@@ -47,7 +49,34 @@ What an OmniaCLI of before sees through a link (read in `remote_servers`,
 it `acme` with a production and `acme-test` with a test, two rows; a develop
 server is a test there.
 
+## Pages and actions between a production and its servers
+
+- A server's page says its stage and, for a test or develop server, its
+  production (a link); a production's page lists its test and develop
+  servers, each with its stage and its address.
+- The servers' lists show a test or develop server right after its
+  production, with its stage and whose it is (`_stage.html`, the same
+  widget on the page and in the rows).
+- **Merge into production `<parent>`** on a test or develop server: the
+  merge of before (a backup of production, the commits checked out on the
+  test merged and pushed, the modules updated, production restarted), from
+  its test into its parent's production; a job on both instances. A
+  repository the production has not is refused before anything is touched.
+- **Copy production to test** (Odoo, Docker) on a test or develop server
+  loads its parent's production into it.
+- **Test & activate** of a test or develop server checks it against its
+  production as before (folders and databases apart).
+- These work on the pair of `Settings.paired(name)`: a server of before
+  holding both, or a test or develop server seen with its parent's
+  production; the plugins' actions are unchanged.
+- `/api/servers` says each server's `stage` and `parent`; a machine of
+  before says none, and its rows read as before.
+
 ## The split of the servers of before
+
+OmniaCLI does it itself when it starts (`omniacli serve`, before the web),
+as its own user, and says it in its log (`journalctl -u omniacli`). Run as
+root by hand it does nothing and says so. By hand:
 
 ```bash
 systemctl stop omniacli
@@ -77,14 +106,41 @@ jobs of before (they keep the old key), the files dropped on a terminal.
 
 *Verified*: `tests/test_environments.py`.
 
-Not run at start yet: the merge of test into production and the copy of
-production into test still pair the two roles of one server; they move to
-parent and child first (next step).
+## Tried
+
+On 2026-12-03, in a Debian 13 container with systemd (the image of
+`packaging/debian/test_deb.sh`), a check package of this code, PostgreSQL 17,
+Python 3.13, Odoo 19.0 read from a local clone and a repository of the
+container (*verified*):
+
+- **New Odoo server** with a test: `acme` and `acme-test` (stage test,
+  parent `acme`), both live, Odoo answering on 8069 and 8079;
+- the pages, seen in Chrome: the production lists `acme-test`; the page of
+  `acme-test` says "test of acme" and has **Merge into production acme**
+  and **Copy production to test**; the Dashboard shows `acme-test` right
+  after `acme`; its Repositories ask one branch;
+- **Test & activate** of `acme-test`: folders and databases apart from
+  `acme`'s production;
+- a commit pushed on `develop`, pulled on `acme-test`, **merged**: a backup
+  of `acme`, the commit on `main` of the remote and in production, its
+  modules updated, `acme` restarted; the job on `acme/production` and
+  `acme-test/test`;
+- **Copy production to test** on `acme-test`: a row changed in `acme_prod`
+  is in `acme_test`, its Odoo answering after;
+- `acme/test/backups` and `acme-test/production/backups` answer, and a
+  backup is downloaded through `acme-test/production`;
+- **Add repository** and **×** on `acme-test`: cloned on its branch, in its
+  `odoo.conf` only (a repository without modules adds no folder), deleted;
+  then a merge refused before the backup (production has no such
+  repository);
+- a pair written in the servers file, OmniaCLI restarted: split at start,
+  said in `journalctl -u omniacli`, the files still `omniacli`'s, the
+  backups moved;
+- the package installed over the running one: both Odoo kept running;
+- `test_deb.sh` on the same package: all six systems passed.
 
 ## Next steps
 
-1. Pages: a production lists its test and develop servers, a test or
-   develop server shows its parent; merge into the parent and copy from it.
-2. **New test** / **New develop** on a production made here (Odoo.sh-like).
-3. Deleting a test or develop server made here (unit, folder, database).
-4. MCP, links and workspaces.
+1. **New test** / **New develop** on a production made here (Odoo.sh-like).
+2. Deleting a test or develop server made here (unit, folder, database).
+3. MCP, links and workspaces.

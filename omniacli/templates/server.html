@@ -10,22 +10,39 @@
 {% from "_instance_link.html" import instance_link %}
 {% from "_actions.html" import action_button %}
 {% from "_console.html" import logbox, console_script with context %}
+{% from "_stage.html" import stage %}
 <div class="server-head" style="padding: 0 0 14px; border: 0">
-  <h1 style="margin: 0">{{ server.name }}</h1>
+  <h1 style="margin: 0">{{ server.name }} <span style="font-size: 14px; font-weight: normal">{{ stage(server.stage, parent.name if parent else server.parent, prefix) }}</span></h1>
   <div class="actions" style="margin: 0">
-    {% if server.test %}<a class="button {{ 'current' if view == 'test' }}" href="{{ prefix }}/servers/{{ server.name }}?view=test">Test</a>{% endif %}
-    {% if server.production %}<a class="button {{ 'current' if view == 'production' }}" href="{{ prefix }}/servers/{{ server.name }}?view=production">Production</a>{% endif %}
-    {% if server.test and server.production %}<a class="button {{ 'current' if view == 'both' }}" href="{{ prefix }}/servers/{{ server.name }}?view=both">Both</a>
-    {% if is_admin %}<form method="post" action="{{ prefix }}/servers/{{ server.name }}/merge"
-          onsubmit="return confirm('Back up production, merge the commits deployed on test into production, push, update modules and restart production {{ server.name }}?')">
-      <button class="danger" {% if busy[server.production.key] or busy[server.test.key] %}disabled title="A job is running"{% endif %}>Merge test to production</button>
-    </form>{% endif %}{% endif %}
+    {% if server.test and server.production %}
+    <a class="button {{ 'current' if view == 'test' }}" href="{{ prefix }}/servers/{{ server.name }}?view=test">Test</a>
+    <a class="button {{ 'current' if view == 'production' }}" href="{{ prefix }}/servers/{{ server.name }}?view=production">Production</a>
+    <a class="button {{ 'current' if view == 'both' }}" href="{{ prefix }}/servers/{{ server.name }}?view=both">Both</a>
+    {% endif %}
+    {% if is_admin and pair %}{% set into = pair.production.server %}
+    <form method="post" action="{{ prefix }}/servers/{{ server.name }}/merge"
+          onsubmit='return confirm({{ ("Back up production " ~ into ~ ", merge into it the commits deployed on " ~ server.name ~ ", push, update modules and restart production " ~ into ~ "?") | tojson }})'>
+      <button class="danger" {% if busy[pair.production.key] or busy[pair.test.key] %}disabled title="A job is running"{% endif %}>{% if into == server.name %}Merge test to production{% else %}Merge into production {{ into }}{% endif %}</button>
+    </form>{% endif %}
     {# the plugin's actions on the whole server #}
     {% set server_off = "disabled" if busy.values() | select | list else "" %}
     {% for group, found in server_buttons.items() %}{% for b in found %}{{ action_button(b, server_off) }}{% endfor %}{% endfor %}
   </div>
 </div>
 
+{% if children %}
+<section class="panel" style="margin-bottom: 14px">
+  <h2 style="margin-top: 0">Test and develop servers</h2>
+  <table>
+    {% for c in children %}
+    <tr><td><a href="{{ prefix }}/servers/{{ c.name }}">{{ c.name }}</a></td>
+        <td>{{ stage(c.stage) }}</td>
+        <td>{% if c.status != "active" %}<span class="badge draft">{{ c.status }}</span>{% endif %}</td>
+        <td>{% if c.web %}<a class="mono" href="{{ c.web }}" target="_blank" rel="noopener">{{ c.web }} ↗</a>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
 <div class="instance-grid" style="--cols: {{ instances | length }}">
 {% for inst in instances %}
   <section class="panel instance-panel" data-key="{{ inst.key }}">

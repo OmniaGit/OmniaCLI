@@ -748,6 +748,11 @@ async def merge_to_production(job: Job, server: Server, backup_dir: Path) -> Non
     prod, test = server.production, server.test
     if prod is None or test is None:
         raise JobFailed(f"server {server.name} needs both a production and a test instance")
+    # a test or develop server may have a repository its production has not (docs/environments.md)
+    missing = [r.name for r in test.repositories if prod.repository(r.name) is None]
+    if missing:
+        raise JobFailed(f"{prod.key} has no repository {', '.join(missing)}: add it to production first, "
+                        "then merge")
 
     if prod.plugin.has_backup:
         await backup(job, prod, backup_dir)

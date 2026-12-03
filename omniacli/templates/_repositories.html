@@ -14,8 +14,9 @@
     {% else %}none{% endfor %}</div>
   <div class="add-repo" style="margin-top: 6px">
     <input type="text" class="mono repo-url" placeholder="https://github.com/acme/odoo-custom.git" aria-label="Repository address" size="40">
-    <input type="text" class="mono repo-production" placeholder="production branch" aria-label="Production branch" size="12">
-    {% if "test" in roles %}<input type="text" class="mono repo-test" placeholder="test branch" aria-label="Test branch" size="12">{% endif %}
+    {#- a test or develop server has only its test: one branch (docs/environments.md) #}
+    {% if "production" in roles %}<input type="text" class="mono repo-production" placeholder="production branch" aria-label="Production branch" size="12">{% endif %}
+    {% if "test" in roles %}<input type="text" class="mono repo-test" placeholder="{{ 'test branch' if 'production' in roles else 'branch' }}" aria-label="{{ 'Test branch' if 'production' in roles else 'Branch' }}" size="12">{% endif %}
     <input type="text" class="mono repo-name" placeholder="name (folder)" aria-label="Name" size="12">
     <button type="button" data-add-repo>Add repository</button>
     <span class="error repo-error"></span>
@@ -39,7 +40,7 @@
     box.querySelector("[data-add-repo]").onclick = async () => {
       const url = box.querySelector(".repo-url").value.trim();
       const name = box.querySelector(".repo-name").value.trim() || url.replace(/\.git$/, "").replace(/\/$/, "").split("/").pop();
-      const production = box.querySelector(".repo-production").value.trim();
+      const production = (box.querySelector(".repo-production") || {value: ""}).value.trim();
       const test = box.querySelector(".repo-test");
       const data = await post(box, base + "/add", {server, url, name, production_branch: production,
                                                    test_branch: (test && test.value.trim()) || production});

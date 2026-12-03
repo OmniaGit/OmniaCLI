@@ -796,6 +796,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         insts = [i for srv in servers for i in srv.instances.values()]
         return dict(zip([i.key for i in insts], await asyncio.gather(*(run_state(i) for i in insts))))
 
+    def row_sort(production: str, child: str) -> str:
+        """The order of a servers' list: a production, then its test and develop servers."""
+        return f"{production.casefold()}\x00{child.casefold()}"
+
     async def remote_servers(me: Principal) -> list[dict]:
         """The servers of every link, as Dashboard rows: an error row for a
         link that does not answer. Only for a user who logs in here."""
@@ -818,9 +822,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 for inst in instances.values():
                     text += [inst.get("database", ""), inst.get("service", "")]
                     text += [f"{r['name']} {r['branch']}" for r in inst.get("repositories", [])]
+                # an OmniaCLI of before says no stage: a production, or a test when it has only a test
+                stage = str(srv.get("stage") or ("production" if "production" in instances or not instances
+                                                 else "test"))
+                parent = srv.get("parent") or None
                 rows.append({
                     "link": link.name, "name": srv["name"], "label": f"{link.name} › {srv['name']}",
                     "base": f"/links/{link.name}",
+                    "stage": stage, "parent": parent,
+                    "sort": row_sort(f"{link.name} › {parent or srv['name']}", srv["name"] if parent else ""),
                     "roles": [r for r in ("production", "test") if r in instances],
                     "busy": {r: bool(i.get("busy")) for r, i in instances.items()},
                     # a linked OmniaCLI older than the state: no buttons
@@ -848,6 +858,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         rows = [
             {
                 "link": "", "name": srv.name, "label": srv.name, "base": prefix_of(request),
+                "stage": srv.stage, "parent": srv.parent,
+                "sort": row_sort(srv.parent or srv.name, srv.name if srv.parent else ""),
                 "workspace": settings.workspace_of(srv.name) or "",
                 "roles": [r for r in ("production", "test") if r in srv.instances],
                 "busy": {r: jobs.is_busy(i.key) for r, i in srv.instances.items()},
@@ -913,7 +925,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         base = f"{prefix_of(request)}/servers/{srv.name}"
         buttons = {i.key: action_buttons(i, i.plugin, "instance", me, f"{base}/{i.role}") for i in shown}
         plugin = plugins.registry().get(srv.type)
-        server_buttons = action_buttons(srv, plugin, "server", me, base)
+        # the pair the server's actions work on: a test or develop server's with its parent's production
+        pair = settings.paired(srv.name)
+        server_buttons = action_buttons(pair or srv, plugin, "server", me, base)
         # each dialog of the plugin's own, drawn once
         dialogs = sorted({f"{b['plugin']}/{b['action'].dialog}"
                           for groups in [*buttons.values(), server_buttons]
@@ -981,7 +995,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "restore_fields": [_field_dict(f) for f in plugin.restore_fields()] if plugin else [],
                 "backup_fields": [_field_dict(f) for f in plugin.backup_fields()] if plugin else [],
                 "server": srv,
-                "view": view if view in srv.instances else "both",
+                # a server with one instance (a test or develop server): that one, not "both"
+                "view": view if view in srv.instances else (next(iter(srv.instances)) if len(srv.instances) == 1
+                                                             else "both"),
                 "instances": shown,
                 "buttons": buttons,
                 "server_buttons": server_buttons,
@@ -996,7 +1012,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "repo_status": {i.key: s for i, s in zip(shown, statuses)},
                 "package_state": {i.key: packages.installed_state(i.package) for i in shown if i.package},
                 "auto_state": updater.state,
-                "busy": {i.key: jobs.is_busy(i.key) for i in srv.instances.values()},
+                "busy": {i.key: jobs.is_busy(i.key) for i in (pair or srv).instances.values()},
+                # merge: what goes into which production (None: no pair)
+                "pair": pair,
+                "parent": settings.servers.get(srv.parent) if srv.parent else None,
+                "children": [{"name": c.name, "stage": c.stage, "status": c.status,
+                              "web": c.test.web_url if c.test else None}
+                             for c in settings.children(srv.name)],
                 "busy_job": {i.key: jobs.running_on(i.key) for i in shown},
                 # Odoo started by OmniaCLI: its pid, None when stopped
                 "running": {i.key: ops.managed_pid(i) for i in shown if i.restart.type == "process"},
@@ -1028,6 +1050,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             {
                 "name": srv.name,
                 "type": srv.type,
+                # what it is for, and the production it was made of (docs/environments.md)
+                "stage": srv.stage,
+                "parent": srv.parent,
                 "instances": {
                     role: {
                         # the plugin's fields (Odoo: database)
@@ -1504,15 +1529,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/servers/{server}/merge")
     async def action_merge(request: Request, server: str, user: Principal = Depends(admin)):
-        srv = settings.servers.get(server)
-        if srv is None or not srv.active or srv.production is None or srv.test is None:
+        # a test or develop server: into the production of its parent (docs/environments.md)
+        srv = settings.paired(server)
+        if srv is None:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, f"No server {server} with production and test"
             )
         return started(
             request,
             jobs.submit(
-                f"Merge test to production {server}",
+                f"Merge test to production {server}" if srv.production.server == server
+                else f"Merge {server} into production {srv.production.server}",
                 [srv.production.key, srv.test.key],
                 f"manual: {user}",
                 lambda job: ops.merge_to_production(job, srv, settings.backup_dir),
@@ -1608,6 +1635,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                             user: Principal = Depends(current_user)):
         """An action of the plugin of the server, on the whole server."""
         srv = active_server(server)
+        # a test or develop server's actions work on it and its parent's production (copy production to test)
+        srv = settings.paired(server) or srv
         return await run_action(request, srv, [i.key for i in srv.instances.values()],
                                 plugins.registry().get(srv.type), plugin, action, "server", user)
 
@@ -1870,7 +1899,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if payload.get("activate"):
                 # the server of the form gets its git credentials, as a saved one has them
                 gitcredentials.apply(parsed, gitcredentials.options_for(settings, name))
-                report = await checks.check_server(parsed, settings.backup_dir, settings.machine)
+                report = await checks.check_server(parsed, settings.backup_dir, settings.machine,
+                                                   parent_production(parsed))
                 if checks.passed(report):
                     parsed.status = "active"
                 elif was_active:
@@ -1915,7 +1945,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except (ConfigError, TypeError, ValueError, AttributeError) as exc:
             return refuse(str(exc))
         gitcredentials.apply(parsed, gitcredentials.options_for(settings, name))
-        report = await checks.check_server(parsed, settings.backup_dir, settings.machine)
+        report = await checks.check_server(parsed, settings.backup_dir, settings.machine,
+                                                   parent_production(parsed))
         return {"ok": checks.passed(report), "checks": [c.to_dict() for c in report]}
 
     @app.post("/api/servers/branches", dependencies=[Depends(admin)])
@@ -1940,6 +1971,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         settings.servers = servers
         gitcredentials.bind(settings)
         await updater.reload()
+
+    def parent_production(srv) -> Instance | None:
+        """The production of the parent of a test or develop server, None: none."""
+        parent = settings.servers.get(srv.parent) if srv.parent else None
+        return parent.production if parent is not None else None
 
     async def store(servers):
         """write_servers; a response on error (a test or develop server whose
@@ -2171,7 +2207,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             srv = settings.servers.get(name)
             if srv is None:
                 return refuse(f"No server {name}", status.HTTP_404_NOT_FOUND)
-            report = await checks.check_server(srv, settings.backup_dir, settings.machine)
+            report = await checks.check_server(srv, settings.backup_dir, settings.machine,
+                                               parent_production(srv))
             ok = checks.passed(report)
             if ok and not srv.active:
                 srv.status = "active"

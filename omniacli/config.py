@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime
 import hashlib
 import ipaddress
@@ -438,7 +439,9 @@ class Settings:
 
         server/test of a production with no test of its own is the test of its
         only test server (docs/environments.md): what another machine, a
-        schedule there or an MCP client named before the split still reaches."""
+        schedule there or an MCP client named before the split still reaches.
+        server/production of a test or develop server is its parent's
+        production: what the server's dialogs (copy production to test) ask."""
         srv = self.servers.get(server)
         if srv is None or not (srv.active or drafts):
             return None
@@ -447,7 +450,28 @@ class Settings:
             tests = [c for c in self.children(server) if c.stage == "test" and (c.active or drafts)]
             if len(tests) == 1:
                 found = tests[0].instances.get("test")
+        if found is None and role == "production" and srv.parent:
+            parent = self.servers.get(srv.parent)
+            if parent is not None and (parent.active or drafts):
+                found = parent.instances.get("production")
         return found
+
+    def paired(self, server: str) -> Server | None:
+        """The production and the test an action between them works on
+        (merge, copy of production into test, their checks): a server of
+        before holding both, or a test or develop server seen with the
+        production of its parent (a Server named as the child, its two
+        instances those of the two servers). None: no such pair, or one of
+        the two not live."""
+        srv = self.servers.get(server)
+        if srv is None or not srv.active:
+            return None
+        if srv.production is not None and srv.test is not None:
+            return srv
+        parent = self.servers.get(srv.parent) if srv.parent else None
+        if srv.test is None or parent is None or not parent.active or parent.production is None:
+            return None
+        return dataclasses.replace(srv, instances={"production": parent.production, "test": srv.test})
 
     def children(self, server: str) -> list[Server]:
         """The test and develop servers made of production server, by name."""

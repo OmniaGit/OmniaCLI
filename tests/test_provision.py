@@ -295,7 +295,12 @@ async def test_repositories_of_a_server_made_here(client, monkeypatch, tmp_path)
     await wait_job(client, add.json()["job"])
     # each server its own: the production's repositories here, the test's on its own server
     assert calls[-1] == ("add", "plm", "https://github.com/OmniaGit/odooplm.git", {"production": "20.0"})
-    assert "/api/servers/acme-test/repositories" in (await client.get("/servers/acme-test", headers=auth())).text
+    test_page = (await client.get("/servers/acme-test", headers=auth())).text
+    assert "/api/servers/acme-test/repositories" in test_page
+    # a test server: one branch asked, no production branch; the crumbs say Test, not Both
+    assert 'placeholder="branch"' in test_page and "production branch" not in test_page
+    assert "Both" not in test_page
+    assert 'placeholder="production branch"' in page.text and 'placeholder="test branch"' not in page.text
     test_add = await client.post("/api/servers/acme-test/repositories/add", headers=auth(), json={
         "name": "plm", "url": "https://github.com/OmniaGit/odooplm.git", "test_branch": "dev"})
     await wait_job(client, test_add.json()["job"])

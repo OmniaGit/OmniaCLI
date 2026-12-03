@@ -272,3 +272,107 @@ def test_the_command(tmp_path, capsys, monkeypatch):
     assert "Done" in capsys.readouterr().out
     assert cli.main(["split-servers", "-c", str(config)]) == 0
     assert "nothing to split" in capsys.readouterr().out
+
+
+# --- step 2: the pair of a test or develop server and its production ---------
+
+
+def split_in_memory(settings):
+    """srv of the env fixture as after the split: srv (production) and srv-test (its test)."""
+    import dataclasses
+    srv = settings.servers["srv"]
+    test = srv.instances.pop("test")
+    child = dataclasses.replace(srv, name="srv-test", instances={"test": test}, stage="test", parent="srv")
+    settings.servers["srv-test"] = child
+    return srv, child
+
+
+async def test_a_test_server_merges_into_the_production_of_its_parent(env):
+    from omniacli import ops
+    from .test_ops import head, job, push_change, remote_head
+    settings = env["settings"]
+    srv, child = split_in_memory(settings)
+    pair = settings.paired("srv-test")
+    assert pair.name == "srv-test" and pair.production is srv.production and pair.test is child.test
+    assert settings.paired("srv") is None  # a production alone has nothing to merge
+    test = child.test
+    push_change(env, "odoo", "test", "feature.txt")
+    await ops.pull(job(), test)
+    tested = head(test.repository("odoo").path)
+    await ops.merge_to_production(job(), pair, settings.backup_dir)
+    prod_odoo = srv.production.repository("odoo").path
+    assert remote_head(env["remotes"]["odoo"], "main") == head(prod_odoo)
+    from .conftest import sh
+    sh("git", "merge-base", "--is-ancestor", tested, "HEAD", cwd=prod_odoo)
+    # a repository the production has not: said, nothing merged
+    extra = dataclasses_replace_repo(test.repositories[0], "extra")
+    test.repositories.append(extra)
+    import pytest as _pytest
+    from omniacli.jobs import JobFailed
+    with _pytest.raises(JobFailed, match="has no repository extra: add it to production first"):
+        await ops.merge_to_production(job(), pair, settings.backup_dir)
+
+
+def dataclasses_replace_repo(repo, name):
+    import dataclasses
+    return dataclasses.replace(repo, name=name)
+
+
+def test_the_production_of_a_test_server_by_its_name(env):
+    settings = env["settings"]
+    srv, child = split_in_memory(settings)
+    # its dialogs ask /api/servers/<it>/production/...: its parent's
+    assert settings.instance("srv-test", "production") is srv.production
+    assert settings.instance("srv", "test") is child.test
+    settings.servers["srv"].status = "draft"
+    assert settings.paired("srv-test") is None and settings.instance("srv-test", "production") is None
+
+
+async def test_the_pages_say_parent_and_children(client):
+    child = await client.get("/servers/acme-test", headers=auth())
+    assert child.status_code == 200
+    assert "Merge into production acme" in child.text and '/servers/acme"' in child.text
+    prod = await client.get("/servers/acme", headers=auth())
+    assert "Test and develop servers" in prod.text and '/servers/acme-test"' in prod.text
+    assert "Merge" not in prod.text.split("Test and develop servers")[0]
+    listed = {s["name"]: s for s in (await client.get("/api/servers", headers=auth())).json()}
+    assert (listed["acme-test"]["stage"], listed["acme-test"]["parent"]) == ("test", "acme")
+    assert (listed["acme"]["stage"], listed["acme"]["parent"]) == ("production", None)
+    dash = (await client.get("/", headers=auth())).text
+    # the production, then its test server, which says whose it is
+    assert dash.index('data-server="acme"') < dash.index('data-server="acme-test"')
+    assert 'of <a href="/servers/acme">acme</a>' in dash
+
+
+async def test_the_merge_of_a_test_server_is_a_job_on_both(client, monkeypatch):
+    from omniacli import ops
+    seen = {}
+
+    async def fake_merge(job, server, backup_dir):
+        seen["pair"] = (server.production.key, server.test.key)
+
+    monkeypatch.setattr(ops, "merge_to_production", fake_merge)
+    resp = await client.post("/servers/acme-test/merge", headers=auth())
+    assert resp.status_code == 303
+    job_id = resp.headers["location"].rsplit("/", 1)[-1]
+    for _ in range(200):
+        data = (await client.get(f"/api/jobs/{job_id}", headers=auth())).json()
+        if data["status"] != "running":
+            break
+        await asyncio.sleep(0.05)
+    assert data["title"] == "Merge acme-test into production acme"
+    assert set(data["instances"]) == {"acme/production", "acme-test/test"}
+    assert seen["pair"] == ("acme/production", "acme-test/test")
+    assert (await client.post("/servers/acme/merge", headers=auth())).status_code == 404
+
+
+def test_omniacli_splits_at_start(tmp_path, monkeypatch, capsys):
+    config = machine(tmp_path)
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 0)
+    cli._split_at_start(cli.load_settings(config))
+    assert "only when OmniaCLI runs as its own user" in capsys.readouterr().err
+    assert "acme-test-2" not in yaml.safe_load((config.parent / "servers.yaml").read_text())["servers"]
+    monkeypatch.undo()
+    cli._split_at_start(cli.load_settings(config))
+    assert "acme split: its test is the server acme-test-2" in capsys.readouterr().err
+    assert "acme-test-2" in yaml.safe_load((config.parent / "servers.yaml").read_text())["servers"]

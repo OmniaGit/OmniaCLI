@@ -940,12 +940,15 @@ server made of a production, its **parent** (`stage` and `parent` in the
 servers file; a server of before is a production, or a test when it has only
 a test). A production with test or develop servers is deleted after them;
 renaming it renames their parent; they use its git credentials, their own
-over them. `<server>/test` of a production with no test of its own reaches
-its only test server, so what named it before the split still works.
-`omniacli split-servers [--apply]`, run as OmniaCLI's user with OmniaCLI
-stopped, makes each server that holds a production and a test two servers,
-`<name>` and `<name>-test`, and moves its backups, schedules, groups and logs
-(a workspace's servers keep their pair). Every step:
+over them. A production's page lists them, theirs links it, and the lists
+show them right after it. On a test or develop server **Merge into
+production** merges it into its parent's production and **Copy production to
+test** loads that production into it. `<server>/test` of a production with
+no test of its own reaches its only test server, so what named it before the
+split still works. When OmniaCLI starts it makes each server that holds a
+production and a test two servers, `<name>` and `<name>-test`, and moves its
+backups, schedules, groups and logs (a workspace's servers keep their pair;
+by hand: `omniacli split-servers [--apply]`). Every step:
 [docs/environments.md](docs/environments.md).
 
 ### Git credentials
