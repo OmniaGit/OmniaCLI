@@ -210,6 +210,11 @@ async def test_config_clone_rename_delete(client, env):
 
     server = server_to_dict(settings.servers["srv"])
     server["test"]["auto_update"] = {"enabled": True, "interval_minutes": 10, "window": "00:00-00:01"}
+    # a new server holds one environment: a production and a test together are refused
+    resp = await client.post("/api/servers/save", headers=POST,
+                             json={"original": None, "name": "srv2", "server": server})
+    assert resp.status_code == 400 and "not both" in resp.json()["error"]
+    server.pop("production")
 
     resp = await client.post("/api/servers/save", headers=POST,
                              json={"original": None, "name": "srv2", "server": server})

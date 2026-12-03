@@ -147,6 +147,34 @@ async def test_the_form_keeps_stage_and_parent_and_a_rename_moves_the_children(c
     assert on_disk["acme-test"]["parent"] == "acme2"
 
 
+async def test_the_form_makes_one_environment_with_its_stage_and_production(client):
+    page = (await client.get("/config/new", headers=auth())).text
+    assert 'id="stage"' in page and '"productions": ["acme"]' in page
+    # the production's own form does not offer itself
+    assert '"productions": []' in (await client.get("/config/acme/edit", headers=auth())).text
+    dev = {"type": "odoo", "stage": "develop", "parent": "acme", "test": inst(db="d")}
+    resp = await client.post("/api/servers/save", headers=auth(), json={"original": None, "name": "acme-dev",
+                                                                       "server": dev})
+    assert resp.status_code == 200, resp.text
+    saved = client.settings.servers["acme-dev"]
+    assert (saved.stage, saved.parent, saved.status) == ("develop", "acme", "draft")
+    assert sorted(c.name for c in client.settings.children("acme")) == ["acme-dev", "acme-test"]
+    for bad, message in [({**dev, "parent": "nope"}, "no server nope"),
+                         ({**dev, "parent": "acme-test"}, "production"),
+                         ({"type": "odoo", "stage": "test", "production": inst(db="p")}, "under 'test'"),
+                         ({"type": "odoo", "production": inst(db="p"), "test": inst(db="q")}, "not both")]:
+        resp = await client.post("/api/servers/save", headers=auth(), json={"original": None, "name": "x",
+                                                                           "server": bad})
+        assert resp.status_code in (400, 409) and message in resp.json()["error"], (bad, resp.text)
+    # production made a test server while it has children: refused
+    data = {**server_to_dict(client.settings.servers["acme-test"])}
+    prod = {"type": "odoo", "stage": "test", "test": inst()}
+    resp = await client.post("/api/servers/save", headers=auth(), json={"original": "acme", "name": "acme",
+                                                                       "server": prod})
+    assert resp.status_code in (400, 409) and "production" in resp.json()["error"], resp.text
+    assert data["parent"] == "acme"
+
+
 async def test_the_old_name_of_the_test_reaches_the_test_server(client):
     resp = await client.get("/api/servers/acme/test/backups", headers=auth())
     assert resp.status_code == 200

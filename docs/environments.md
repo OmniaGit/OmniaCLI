@@ -72,6 +72,26 @@ server is a test there.
 - `/api/servers` says each server's `stage` and `parent`; a machine of
   before says none, and its rows read as before.
 
+## Making a server by hand: Configure, Discover, MCP
+
+Each new server holds one environment:
+
+- **Configure › New server** (and Edit, Clone) asks its **Stage** and, for a
+  test or develop server, its **Production** (the productions of the file,
+  or none). The form shows the one box of that stage's instance; changing
+  the stage between production and test moves what is typed to the other
+  box. A production and a test saved together are refused, but for a server
+  of before that holds both (a workspace's): its form keeps its two boxes.
+- **Discover** gives each instance found a name and a stage; a test or
+  develop one may name its production, a server here or one found on the
+  page. Two instances with the same name are refused. A client of before
+  sending `role` is read as the stage.
+- **MCP**: the instructions say servers are environments; `list_servers`
+  and `server_status` give `stage`, `parent` and `children`;
+  `add_draft_server` takes `stage` and `parent` and refuses production and
+  test together. A production named with role `test` reaches its only test
+  server; with two, the error names them.
+
 ## The split of the servers of before
 
 OmniaCLI does it itself when it starts (`omniacli serve`, before the web),
@@ -216,8 +236,33 @@ Delete server, the same container, Odoo 19.0 (*verified*):
   two; Delete on `acme` refused (a production);
 - `acme-dev` made again with the same name: live.
 
+Configure, Discover, MCP and links, the same day (*verified*):
+
+- the test suite: the form's model and saves (a develop with its
+  production, a parent that is no production, a pair refused, a production
+  with children made a test refused), Discover (one environment per name, a
+  parent among the items), MCP (`list_servers`, `server_status`,
+  `add_draft_server`, two test servers named);
+- the form in Chrome, in a container: New server with stage develop and
+  production `acme`, **Save as draft** from the page: `acme-dev2` in the
+  file with `stage: develop`, `parent: acme`, only its `test`; Edit of
+  `acme-test` shows stage test and production acme;
+- two containers linked both ways, one with this code, one with OmniaCLI
+  2026.1.62: each opens the other's Dashboard, server pages and Tunnels.
+  2026.1.62 shows the production, test and develop servers of this one
+  with their stage and production (pages drawn by this one); this one
+  shows the pair and the test-only server of 2026.1.62 as before (its own
+  pages).
+
+## Workspaces
+
+The servers of a workspace keep their production and test together: each
+instance of a workspace is one Docker project of both, made by the root
+helper (`workspacehelper.py`, its ports, subnets and `.env` per pair). Making
+them environments is a work of its own, not done.
+
 ## Next steps
 
-1. MCP, links and workspaces.
+1. Workspaces as environments (above).
 2. A develop server on a new branch, made from production's and pushed
    (today the branch must be on the remote).

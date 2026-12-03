@@ -49,6 +49,7 @@ from .config import (
     PULLER_FILE_MIB,
     PULLER_KEEP_HOURS,
     ROLES,
+    STAGES,
     SANDBOX_MB_LIMITS,
     SERVER_NAME,
     MACHINE_DEVELOPMENT,
@@ -1822,6 +1823,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     "links": sorted(settings.link_targets),
                     # or a puller connection (Pullers page)
                     "connections": sorted(settings.connections),
+                    # the productions a test or develop server may name (docs/environments.md)
+                    "productions": sorted(n for n, s in settings.servers.items()
+                                          if s.stage == "production" and s.production is not None and n != original),
                 },
             },
         )
@@ -1889,6 +1893,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # only passing checks make it active
             server_data["status"] = "draft"
             kept = settings.servers.get(original) if original is not None else None
+            if server_data.get("production") and server_data.get("test") and not (
+                    kept is not None and kept.production is not None and kept.test is not None):
+                # one environment per server; a pair of before (a workspace's) is still saved
+                return refuse("A server holds a production or a test, not both: save the test as a server "
+                              "of its own, stage test, its production this one")
             if kept is not None and kept.stage != "production" and not server_data.get("production"):
                 # the form does not show them (yet): a saved test or develop server keeps its stage and
                 # parent (a production's is what its instances say, as for a server of before)
@@ -2007,6 +2016,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 parsed = parse_servers({name: {**data, "status": "draft"}}, settings.logs_dir)[name]
             except (TypeError, ValueError, AttributeError) as exc:
                 raise ConfigError(str(exc)) from exc
+            # a parent that is no production here is refused, as on the web
+            check_parents({**settings.servers, name: parsed})
             try:
                 await write_servers({**settings.servers, name: parsed})
             except OSError as exc:
@@ -2219,7 +2230,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.get("/config/discover", dependencies=[Depends(admin)])
     async def config_discover(request: Request):
-        return _TEMPLATES.TemplateResponse(request, "discover.html", {"roles": ROLES})
+        return _TEMPLATES.TemplateResponse(request, "discover.html", {
+            "stages": STAGES,
+            # what a test or develop server found may name as its production
+            "productions": sorted(n for n, s in settings.servers.items()
+                                  if s.stage == "production" and s.production is not None)})
 
     @app.get("/api/servers/discover", dependencies=[Depends(admin)])
     async def discover_list():
@@ -2238,24 +2253,32 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/api/servers/discover", dependencies=[Depends(admin)])
     async def discover_save(payload: dict = Body(...)):
-        """Save what the Discover page chose as drafts: items of {name, role,
-        type, instance}; the items of one name are the instances of one server."""
+        """Save what the Discover page chose as drafts: items of {name, stage,
+        parent, type, instance}, each one server of one environment
+        (docs/environments.md); parent: a production here or of these items.
+        An item of before gives role instead of stage (production or test)."""
         servers: dict[str, dict] = {}
         for item in payload.get("items") or []:
             if not isinstance(item, dict) or not isinstance(item.get("instance"), dict):
-                return refuse("Every item needs a name, a role, a type and its instance")
-            name, role = str(item.get("name") or "").strip(), str(item.get("role") or "")
+                return refuse("Every item needs a name, a stage, a type and its instance")
+            name = str(item.get("name") or "").strip()
+            stage = str(item.get("stage") or item.get("role") or "")
+            parent = str(item.get("parent") or "").strip()
             kind = str(item.get("type") or "")
             if not SERVER_NAME.fullmatch(name):
                 return refuse(f"{name!r}: a server name is letters, digits, '.', '_' and '-'")
-            if role not in ROLES:
-                return refuse(f"{name}: the role is {' or '.join(ROLES)}")
-            server = servers.setdefault(name, {"type": kind, "status": "draft"})
-            if server["type"] != kind:
-                return refuse(f"{name}: its instances are of different types")
-            if role in server:
-                return refuse(f"{name}: two instances of role {role}")
-            server[role] = item["instance"]
+            if stage not in STAGES:
+                return refuse(f"{name}: the stage is {', '.join(STAGES)}")
+            if name in servers:
+                return refuse(f"{name}: two instances with this name; each server holds one environment: "
+                              "give the test its own name and its production")
+            server = servers[name] = {"type": kind, "status": "draft"}
+            if stage == "production":
+                server["production"] = item["instance"]
+            else:
+                server.update({"stage": stage, "test": item["instance"]})
+                if parent:
+                    server["parent"] = parent
         if not servers:
             return refuse("Choose at least one instance")
         async with config_lock:

@@ -401,8 +401,9 @@ async def test_cpu_and_memory_applied_when_changed(workspaces, client, env, monk
     from omniacli import workspaceops
 
     settings = env["settings"]
+    one = {k: v for k, v in server_to_dict(settings.servers["srv"]).items() if k != "production"}
     resp = await client.post("/api/servers/save", headers=POST, json={
-        "original": None, "name": "acme-main", "server": server_to_dict(settings.servers["srv"])})
+        "original": None, "name": "acme-main", "server": one})
     assert resp.status_code == 200, resp.text
     applied = []
 
@@ -440,7 +441,8 @@ async def test_servers_keep_or_leave_their_workspace(workspaces, client, env):
     assert settings.workspaces["acme"].servers == []
     # a leftover name in a workspace is not inherited by a new server
     settings.workspaces["beta"].servers.append("ghost")
-    resp = await client.post("/api/servers/save", headers=POST, json={"original": None, "name": "ghost", "server": server})
+    one = {k: v for k, v in server.items() if k != "production"}
+    resp = await client.post("/api/servers/save", headers=POST, json={"original": None, "name": "ghost", "server": one})
     assert resp.status_code == 200 and settings.workspaces["beta"].servers == []
     assert load_workspaces(settings.workspaces_file)["beta"].servers == []
 

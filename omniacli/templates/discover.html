@@ -7,8 +7,9 @@
 {% block content %}
 <h1>Discover</h1>
 <p class="muted">The instances running on this machine, and the systemd units that start one (stopped ones too),
-read from the processes and from systemd. Choose the ones to add, give each a server name and a role: they are
-saved as <strong>drafts</strong>, two instances with the same name as the production and the test of one server.
+read from the processes and from systemd. Choose the ones to add, give each a server name and a stage: they are
+saved as <strong>drafts</strong>, each a server of its own. A test or develop server names its production: a server
+already here or one of those found.
 Then open each draft, complete what the notes say and run <strong>Test &amp; activate</strong>.
 Nothing on the machine is changed.</p>
 <div id="error" class="banner" hidden></div>
@@ -20,6 +21,7 @@ Nothing on the machine is changed.</p>
   </div>
 </div>
 <div id="found"></div>
+<datalist id="discover-productions"></datalist>
 <style>
 .found-item { margin-bottom: 12px; }
 .found-item h2 { font-size: 1rem; margin: 0 0 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -31,7 +33,7 @@ Nothing on the machine is changed.</p>
 </style>
 <script>
 (function () {
-  const prefix = "{{ prefix }}", roles = {{ roles | list | tojson }};
+  const prefix = "{{ prefix }}", stages = {{ stages | list | tojson }}, productions = {{ productions | tojson }};
   const errorBox = document.getElementById("error"), status = document.getElementById("status");
   const list = document.getElementById("found"), save = document.getElementById("save");
   let found = [];
@@ -81,14 +83,31 @@ Nothing on the machine is changed.</p>
       box.append(facts);
       if (item.notes.length) box.append(el("ul", {}, ...item.notes.map((n) => el("li", {}, n))));
       if (usable) {
-        const select = el("select", {"data-k": "role", "aria-label": "Role"}, ...roles.map((r) => new Option(r, r)));
+        const select = el("select", {"data-k": "stage", "aria-label": "Stage"}, ...stages.map((r) => new Option(r, r)));
+        const parent = el("input", {type: "text", class: "mono", "data-k": "parent", list: "discover-productions",
+                                    placeholder: "none", size: 20});
+        const parentLabel = el("label", {hidden: true}, "Production ", parent);
+        select.onchange = () => { parentLabel.hidden = select.value === "production"; offerProductions(); };
+        const nameInput = el("input", {type: "text", class: "mono", "data-k": "name", value: name, required: true});
+        nameInput.oninput = offerProductions;
         box.append(el("div", {class: "actions", style: "margin: 0"},
-          el("label", {}, "Server name ", el("input", {type: "text", class: "mono", "data-k": "name", value: name, required: true})),
-          el("label", {}, "Role ", select)));
+          el("label", {}, "Server name ", nameInput), el("label", {}, "Stage ", select), parentLabel));
       }
       list.append(box);
     });
     save.hidden = !found.some((item) => !item.error && !item.skip && !item.known);
+    offerProductions();
+  }
+
+  // the productions a test or develop server may name: those here and those chosen on this page
+  function offerProductions() {
+    const names = new Set(productions);
+    for (const box of list.querySelectorAll("[data-i]")) {
+      if (box.querySelector('[data-k="use"]')?.checked && box.querySelector('[data-k="stage"]')?.value === "production") {
+        names.add(box.querySelector('[data-k="name"]').value.trim());
+      }
+    }
+    document.getElementById("discover-productions").replaceChildren(...[...names].sort().map((n) => new Option(n, n)));
   }
 
   document.getElementById("search").addEventListener("click", async (ev) => {
@@ -107,7 +126,9 @@ Nothing on the machine is changed.</p>
     for (const box of list.querySelectorAll("[data-i]")) {
       if (!box.querySelector('[data-k="use"]')?.checked) continue;
       const item = found[Number(box.dataset.i)];
-      items.push({name: box.querySelector('[data-k="name"]').value.trim(), role: box.querySelector('[data-k="role"]').value,
+      const stage = box.querySelector('[data-k="stage"]').value;
+      items.push({name: box.querySelector('[data-k="name"]').value.trim(), stage,
+                  parent: stage === "production" ? "" : box.querySelector('[data-k="parent"]').value.trim(),
                   type: item.type, instance: item.instance});
     }
     if (!items.length) return fail("Choose at least one instance");

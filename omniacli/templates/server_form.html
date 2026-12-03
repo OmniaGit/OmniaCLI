@@ -16,7 +16,15 @@
              title="Letters, digits, '.', '_' and '-'">
       <label for="type">Type</label>
       <select id="type" title="The plugin that serves the server; an existing server keeps its type"></select>
+      <label for="stage">Stage</label>
+      <select id="stage" title="What the server is for: a production, or a test or develop server whose commits are merged into its production">
+        <option value="production">production</option><option value="test">test</option><option value="develop">develop</option>
+      </select>
+      <label for="parent" class="parent-row">Production</label>
+      <select id="parent" class="parent-row" title="The production this server is a test or develop server of: its page lists it, Merge goes into it, Copy production to test copies from it"></select>
     </div>
+    <p class="muted" id="pair-note" hidden>A server of before holding a production and a test (a workspace's
+      keeps them together): its stage is production. Another server holds one environment.</p>
   </fieldset>
   <div id="roles"></div>
   <div class="actions">
@@ -200,14 +208,34 @@ function pluginFields(box, role, values) {
 
 const boxes = {};
 document.getElementById("name").value = MODEL.name;
-for (const role of ROLES) {
+// a server of before holding both (a workspace's) keeps its two boxes; any
+// other holds one environment: the box of its stage's role (docs/environments.md)
+const PAIR = !!(MODEL.server.production && MODEL.server.test);
+const stageSelect = document.getElementById("stage"), parentSelect = document.getElementById("parent");
+const roleOf = (stage) => (stage === "production" ? "production" : "test");
+stageSelect.value = MODEL.server.stage || (MODEL.server.production || !MODEL.server.test ? "production" : "test");
+parentSelect.add(new Option("none", ""));
+for (const name of MODEL.productions) parentSelect.add(new Option(name, name));
+if (MODEL.server.parent && !MODEL.productions.includes(MODEL.server.parent)) {
+  parentSelect.add(new Option(MODEL.server.parent + " (no such production)", MODEL.server.parent));
+}
+parentSelect.value = MODEL.server.parent || "";
+stageSelect.disabled = PAIR;
+document.getElementById("pair-note").hidden = !PAIR;
+const showParent = () => {
+  for (const el of document.querySelectorAll(".parent-row")) el.hidden = PAIR || stageSelect.value === "production";
+};
+showParent();
+
+function makeBox(role, data) {
   const box = document.getElementById("role-template").content.firstElementChild.cloneNode(true);
-  const data = MODEL.server[role];
   const values = data || DEFAULTS;
   box.querySelector(".role").textContent = role;
   box.querySelector(".role").classList.add(role);
   const enabled = box.querySelector(".enabled"), body = box.querySelector(".body");
-  enabled.checked = !!data || (!MODEL.original && Object.keys(MODEL.server).length === 0);
+  enabled.checked = !PAIR || !!data;
+  // one environment: its one box is always used
+  enabled.hidden = !PAIR;
   body.hidden = !enabled.checked;
   enabled.onchange = () => { body.hidden = !enabled.checked; };
   for (const input of box.querySelectorAll("[data-k]")) {
@@ -221,11 +249,24 @@ for (const role of ROLES) {
   const type = box.querySelector('[data-k="restart.type"]');
   type.onchange = () => processFields(box);
   pluginFields(box, role, data);
-  document.getElementById("roles").appendChild(box);
-  boxes[role] = box;
+  return box;
 }
+for (const role of PAIR ? ROLES : [roleOf(stageSelect.value)]) {
+  boxes[role] = makeBox(role, MODEL.server[role]);
+  document.getElementById("roles").appendChild(boxes[role]);
+}
+// production <-> test or develop: what is typed moves to the box of the new role
+stageSelect.onchange = () => {
+  showParent();
+  const role = roleOf(stageSelect.value), [old] = Object.keys(boxes);
+  if (role === old) return;
+  const box = makeBox(role, roleValues(boxes[old]));
+  boxes[old].replaceWith(box);
+  delete boxes[old];
+  boxes[role] = box;
+};
 typeSelect.onchange = () => {
-  for (const role of ROLES) {
+  for (const role of Object.keys(boxes)) {
     pluginFields(boxes[role], role, roleValues(boxes[role]));
     for (const el of boxes[role].querySelectorAll(".from-link-row")) el.hidden = !currentType().has_restore;
     boxes[role].offerLinkServers();
@@ -385,7 +426,11 @@ function roleValues(box) {
 // The server as the form holds it, as the servers file has it.
 function formServer() {
   const server = {type: typeSelect.value};
-  for (const role of ROLES) {
+  if (!PAIR) {
+    server.stage = stageSelect.value;
+    if (stageSelect.value !== "production" && parentSelect.value) server.parent = parentSelect.value;
+  }
+  for (const role of Object.keys(boxes)) {
     const box = boxes[role];
     if (!box.querySelector(".enabled").checked) continue;
     const data = roleValues(box);
