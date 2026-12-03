@@ -21974,11 +21974,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             name, number = f"{base[:28]}-{number}", number + 1
         return name
 
-    def template_of_major(major: int):
+    def template_of_series(series: str | None):
+        """The template a database of series (19.0, 6.1: dumpinfo.series_of) becomes an instance of, None when none
+        is here: odoo-<major> first, else the one whose name or label says that series (openerp-6.1 for 6.1, never
+        for 6.0)."""
+        if not series:
+            return None
         found = workspaceops.templates()
-        if f"odoo-{major}" in found:
+        major, _, minor = series.partition(".")
+        if minor == "0" and f"odoo-{major}" in found:
             return found[f"odoo-{major}"]
-        return next((t for t in found.values() if modulecatalog.series_of(t.name, t.label) == f"{major}.0"), None)
+        return next((t for t in found.values() if modulecatalog.odoo_series(t.name, t.label) == series), None)
+
+    def dump_series(info: dict) -> str | None:
+        """The series of a dump read (dumpinfo.read, offsiterestore.info_of): its own, else <major>.0."""
+        return info.get("series") or (f"{info['major']}.0" if info.get("major") is not None else None)
 
     def mcp_source(who: str) -> str:
         """The source of a job an MCP call starts: a token by its name, as its workspace's users read it."""
@@ -22053,6 +22063,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         major = info["major"]
         if major is None:
             raise ActionRefused(f"{file} says no Odoo version (no manifest.json, no version of the module base)")
+        # its series, 6.1 for an OpenERP 6.1 (not 6.0): the template, the catalog and the branches are of it
+        series = dump_series(info)
+        said = dumpinfo.label(series)
         # the template: the production's of staging_of, else the one of its version
         parent = None
         if staging_of:
@@ -22065,20 +22078,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             template = await asyncio.to_thread(instance_template, ws, found[2])
             if template is None:
                 raise ActionRefused(f"The template {staging_of} was made from is not on this machine any more")
-            if modulecatalog.series_of(template.name, template.label) not in (None, f"{major}.0"):
-                raise ActionRefused(f"{file} is a database of Odoo {major}, {staging_of} runs another version "
+            if modulecatalog.odoo_series(template.name, template.label) not in (None, series):
+                raise ActionRefused(f"{file} is a database of Odoo {said}, {staging_of} runs another version "
                                     f"({template.label}): a staging of it cannot hold it")
         else:
-            template = await asyncio.to_thread(template_of_major, major)
+            template = await asyncio.to_thread(template_of_series, series)
             if template is None:
-                raise ActionRefused(f"{file} is a database of Odoo {major}: this machine has no template of Odoo "
-                                    f"{major} (Templates)")
-        series = f"{major}.0"
+                raise ActionRefused(f"{file} is a database of Odoo {said}: this machine has no template of Odoo "
+                                    f"{said} (Templates)")
         # what the new instance's code will have: Odoo's own modules, and for
         # a staging its production's repositories
         core, read_from = await core_modules(template)
         installed = info["modules"] or []
-        catalog = catalog_for(series)
+        # the OCA's catalogs are of the series <major>.0 its branches have (modulecatalog.SERIES): none of 6.1
+        catalogued = bool(modulecatalog.SERIES.fullmatch(series))
+        catalog = catalog_for(series) if catalogued else modulecatalog.Catalog(series)
         # a staging takes its production's code too (new_staging): its repositories' modules and the uploaded ones
         theirs = await asyncio.to_thread(code_modules, settings.servers[staging_of]) if parent else set()
         missing = [m for m in installed if (core is None or m not in core) and m not in theirs]
@@ -22131,6 +22145,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if vector:
             # the dump makes vector: the staging or the instance gets pgvector before the restore (vector_for_restore)
             report["pgvector"] = vector
+        if not catalogued:
+            report["missing_modules"]["oca"] = (f"No catalog of the OCA is read for Odoo {said} (the OCA has no "
+                                                f"{said} branch of most of its repositories): a module that is not "
+                                                "Odoo's own is not looked for there")
         if info["modules"] is None:
             report["missing_modules"]["note"] = ("The dump has no table of modules that can be read (not a COPY of "
                                                  "ir_module_module): nothing was compared")
@@ -22217,7 +22235,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 if info["kind"] == "sql":
                     wrapped = folder / f".{path.name}.{job.id}.zip"
                     job.log(f"--- {file}, a SQL dump, made a backup zip (dump.sql, no filestore)")
-                    await asyncio.to_thread(dumpinfo.wrap_sql, path, wrapped, major, info["database"])
+                    await asyncio.to_thread(dumpinfo.wrap_sql, path, wrapped, series, info["database"])
                 job.log(f"--- {file} into {target.key}" + (" (neutralized)" if neutralize or parent else ""))
                 await restore_fetched(job, target, wrapped or path, {"neutralize": bool(neutralize or parent)})
             finally:
@@ -22742,16 +22760,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 problem = str(exc).replace(part.name, given)
         if info is not None and info["major"] is None:
             problem = f"{given} says no Odoo version (no manifest.json, no version of the module base)"
-        elif info is not None and await asyncio.to_thread(template_of_major, info["major"]) is None:
-            problem = (f"{given} is a database of Odoo {info['major']}: this machine has no template of Odoo "
-                       f"{info['major']} (Templates), it cannot become an instance here: nothing kept")
+        elif info is not None and await asyncio.to_thread(template_of_series, dump_series(info)) is None:
+            said = dumpinfo.label(dump_series(info))
+            problem = (f"{given} is a database of Odoo {said}: this machine has no template of Odoo "
+                       f"{said} (Templates), it cannot become an instance here: nothing kept")
         if problem:
             part.unlink(missing_ok=True)
             return refuse(problem)
         dest = free_name(part.parent, kept)
         os.replace(part, dest)
         os.chmod(dest, 0o600)
-        facts = {"odoo": f"{info['major']}.0", "version": info["version"], "database": info["database"],
+        facts = {"odoo": dump_series(info), "version": info["version"], "database": info["database"],
                  "filestore": bool(info["filestore"]), "kind": info["kind"],
                  "modules": len(info["modules"]) if info["modules"] is not None else None}
         facts_file = dest.parent / f".{dest.name}{IMPORT_FACTS}"

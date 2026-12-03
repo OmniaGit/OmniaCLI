@@ -349,6 +349,22 @@ async def test_restore(helper, tmp_path):
     assert calls == [["version", "odoo"]]
 
 
+async def test_an_openerp_backup_is_restored_into_its_own_series_only(helper, tmp_path):
+    """03/12/2026: OpenERP 6.0 and 6.1 are both major 6: a 6.0 backup is not loaded into a 6.1 (nor checked there)."""
+    calls, answers = helper
+    inst = _server().test
+    answers["version"] = (0, "OpenERP Server 6.1-20140804-233536")
+    await inst.plugin.restore(job(), inst, _zip(tmp_path / "atra61.zip", "6.1"), {"neutralize": True, "load_only": True})
+    assert ["load", "odoo", "DB_test", "--neutralize"] in calls
+    calls.clear()
+    with pytest.raises(JobFailed, match="Odoo 6.0, s/test runs Odoo 6.1"):
+        await inst.plugin.restore(job(), inst, _zip(tmp_path / "atra60.zip", "6.0"), {})
+    assert not [c for c in calls if c[0] in ("load", "stop")]
+    with pytest.raises(JobFailed, match="Odoo 6.0, s/test runs Odoo 6.1"):
+        await inst.plugin.verify_backup(job(), inst, _zip(tmp_path / "atra60.zip", "6.0"))
+    assert not [c for c in calls if c[0] == "verify"]
+
+
 async def test_the_actions(helper):
     calls, answers = helper
     inst = _server().test

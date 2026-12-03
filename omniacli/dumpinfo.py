@@ -25,6 +25,10 @@ from . import sqldump
 INSTALLED = ("installed", "to upgrade", "to remove")
 _COPY = re.compile(r"^COPY (?:\"?public\"?\.)?\"?ir_module_module\"? \((?P<columns>[^)]*)\) FROM stdin;")
 _MAJOR = re.compile(r"(?:saas~)?(\d+)")
+_SERIES = re.compile(r"(?:saas~)?(\d+)(?:\.(\d+))?")
+# OpenERP before 7.0 named its series with both numbers (6.0, 6.1: two databases one does not load into the other);
+# from 7.0 a series is <major>.0 (Odoo's saas~17.2 is of 17.0)
+SERIES_MINOR_BEFORE = 7
 
 
 class DumpError(Exception):
@@ -115,8 +119,28 @@ def _major(text) -> int | None:
     return int(found.group(1)) if found else None
 
 
+def series_of(text) -> str | None:
+    """The series a version says: 19.0.1.3 → 19.0, saas~17.2.1.0 → 17.0, 6.1.1.3 or 6.1 → 6.1, 6.0 → 6.0 (OpenERP
+    before 7.0 by both numbers); None when it says none."""
+    found = _SERIES.match(str(text or ""))
+    if not found:
+        return None
+    major = int(found.group(1))
+    if major < SERIES_MINOR_BEFORE and found.group(2) is not None:
+        return f"{major}.{int(found.group(2))}"
+    return f"{major}.0"
+
+
+def label(series: str | None) -> str:
+    """A series as the messages name the Odoo of it: 19.0 → 19, 6.1 → 6.1, 6.0 → 6.0."""
+    found = _SERIES.fullmatch(str(series or ""))
+    if found and int(found.group(1)) >= SERIES_MINOR_BEFORE and found.group(2) == "0":
+        return found.group(1)
+    return str(series or "")
+
+
 def read(path: Path) -> dict:
-    """{kind: zip or sql, database, major, version, modules (installed,
+    """{kind: zip or sql, database, major, series (6.1, 19.0: series_of), version, modules (installed,
     sorted, None: not readable), size (what it holds unpacked), filestore
     (whether a zip has one)}; DumpError when it is neither."""
     if zipfile.is_zipfile(path):
@@ -148,22 +172,25 @@ def read(path: Path) -> dict:
             found, _ = modules_of(text)
     manifest = manifest if isinstance(manifest, dict) else {}
     base_version = (found or {}).get("base", ("", None))[1]
-    major = _major(base_version) or _major(manifest.get("major_version") or manifest.get("version"))
+    said = manifest.get("major_version") or manifest.get("version")
+    major = _major(base_version) or _major(said)
+    # the series of the same text as the major: base's version when it says one, else the manifest's
+    series = series_of(base_version) if _major(base_version) else series_of(said)
     modules = None if found is None else sorted(m for m, (state, _) in found.items() if state in INSTALLED)
     if modules is None and isinstance(manifest.get("modules"), dict):
         # Odoo's own manifest names the installed modules too
         modules = sorted(str(m) for m in manifest["modules"])
-    return {"kind": kind, "database": str(manifest.get("db_name") or "") or None, "major": major,
+    return {"kind": kind, "database": str(manifest.get("db_name") or "") or None, "major": major, "series": series,
             "version": base_version or manifest.get("version"), "modules": modules, "size": size,
             "filestore": filestore, "extensions": sorted(extensions(path))}
 
 
-def wrap_sql(sql: Path, dest: Path, major: int | None, database: str | None = None) -> Path:
+def wrap_sql(sql: Path, dest: Path, series: str | None, database: str | None = None) -> Path:
     """The plain SQL dump sql as a backup zip at dest: its dump.sql and a
-    manifest.json saying its Odoo version, no filestore (odoo db load takes
-    it so: a database without its attachments)."""
-    manifest = {"odoo_dump": "1", "db_name": database or sql.stem, "version": f"{major}.0" if major else "",
-                "major_version": f"{major}.0" if major else ""}
+    manifest.json saying its series (19.0, 6.1: read's), no filestore (odoo
+    db load and db61 load take it so: a database without its attachments)."""
+    manifest = {"odoo_dump": "1", "db_name": database or sql.stem, "version": series or "",
+                "major_version": series or ""}
     with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
         zf.writestr("manifest.json", json.dumps(manifest, indent=1))
         zf.write(sql, "dump.sql")

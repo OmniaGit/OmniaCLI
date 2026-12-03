@@ -21,7 +21,7 @@ from omniacli.auth import hash_password  # noqa: E402
 from omniacli.config import Access, Workspace  # noqa: E402
 
 from .test_app import AUTH, POST, client, wait_job  # noqa: E402,F401
-from .test_mcp_restore import backup_zip, dump_sql, here, restoring  # noqa: E402,F401
+from .test_mcp_restore import backup_zip, dump_sql, here, openerp_zip, restoring, with_openerp  # noqa: E402,F401
 from .test_workspaces import PASSWORD, basic, post_as  # noqa: E402
 
 ADMIN = {"Authorization": AUTH}
@@ -159,6 +159,32 @@ async def test_a_wrong_file_is_refused_with_its_reason(people, client, env, tmp_
                              headers=POST)
     assert resp.status_code == 400 and "at most 50 GiB" in resp.json()["error"]
     assert (await upload(client, "nope", "a.zip", b"PK\x03\x04")).status_code == 404
+
+
+async def test_an_openerp_61_upload_then_a_new_instance(people, with_openerp, client, env, tmp_path):
+    """03/12/2026: an OpenERP 6.1 backup was refused at the upload («no template of Odoo 6») with openerp-6.1 here; its
+    row and its plan say 6.1, the instance is made from openerp-6.1. A 6.0 one is refused: no template of 6.0."""
+    body = openerp_zip(tmp_path / "atra61.zip").read_bytes()
+    done = await upload(client, "acme", "atra61.zip", body)
+    assert done.status_code == 200, done.text
+    assert done.json()["odoo"] == "6.1" and done.json()["filestore"] is False
+    row = next(r for r in (await client.get("/api/backups", headers=ADMIN)).json()["rows"] if r.get("imported"))
+    assert (row["file"], row["odoo"]) == ("atra61.zip", "6.1")
+    plan = (await client.get(PLAN.format(ws="acme") + "?file=atra61.zip", headers=ADMIN)).json()
+    assert plan["odoo"] == "6.1" and plan["new_instance"]["template"] == "openerp-6.1", plan
+    assert plan["missing_modules"]["in_oca"] == []
+    made = await client.post(PLAN.format(ws="acme"), headers=POST,
+                             json={"server": "", "file": "atra61.zip", "name": "atra", "allow_missing": True})
+    assert made.status_code == 200, made.text
+    job = await wait_job(client, made.json()["job"])
+    assert job["status"] == "success", job
+    assert with_openerp["restore"][-1] == ("acme-atra/production", ["dump.sql", "manifest.json"],
+                                           {"neutralize": True})
+    resp = await upload(client, "acme", "atra60.zip", openerp_zip(tmp_path / "atra60.zip", "6.0").read_bytes())
+    assert resp.status_code == 400 and "no template of Odoo 6.0" in resp.json()["error"], resp.text
+    resp = await upload(client, "acme", "atra60.zip", openerp_zip(tmp_path / "atra60.zip", "6.0").read_bytes(),
+                        headers={**POST, "Accept-Language": "it"})
+    assert "non ha un modello di Odoo 6.0" in resp.json()["error"]
 
 
 async def test_kept_thirty_days(people, client, env, tmp_path):
