@@ -20,7 +20,7 @@ pytest.importorskip("mcp")  # the SDK needs Python 3.10
 
 from omniacli import dumpinfo, linkcopy, modulecatalog, ops, stacktemplates, workspaceops  # noqa: E402
 from omniacli.app import create_app  # noqa: E402
-from omniacli.config import Workspace, parse_settings  # noqa: E402
+from omniacli.config import Repository, Workspace, parse_settings  # noqa: E402
 from omniacli.docker import DockerPlugin  # noqa: E402
 from omniacli.workspacehelper import INSTANCE_FILE  # noqa: E402
 
@@ -63,7 +63,7 @@ def test_the_dump_says_its_version_and_modules(tmp_path):
     sql.write_text(dump_sql({"base": "installed", "mail": "to upgrade"}, "19.0.1.0"))
     info = dumpinfo.read(sql)
     assert (info["kind"], info["major"], info["modules"]) == ("sql", 19, ["base", "mail"])
-    wrapped = dumpinfo.wrap_sql(sql, tmp_path / "b.zip", 19, "b")
+    wrapped = dumpinfo.wrap_sql(sql, tmp_path / "b.zip", "19.0", "b")
     with zipfile.ZipFile(wrapped) as zf:
         assert json.loads(zf.read("manifest.json"))["major_version"] == "19.0"
         assert zf.read("dump.sql") == sql.read_bytes()
@@ -71,6 +71,37 @@ def test_the_dump_says_its_version_and_modules(tmp_path):
         (tmp_path / "c.sql").write_bytes(bad)
         with pytest.raises(dumpinfo.DumpError, match=said):
             dumpinfo.read(tmp_path / "c.sql")
+
+
+def openerp_zip(path: Path, series: str = "6.1", modules: dict[str, str] | None = None) -> Path:
+    """A backup of OpenERP as db61 dump makes it (templates/openerp-6.1/build/db61.sh): dump.sql and manifest.json, its
+    base at <series>.<module version>, no filestore."""
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({"odoo_dump": "1", "db_name": "atra", "version": series,
+                                                 "major_version": series}))
+        zf.writestr("dump.sql", dump_sql(modules or {"base": "installed", "web": "installed"}, f"{series}.1.3"))
+    return path
+
+
+def test_the_series_of_a_dump(tmp_path):
+    """03/12/2026: a 6.1 dump said Odoo 6, read as 6.0: its series is 6.1, a 6.0 one stays 6.0; Odoo's is <major>.0."""
+    info = dumpinfo.read(openerp_zip(tmp_path / "atra61.zip"))
+    assert (info["major"], info["series"], info["filestore"]) == (6, "6.1", False)
+    assert dumpinfo.read(openerp_zip(tmp_path / "atra60.zip", "6.0"))["series"] == "6.0"
+    assert dumpinfo.read(backup_zip(tmp_path / "a.zip"))["series"] == "20.0"
+    sql = tmp_path / "b.sql"
+    sql.write_text(dump_sql({"base": "installed"}, "saas~17.2.1.3"))
+    assert (dumpinfo.read(sql)["major"], dumpinfo.read(sql)["series"]) == (17, "17.0")
+    # no base: the manifest says it
+    with zipfile.ZipFile(tmp_path / "m.zip", "w") as zf:
+        zf.writestr("manifest.json", json.dumps({"version": "6.1", "major_version": "6.1"}))
+        zf.writestr("dump.sql", "SELECT 1;\n")
+    assert dumpinfo.read(tmp_path / "m.zip")["series"] == "6.1"
+    sql.write_text(dump_sql({"base": "installed"}, "6.1.1.3"))
+    wrapped = dumpinfo.wrap_sql(sql, tmp_path / "w.zip", dumpinfo.read(sql)["series"], "w")
+    with zipfile.ZipFile(wrapped) as zf:
+        assert json.loads(zf.read("manifest.json"))["major_version"] == "6.1"
+    assert dumpinfo.label("6.1") == "6.1" and dumpinfo.label("6.0") == "6.0" and dumpinfo.label("19.0") == "19"
 
 
 @pytest.fixture
@@ -264,6 +295,80 @@ async def test_a_sql_dump_a_name_and_refusals(restoring, client, env):
     (folder / "v19.sql").write_text(dump_sql({"base": "installed"}, "19.0.1.0"))
     assert "no template of Odoo 19" in (await call(client, "restore_new_instance", headers=admin, file="v19.sql",
                                                    workspace="acme"))["error"]
+
+
+OPENERP = Path(__file__).parent.parent / "templates" / "openerp-6.1"
+
+
+@pytest.fixture
+def with_openerp(restoring, monkeypatch):
+    """The templates odooplm-20 and openerp-6.1 on this machine."""
+    found = {t.name: t for t in (stacktemplates.load_template(TEMPLATE), stacktemplates.load_template(OPENERP))}
+    monkeypatch.setattr(workspaceops, "templates", lambda: found)
+    return restoring
+
+
+async def test_an_openerp_61_dump_into_a_new_instance(with_openerp, client, env, monkeypatch, tmp_path):
+    """03/12/2026, a VPS on 5540: atra61.zip (db61 dump of an OpenERP 6.1) was «a database of Odoo 6: no template of
+    Odoo 6» with openerp-6.1 installed. It is made from openerp-6.1, neutralized; no OCA branch is said for 6.1 (no
+    catalog of 6.1 here); a 6.0 one finds no template, never 6.1's."""
+    settings = env["settings"]
+    admin = client.admin = await token_headers(client, "boss", "admin")
+    folder = settings.backup_dir / ".imports" / "atra"
+    folder.mkdir(parents=True)
+    settings.workspaces["atra"] = Workspace("atra", "Atra", servers=[], storage="main",
+                                            limits={"disk_gb": 10, "instances": 5})
+    openerp_zip(folder / "atra61.zip")
+    plan = await call(client, "restore_new_instance", headers=admin, file="atra61.zip", workspace="atra")
+    assert "error" not in plan, plan
+    assert plan["dry_run"] and plan["odoo"] == "6.1" and plan["installed_modules"] == 2
+    assert plan["new_instance"]["template"] == "openerp-6.1" and plan["new_instance"]["kind"] == "neutralized_copy"
+    assert plan["missing_modules"]["in_oca"] == [] and "an Odoo 6.1 database" in plan["message"]
+    assert "No catalog of the OCA is read for Odoo 6.1" in plan["missing_modules"]["oca"]
+    done = await call(client, "restore_new_instance", headers=admin, file="atra61.zip", workspace="atra",
+                      dry_run=False, allow_missing=True, wait_seconds=30)
+    assert "job" in done, done
+    job = done["job"]
+    assert job["status"] == "success", job
+    assert with_openerp["restore"] == [("atra-atra/production", ["dump.sql", "manifest.json"], {"neutralize": True})]
+    # a plain SQL dump of a 6.1: wrapped in a zip that says 6.1, as db61 dump's
+    (folder / "atra.sql").write_text(dump_sql({"base": "installed"}, "6.1.1.3"))
+    real = {}
+
+    async def restore(self, job, inst, backup, options):
+        with zipfile.ZipFile(backup) as zf:
+            real["manifest"] = json.loads(zf.read("manifest.json"))
+    monkeypatch.setattr(DockerPlugin, "restore", restore)
+    done = await call(client, "restore_new_instance", headers=admin, file="atra.sql", workspace="atra",
+                      name="sql", neutralize=False, dry_run=False, wait_seconds=30)
+    assert done["job"]["status"] == "success" and real["manifest"]["major_version"] == "6.1", done
+    # 6.0: no template of it, never 6.1's
+    openerp_zip(folder / "atra60.zip", "6.0")
+    refused = await call(client, "restore_new_instance", headers=admin, file="atra60.zip", workspace="atra")
+    assert "is a database of Odoo 6.0: this machine has no template of Odoo 6.0" in refused["error"], refused
+    # a staging of a 6.1 production (atra-sql, not neutralized): a 6.1 dump fits, a 6.0 one and a 20 one do not
+    plan = await call(client, "restore_new_instance", headers=admin, file="atra61.zip", workspace="atra",
+                      staging_of="atra-sql")
+    assert "error" not in plan and plan["odoo"] == "6.1" and plan["new_instance"]["template"] == "openerp-6.1", plan
+    for file in ("atra60.zip", "v20.zip"):
+        if file == "v20.zip":
+            backup_zip(folder / file)
+        refused = await call(client, "restore_new_instance", headers=admin, file=file, workspace="atra",
+                             staging_of="atra-sql")
+        assert "a staging of it cannot hold it" in refused["error"], (file, refused)
+    # a module of the production's repository is code of the staging: an OpenERP's has __openerp__.py, no
+    # __manifest__.py (review of 03/12/2026: it was said nowhere here)
+    repo = tmp_path / "addons61"
+    (repo / "atra_custom").mkdir(parents=True)
+    (repo / "atra_custom" / "__openerp__.py").write_text("{'name': 'Atra custom'}")
+    settings.servers["atra-sql"].production.repositories.append(Repository("addons61", repo, "6.1"))
+    openerp_zip(folder / "custom61.zip", modules={"base": "installed", "atra_custom": "installed"})
+    plan = await call(client, "restore_new_instance", headers=admin, file="custom61.zip", workspace="atra",
+                      staging_of="atra-sql")
+    assert plan["missing_modules"]["count"] == 0 and plan["missing_modules"]["not_found"] == [], plan
+    # Odoo 20 as before: its template, never 6.1's
+    plan = await call(client, "restore_new_instance", headers=admin, file="v20.zip", workspace="atra")
+    assert plan["odoo"] == "20.0" and plan["new_instance"]["template"] == "odooplm-20", plan
 
 
 async def test_a_staging_of_a_production(restoring, client, env):

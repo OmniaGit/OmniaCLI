@@ -176,9 +176,27 @@ def series_of(*names: str) -> str | None:
     """The series of Odoo a template is for: odoo-19 → 19.0, odooplm-20 →
     20.0, «Odoo 19 Community» → 19.0, odoo:18.0 → 18.0; None when none says."""
     for name in names:
-        found = re.search(r"(?:^|[^0-9])(\d{2})(?:\.0)?(?:[^0-9.]|$)", str(name or ""))
+        # PostgreSQL's version in a label is not Odoo's («OpenERP 6.1 (… + PostgreSQL 14)» said 14.0, 03/12/2026)
+        text = re.sub(r"postgres(?:ql)?\W*\d+(?:\.\d+)?", "", str(name or ""), flags=re.IGNORECASE)
+        found = re.search(r"(?:^|[^0-9])(\d{2})(?:\.0)?(?:[^0-9.]|$)", text)
         if found and 8 <= int(found.group(1)) <= 40:
             return f"{int(found.group(1))}.0"
+    return None
+
+
+def odoo_series(*names: str) -> str | None:
+    """The series of Odoo or OpenERP a template is for: series_of's, and
+    OpenERP's before 8.0 by both its numbers (openerp-6.1, «OpenERP 6.1» →
+    6.1; 6.0 is another). Not a series the OCA catalogs are read for:
+    those are series_of's (the OCA has no 6.1 branch of most repositories)."""
+    for name in names:
+        # each name in its order, the template's own before its label («Odoo 19, data from OpenERP 6.1» is 19.0)
+        legacy = re.search(r"openerp\D{0,3}([5-7])\.(\d)(?:[^0-9.]|$)", str(name or ""), re.IGNORECASE)
+        if legacy:
+            return f"{legacy.group(1)}.{legacy.group(2)}"
+        found = series_of(name)
+        if found:
+            return found
     return None
 
 

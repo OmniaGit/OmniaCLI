@@ -77,7 +77,7 @@ from ..plugin_api import (
     stop,
     vector_refusal,
 )
-from .. import zerodowntime
+from .. import dumpinfo, zerodowntime
 
 # the oldest Odoo of this type: odoo db dump/load and odoo neutralize are in the command line from 16
 # (cli/db.py, cli/neutralize.py, read in odoo:16.0 of 2025-09-09 and odoo:17.0 of 2026-09-08); 12 to 15
@@ -93,6 +93,7 @@ DATABASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 MODULE = re.compile(r"[a-z0-9][a-z0-9_]{0,99}")
 _VERSION = re.compile(r"(?:Odoo|OpenERP) Server (?:saas~)?(\d+)")
+_SERIES = re.compile(r"(?:Odoo|OpenERP) Server (?:saas~)?(\d+)\.(\d+)")
 # OpenERP 6.1 (templates/openerp-6.1): its odoo --version says OpenERP Server 6.1, read as 6; the helper runs
 # db61 of its image for its dump, load and neutralization
 OPENERP_MAJOR = 6
@@ -220,6 +221,35 @@ async def _helper(job: Job, instance: Instance, action: str, *args: str,
         raise JobFailed(f"{action} ended with exit code {proc.returncode}")
 
 
+def backup_series(backup_zip: Path) -> str | None:
+    """The series of the database in a backup zip, from its manifest.json (6.1, 19.0: dumpinfo.series_of)."""
+    try:
+        with zipfile.ZipFile(backup_zip) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    return dumpinfo.series_of(manifest.get("major_version") or manifest.get("version"))
+
+
+async def other_series(instance: Instance, backup_zip: Path, major: int | None, found: int | None) -> str | None:
+    """Why a backup of OpenERP is not loaded into the instance (None: it may be): 6.0 and 6.1 are both major 6, and
+    told apart by their series only, the instance's from its odoo --version (OpenERP Server 6.1-…). Asked only of
+    an OpenERP (before 7.0): an Odoo's major is its series."""
+    if major is None or found != major or major >= dumpinfo.SERIES_MINOR_BEFORE:
+        return None
+    code, out = await capture(instance.restart.command("version", instance.options.odoo_service),
+                              timeout=HELPER_TIMEOUT)
+    mine = _SERIES.search(out) if code == 0 else None
+    ours = dumpinfo.series_of(f"{mine.group(1)}.{mine.group(2)}") if mine else None
+    theirs = backup_series(backup_zip)
+    if ours and theirs and ours != theirs:
+        return (f"{backup_zip.name} is a database of Odoo {theirs}, {instance.key} runs Odoo {ours}: a database is "
+                "not loaded into another version")
+    return None
+
+
 async def instance_major(instance: Instance) -> int | None:
     """The major Odoo version the instance's Odoo service runs (None: unknown)."""
     code, out = await capture(instance.restart.command("version", instance.options.odoo_service),
@@ -316,6 +346,9 @@ class DockerPlugin(ServicePlugin):
         if major is not None and found is not None and found != major:
             raise JobFailed(f"{backup_zip.name} is a database of Odoo {found}, {instance.key} runs Odoo {major}: "
                             "its image cannot load it")
+        refused = await other_series(instance, backup_zip, major, found)
+        if refused:
+            raise JobFailed(refused)
         before = len(job.lines)
         job.log(f"--- restore {backup_zip.name} for a try, into a database of its own (dropped after)")
         await _helper(job, instance, "verify", instance.options.odoo_service, stdin=backup_zip)
@@ -672,6 +705,9 @@ class DockerPlugin(ServicePlugin):
         elif major is not None and found != major:
             raise JobFailed(f"{backup_zip.name} is a database of Odoo {found}, {instance.key} runs Odoo "
                             f"{major}: a database is not loaded into another version")
+        refused = await other_series(instance, backup_zip, major, found)
+        if refused:
+            raise JobFailed(refused)
         # a dump with the tables of Odoo Enterprise's ai module into a PostgreSQL without vector: refused before
         # anything is touched (Odoo's restore would lose them and say it succeeded)
         refused = vector_refusal(instance, backup_zip)

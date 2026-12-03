@@ -813,6 +813,8 @@
       (room.free_gb === null || room.free_gb === undefined ? fill(T.roomUnknown, {need: number.format(room.needed_gb)})
         : fill(T.room, {need: number.format(room.needed_gb), free: number.format(room.free_gb)}))));
     const oca = missing.in_oca || [], notFound = missing.not_found || [], unchecked = missing.not_checked || [];
+    // no OCA catalog of its series (OpenERP 6.1): why no module is looked for there
+    if (missing.oca) lines.push(el("p", {class: "muted"}, missing.oca));
     // what was ticked stays ticked when the plan is read again (a name written, another workspace)
     const keepAdd = addRepos ? addRepos.checked : true, keepAllow = allowMissing ? allowMissing.checked : false;
     addRepos = allowMissing = null;

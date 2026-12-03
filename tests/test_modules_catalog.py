@@ -112,6 +112,23 @@ def test_the_series_of_a_template():
         modulecatalog.path_of("/x", "../19.0")
 
 
+def test_the_series_of_an_openerp_template():
+    """03/12/2026: a 6.1 dump found no template, series_of reading two digits only. odoo_series reads OpenERP's two
+    numbers too (6.0 is not 6.1); series_of stays the OCA catalogs' (none of 6.1 here)."""
+    assert modulecatalog.odoo_series("openerp-6.1", "OpenERP 6.1 (image built on the machine + PostgreSQL 14)") == "6.1"
+    assert modulecatalog.odoo_series("legacy", "OpenERP 6.0") == "6.0"
+    assert modulecatalog.odoo_series("openerp-7.0") == "7.0"
+    assert modulecatalog.odoo_series("odoo-19", "Odoo 19 Community") == "19.0"
+    assert modulecatalog.odoo_series("odooplm-20") == "20.0"
+    assert modulecatalog.odoo_series("odoo-12", "Odoo 12 with PostgreSQL 14") == "12.0"
+    assert modulecatalog.odoo_series("mine", "no version") is None
+    # the template's own name first: a label that names OpenERP does not make an Odoo 19 one of 6.1
+    assert modulecatalog.odoo_series("odoo-19-migr", "Odoo 19, data from OpenERP 6.1") == "19.0"
+    assert modulecatalog.series_of("openerp-6.1", "OpenERP 6.1 (image built on the machine + PostgreSQL 14)") is None
+    assert modulecatalog.series_of("custom", "Mine (official image + PostgreSQL 17)") is None
+    assert modulecatalog.series_of("odoo-13", "Odoo 13 Community (official image + PostgreSQL 14)") == "13.0"
+
+
 async def test_the_catalog_is_kept_on_disk_and_read_again_only_where_it_changed(tmp_path):
     path = modulecatalog.path_of(tmp_path, "19.0")
     source = FakeSource()
