@@ -190,10 +190,14 @@ def odoo_series(*names: str) -> str | None:
     6.1; 6.0 is another). Not a series the OCA catalogs are read for:
     those are series_of's (the OCA has no 6.1 branch of most repositories)."""
     for name in names:
+        # each name in its order, the template's own before its label («Odoo 19, data from OpenERP 6.1» is 19.0)
         legacy = re.search(r"openerp\D{0,3}([5-7])\.(\d)(?:[^0-9.]|$)", str(name or ""), re.IGNORECASE)
         if legacy:
             return f"{legacy.group(1)}.{legacy.group(2)}"
-    return series_of(*names)
+        found = series_of(name)
+        if found:
+            return found
+    return None
 
 
 def load(path: Path) -> dict | None:

@@ -122,6 +122,8 @@ def test_the_series_of_an_openerp_template():
     assert modulecatalog.odoo_series("odooplm-20") == "20.0"
     assert modulecatalog.odoo_series("odoo-12", "Odoo 12 with PostgreSQL 14") == "12.0"
     assert modulecatalog.odoo_series("mine", "no version") is None
+    # the template's own name first: a label that names OpenERP does not make an Odoo 19 one of 6.1
+    assert modulecatalog.odoo_series("odoo-19-migr", "Odoo 19, data from OpenERP 6.1") == "19.0"
     assert modulecatalog.series_of("openerp-6.1", "OpenERP 6.1 (image built on the machine + PostgreSQL 14)") is None
     assert modulecatalog.series_of("custom", "Mine (official image + PostgreSQL 17)") is None
     assert modulecatalog.series_of("odoo-13", "Odoo 13 Community (official image + PostgreSQL 14)") == "13.0"

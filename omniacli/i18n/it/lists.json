@@ -169,6 +169,7 @@
  "with attachments": "con allegati",
  "without attachments": "senza allegati",
  "you may not upload there": "non puoi caricare là",
+ "No catalog of the OCA is read for Odoo {said} (the OCA has no {said} branch of most of its repositories): a module that is not Odoo's own is not looked for there": "Per Odoo {said} non si legge nessun catalogo dell'OCA (l'OCA non ha un branch {said} nella maggior parte dei suoi repository): un modulo che non è di Odoo non viene cercato lì",
  "{file} is a database of Odoo {major}: this machine has no template of Odoo {major} (Templates)": "{file} è un database di Odoo {major}: questa macchina non ha un modello di Odoo {major} (Modelli)",
  "{file} is a database of Odoo {major}: this machine has no template of Odoo {major} (Templates), it cannot become an instance here: nothing kept": "{file} è un database di Odoo {major}: questa macchina non ha un modello di Odoo {major} (Modelli), qui non può diventare un'istanza: non tengo niente",
  "{file} is a pg_dump of the custom format (pg_restore's): a plain SQL dump (pg_dump --format=plain) is asked": "{file} è un pg_dump in formato custom (quello di pg_restore): serve un dump SQL semplice (pg_dump --format=plain)",

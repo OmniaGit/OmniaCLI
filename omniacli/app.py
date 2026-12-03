@@ -10819,15 +10819,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         known_memo[inst.key] = (time.monotonic(), found, why)
         return found, why
 
-    def code_modules(srv) -> set[str]:
-        """The modules in the repositories of the instance's roles, and those uploaded as a .zip."""
+    def code_modules(srv, manifests: tuple[str, ...] = ("__manifest__.py",)) -> set[str]:
+        """The modules in the repositories of the instance's roles (a folder with one of manifests: an OpenERP's
+        is __openerp__.py, manifest_names), and those uploaded as a .zip."""
         found = set()
         for role in ROLES:
             inst = getattr(srv, role)
             for repo in (inst.repositories if inst is not None else []):
-                for manifest in repo.path.glob("*/__manifest__.py"):
-                    if modulecatalog.MODULE.fullmatch(manifest.parent.name):
-                        found.add(manifest.parent.name)
+                for name in manifests:
+                    for manifest in repo.path.glob(f"*/{name}"):
+                        if modulecatalog.MODULE.fullmatch(manifest.parent.name):
+                            found.add(manifest.parent.name)
         made = workspace_of(srv.name)
         if made is not None:
             for role in ROLES:
@@ -21928,6 +21930,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         upload_copied(ws, dest, None, digest)
         return {"file": dest.name, "size": dest.stat().st_size, "sha256": digest, "workspace": ws.name}
 
+    def manifest_names(template) -> tuple[str, ...]:
+        """The manifests a module of template's Odoo has: __manifest__.py, and OpenERP's __openerp__.py before 7.0
+        (03/12/2026: the modules of a 6.1 repository were not code)."""
+        series = modulecatalog.odoo_series(template.name, template.label) if template is not None else None
+        legacy = series is not None and int(series.split(".")[0]) < dumpinfo.SERIES_MINOR_BEFORE
+        return ("__manifest__.py", "__openerp__.py") if legacy else ("__manifest__.py",)
+
     async def core_modules(template) -> tuple[set[str] | None, list[str]]:
         """(Odoo's own modules of template's image, the instances it was read
         from): those every instance made here from template knows and that
@@ -21947,7 +21956,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 known, _ = await known_modules(srv.production)
                 if not known:
                     continue
-                code = await asyncio.to_thread(code_modules, srv)
+                code = await asyncio.to_thread(code_modules, srv, manifest_names(template))
                 mine = {m for m, state in known.items() if state != "uninstallable"} - code
                 found = mine if found is None else found & mine
                 used.append(srv.name)
@@ -22090,11 +22099,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # a staging its production's repositories
         core, read_from = await core_modules(template)
         installed = info["modules"] or []
-        # the OCA's catalogs are of the series <major>.0 its branches have (modulecatalog.SERIES): none of 6.1
-        catalogued = bool(modulecatalog.SERIES.fullmatch(series))
+        # the OCA's catalogs are of the series <major>.0 its branches have, from 7.0 (modulecatalog.SERIES): none
+        # of OpenERP 6.0 or 6.1
+        catalogued = bool(modulecatalog.SERIES.fullmatch(series)) and major >= dumpinfo.SERIES_MINOR_BEFORE
         catalog = catalog_for(series) if catalogued else modulecatalog.Catalog(series)
         # a staging takes its production's code too (new_staging): its repositories' modules and the uploaded ones
-        theirs = await asyncio.to_thread(code_modules, settings.servers[staging_of]) if parent else set()
+        theirs = await asyncio.to_thread(code_modules, settings.servers[staging_of], manifest_names(template)) \
+            if parent else set()
         missing = [m for m in installed if (core is None or m not in core) and m not in theirs]
         groups: dict[str, list[str]] = {}
         not_found = []
@@ -22219,7 +22230,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 # modules until Odoo reads its addons again: its code counts
                 # (lab1, 21/11/2026: the 24 modules of 9 OCA repositories added
                 # were said missing, and Odoo installed them at the restore)
-                code = await asyncio.to_thread(code_modules, settings.servers[target.server])
+                code = await asyncio.to_thread(code_modules, settings.servers[target.server], manifest_names(template))
                 still = [m for m in modules if m not in code and known.get(m) in (None, "uninstallable")]
             if still and not allow_missing:
                 raise JobFailed(f"{len(still)} modules of {file} have no code in {target.key} "
@@ -22435,6 +22446,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if plan.get("pgvector"):
             # the dump makes vector: what the staging or the instance gets, or why it cannot hold it
             plan["pgvector"] = {k: i18n.tr(lang, v) if v else v for k, v in plan["pgvector"].items()}
+        if plan["missing_modules"].get("oca"):
+            # no OCA catalog of its series (OpenERP 6.1): the page says why no module is looked for there
+            plan["missing_modules"]["oca"] = i18n.tr(lang, plan["missing_modules"]["oca"])
         if file and not backup_of:
             # a database made elsewhere keeps its users and their passwords: neutralizing does not touch them, and
             # the copy answers on the internet (odoo19-21 on ber, 23/11/2026: a POC's test passwords let anyone in)
@@ -22985,6 +22999,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             plan["room"]["problem"] = i18n.tr(lang, plan["room"]["problem"])
         if plan.get("pgvector"):
             plan["pgvector"] = {k: i18n.tr(lang, v) if v else v for k, v in plan["pgvector"].items()}
+        if plan["missing_modules"].get("oca"):
+            plan["missing_modules"]["oca"] = i18n.tr(lang, plan["missing_modules"]["oca"])
         made = plan["new_instance"]["server"]
         return {**plan, "instance": made[len(workspace) + 1:], "name_problem": "",
                 "workspaces": [{**w, "why": i18n.tr(lang, w["why"])} for w in offered_workspaces(me)]}

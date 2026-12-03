@@ -20,7 +20,7 @@ pytest.importorskip("mcp")  # the SDK needs Python 3.10
 
 from omniacli import dumpinfo, linkcopy, modulecatalog, ops, stacktemplates, workspaceops  # noqa: E402
 from omniacli.app import create_app  # noqa: E402
-from omniacli.config import Workspace, parse_settings  # noqa: E402
+from omniacli.config import Repository, Workspace, parse_settings  # noqa: E402
 from omniacli.docker import DockerPlugin  # noqa: E402
 from omniacli.workspacehelper import INSTANCE_FILE  # noqa: E402
 
@@ -308,7 +308,7 @@ def with_openerp(restoring, monkeypatch):
     return restoring
 
 
-async def test_an_openerp_61_dump_into_a_new_instance(with_openerp, client, env, monkeypatch):
+async def test_an_openerp_61_dump_into_a_new_instance(with_openerp, client, env, monkeypatch, tmp_path):
     """03/12/2026, a VPS on 5540: atra61.zip (db61 dump of an OpenERP 6.1) was «a database of Odoo 6: no template of
     Odoo 6» with openerp-6.1 installed. It is made from openerp-6.1, neutralized; no OCA branch is said for 6.1 (no
     catalog of 6.1 here); a 6.0 one finds no template, never 6.1's."""
@@ -356,6 +356,16 @@ async def test_an_openerp_61_dump_into_a_new_instance(with_openerp, client, env,
         refused = await call(client, "restore_new_instance", headers=admin, file=file, workspace="atra",
                              staging_of="atra-sql")
         assert "a staging of it cannot hold it" in refused["error"], (file, refused)
+    # a module of the production's repository is code of the staging: an OpenERP's has __openerp__.py, no
+    # __manifest__.py (review of 03/12/2026: it was said nowhere here)
+    repo = tmp_path / "addons61"
+    (repo / "atra_custom").mkdir(parents=True)
+    (repo / "atra_custom" / "__openerp__.py").write_text("{'name': 'Atra custom'}")
+    settings.servers["atra-sql"].production.repositories.append(Repository("addons61", repo, "6.1"))
+    openerp_zip(folder / "custom61.zip", modules={"base": "installed", "atra_custom": "installed"})
+    plan = await call(client, "restore_new_instance", headers=admin, file="custom61.zip", workspace="atra",
+                      staging_of="atra-sql")
+    assert plan["missing_modules"]["count"] == 0 and plan["missing_modules"]["not_found"] == [], plan
     # Odoo 20 as before: its template, never 6.1's
     plan = await call(client, "restore_new_instance", headers=admin, file="v20.zip", workspace="atra")
     assert plan["odoo"] == "20.0" and plan["new_instance"]["template"] == "odooplm-20", plan

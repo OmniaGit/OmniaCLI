@@ -173,6 +173,9 @@ async def test_an_openerp_61_upload_then_a_new_instance(people, with_openerp, cl
     plan = (await client.get(PLAN.format(ws="acme") + "?file=atra61.zip", headers=ADMIN)).json()
     assert plan["odoo"] == "6.1" and plan["new_instance"]["template"] == "openerp-6.1", plan
     assert plan["missing_modules"]["in_oca"] == []
+    italian = (await client.get(PLAN.format(ws="acme") + "?file=atra61.zip",
+                                headers={**ADMIN, "Accept-Language": "it"})).json()
+    assert "Per Odoo 6.1 non si legge nessun catalogo" in italian["missing_modules"]["oca"], italian["missing_modules"]
     made = await client.post(PLAN.format(ws="acme"), headers=POST,
                              json={"server": "", "file": "atra61.zip", "name": "atra", "allow_missing": True})
     assert made.status_code == 200, made.text
