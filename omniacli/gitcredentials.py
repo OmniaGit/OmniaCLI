@@ -158,6 +158,13 @@ def options_for(settings, server: str) -> tuple[str, ...]:
     return git_options(write_store(store_dir(settings.credentials_file), server, creds), creds)
 
 
+def apply(server, options: tuple[str, ...]) -> None:
+    """Every repository of the server's instances gets these git options."""
+    for inst in (server.production, server.test):
+        for repo in (inst.repositories if inst is not None else []):
+            repo.git_options = options
+
+
 def bind(settings) -> None:
     """Every repository of every server gets the git options of its server's
     credentials (none: the machine's git); the store files of servers that
@@ -177,9 +184,7 @@ def bind(settings) -> None:
             store = write_store(folder, name, creds)
             kept.add(store.name)
             options = git_options(store, creds)
-        for inst in (server.production, server.test):
-            for repo in (inst.repositories if inst is not None else []):
-                repo.git_options = options
+        apply(server, options)
     if folder.is_dir():
         for stale in folder.glob("server-*.store"):
             if stale.name not in kept:

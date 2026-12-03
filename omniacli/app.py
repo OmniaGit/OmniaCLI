@@ -1855,6 +1855,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             was_active = original is not None and settings.servers[original].active
             report = None
             if payload.get("activate"):
+                # the server of the form gets its git credentials, as a saved one has them
+                gitcredentials.apply(parsed, gitcredentials.options_for(settings, name))
                 report = await checks.check_server(parsed, settings.backup_dir, settings.machine)
                 if checks.passed(report):
                     parsed.status = "active"
@@ -1895,10 +1897,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             parsed = parse_servers({name: server_data}, settings.logs_dir)[name]
         except (ConfigError, TypeError, ValueError, AttributeError) as exc:
             return refuse(str(exc))
-        options = gitcredentials.options_for(settings, name)
-        for inst in (parsed.production, parsed.test):
-            for repo in (inst.repositories if inst is not None else []):
-                repo.git_options = options
+        gitcredentials.apply(parsed, gitcredentials.options_for(settings, name))
         report = await checks.check_server(parsed, settings.backup_dir, settings.machine)
         return {"ok": checks.passed(report), "checks": [c.to_dict() for c in report]}
 
