@@ -88,6 +88,7 @@ from .config import (
     server_text,
     server_to_dict,
 )
+from . import odoohelper, odooservers
 from .jobs import JobFailed, JobManager, filter_jobs
 from .plugin_api import ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, restore_fetched
 from .pullcrypto import new_key
@@ -983,6 +984,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "instances": shown,
                 "buttons": buttons,
                 "server_buttons": server_buttons,
+                # a server OmniaCLI made: its repositories changed on its page
+                "made_here": odooservers.managed(srv),
+                "repo_roles": {role: [{"name": r.name, "branch": r.branch} for r in inst.repositories]
+                               for role, inst in srv.instances.items()},
                 "dialogs": dialogs,
                 "core_groups": core_groups,
                 # the plugin's settings of each instance, as its fields name them
@@ -1949,6 +1954,142 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             except OSError as exc:
                 raise ConfigError(f"Cannot write {settings.servers_file}: {exc}") from exc
             return parsed
+
+    # --- new Odoo servers made here (odoo/odooservers.py, docs/odoo_servers.md) ---
+
+    @app.get("/config/new-odoo", dependencies=[Depends(admin)])
+    async def config_new_odoo(request: Request):
+        """The wizard: an Odoo server made, configured and live in one job."""
+        found = await asyncio.to_thread(odooservers.pythons)
+        versions = [{"version": v, "python": str(odooservers.python_for(v, found) or "")} for v in odooservers.PYTHONS]
+        return _TEMPLATES.TemplateResponse(request, "new_odoo.html", {
+            "problem": await odooservers.allowed(),
+            "missing": await asyncio.to_thread(odooservers.missing_packages),
+            "versions": versions,
+            "base": str(odoohelper.BASE),
+            "servers": sorted(settings.servers),
+        })
+
+    @app.post("/api/servers/create-odoo", dependencies=[Depends(admin)])
+    async def create_odoo(payload: dict = Body(...), me: Principal = Depends(current_user)):
+        try:
+            spec = odooservers.parse_spec(payload, set(settings.servers))
+        except JobFailed as exc:
+            return refuse(str(exc))
+        python = await asyncio.to_thread(odooservers.python_for, spec.version)
+        if python is None:
+            low, high = odooservers.PYTHONS[spec.version]
+            return refuse(f"no Python {low[0]}.{low[1]} to {high[0]}.{high[1]} on this machine for Odoo {spec.version}")
+        spec.python = str(python)
+        problem = await odooservers.allowed()
+        if problem:
+            return refuse(problem)
+        if any(jobs.is_busy(f"{spec.name}/{role}") for role in ROLES):
+            return refuse(f"A job is running on {spec.name}")
+        # the git credentials: those of another server, and/or one typed here
+        scope = f"server:{spec.name}"
+        source = str(payload.get("credentials_from") or "").strip()
+        cred = payload.get("credential") or {}
+        async with credentials_lock:
+            try:
+                found = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
+                entries = dict(found.get(f"server:{source}", {})) if source in settings.servers else {}
+                if cred.get("host") or cred.get("token"):
+                    one = gitcredentials.check(str(cred.get("host") or ""), str(cred.get("username") or "").strip(),
+                                               str(cred.get("token") or ""))
+                    entries[one.host] = one
+                if entries:
+                    found[scope] = entries
+                    await asyncio.to_thread(gitcredentials.save, settings.credentials_file, found)
+            except gitcredentials.CredentialError as exc:
+                return refuse(str(exc))
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.credentials_file}: {exc}", 500)
+        git_options = gitcredentials.options_for(settings, spec.name)
+
+        async def save(data: dict):
+            async with config_lock:
+                if spec.name in settings.servers:
+                    raise JobFailed(f"a server {spec.name} was added meanwhile")
+                try:
+                    parsed = parse_servers({spec.name: data}, settings.logs_dir)[spec.name]
+                except ConfigError as exc:
+                    raise JobFailed(str(exc)) from None
+                error = await store({**settings.servers, spec.name: parsed})
+            if error is not None:
+                raise JobFailed(f"the servers file was not written: {error.body.decode()}")
+            return settings.servers[spec.name]
+
+        async def action(job):
+            try:
+                await odooservers.create(job, spec, git_options, save)
+            except BaseException:
+                if spec.name not in settings.servers:
+                    async with credentials_lock:
+                        found = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
+                        if found.pop(scope, None) is not None:
+                            await asyncio.to_thread(gitcredentials.save, settings.credentials_file, found)
+                raise
+
+        job = jobs.submit(f"New Odoo server {spec.name} (Odoo {spec.version})",
+                          [f"{spec.name}/{role}" for role in spec.roles], f"manual: {me}", action)
+        return {"job": job.id}
+
+    def made_here(name: str):
+        """(server) of a request on a server made here; a response when refused."""
+        server = settings.servers.get(name)
+        if server is None or not server.active:
+            return refuse(f"No server {name}", status.HTTP_404_NOT_FOUND)
+        if not odooservers.managed(server):
+            return refuse(f"{name} was not made by OmniaCLI: change its repositories in its configuration")
+        if server_busy(name):
+            return refuse(f"A job is running on {name}: try again when it ends")
+        return server
+
+    @app.post("/api/servers/{name}/repositories/add", dependencies=[Depends(admin)])
+    async def server_repository_add(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """A repository cloned into the production and test of a server made
+        here, named in their odoo.conf, both restarted."""
+        server = made_here(name)
+        if isinstance(server, JSONResponse):
+            return server
+        repo, url = str(payload.get("name") or "").strip(), str(payload.get("url") or "").strip()
+        roles = [r for r in ROLES if server.instances.get(r)]
+        branches = {role: str(payload.get(f"{role}_branch") or "").strip() or str(payload.get("production_branch") or "").strip()
+                    for role in roles}
+        try:
+            for branch in branches.values():
+                odooservers.check_repository(repo, url, branch)
+        except JobFailed as exc:
+            return refuse(str(exc))
+        if any(inst.repository(repo) for inst in server.instances.values()):
+            return refuse(f"{name} has a repository {repo} already")
+
+        async def action(job):
+            await odooservers.add_repository(job, server, repo, url, branches, gitcredentials.options_for(settings, name),
+                                           set_repositories)
+
+        job = jobs.submit(f"Add repository {repo} to {name}", [f"{name}/{role}" for role in roles],
+                          f"manual: {me}", action)
+        return {"job": job.id}
+
+    @app.post("/api/servers/{name}/repositories/remove", dependencies=[Depends(admin)])
+    async def server_repository_remove(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        server = made_here(name)
+        if isinstance(server, JSONResponse):
+            return server
+        repo = str(payload.get("name") or "")
+        if not any(inst.repository(repo) for inst in server.instances.values()):
+            return refuse(f"{name} has no repository {repo}", status.HTTP_404_NOT_FOUND)
+        if repo == "odoo":
+            return refuse("Odoo's own repository stays")
+
+        async def action(job):
+            await odooservers.remove_repository(job, server, repo, set_repositories)
+
+        job = jobs.submit(f"Remove repository {repo} from {name}", [f"{name}/{role}" for role in server.instances],
+                          f"manual: {me}", action)
+        return {"job": job.id}
 
     @app.get("/config/discover", dependencies=[Depends(admin)])
     async def config_discover(request: Request):

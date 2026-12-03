@@ -24,3 +24,11 @@
 # change with
 #   sudo dpkg-reconfigure omniacli
 #OMNIACLI_WORKSPACES=
+
+# The Odoo servers OmniaCLI creates (docs/odoo_servers.md, Servers › New Odoo
+# server): 1 lets the service's user run their root helper (a sudoers line in
+# /etc/sudoers.d/omniacli-odoo-helper), and prepares the user odoo, the folder
+# /opt/omniacli/servers and the PostgreSQL role odoo. Odoo runs as odoo, in a
+# systemd unit per server and role. Apply a change with
+#   dpkg-reconfigure omniacli
+#OMNIACLI_ODOO_SERVERS=

@@ -232,6 +232,13 @@ def _sandbox_helper(args) -> int:
     return sandboxhelper.main(args.args)
 
 
+def _odoo_helper(args) -> int:
+    """As root (sudo): the system part of an Odoo server OmniaCLI creates (odoohelper.py)."""
+    from . import odoohelper
+
+    return odoohelper.main(args.args)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="omniacli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -315,6 +322,12 @@ def main(argv: list[str] | None = None) -> int:
                                   "own with a small disk (ensure, disable, enable, delete)")
     sandbox.add_argument("args", nargs=argparse.REMAINDER, help="<action> [arguments]")
     sandbox.set_defaults(func=_sandbox_helper)
+
+    odoo_helper = sub.add_parser("odoo-helper",
+                                 help="as root: the user odoo, the folders, venv, systemd unit and sudoers lines "
+                                      "of an Odoo server OmniaCLI creates (setup, prepare, remove)")
+    odoo_helper.add_argument("args", nargs=argparse.REMAINDER, help="<action> [arguments]")
+    odoo_helper.set_defaults(func=_odoo_helper)
 
     check = sub.add_parser("check-config", help="run the Test & activate checks on every server")
     check.add_argument("-c", "--config", default="omniacli.yaml")

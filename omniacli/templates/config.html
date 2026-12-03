@@ -12,6 +12,7 @@ A new or cloned server is a <strong>draft</strong>: it goes live only when <stro
   {{ list_search("config-servers", "Search server, database, repository, branch…", request.query_params.get("q", "")) }}
   <div class="actions" style="margin: 0 0 12px">
     <a class="button" href="{{ prefix }}/config/new">New server</a>
+    <a class="button" href="{{ prefix }}/config/new-odoo" title="OmniaCLI makes an Odoo server here (repositories, venv, odoo.conf, database, service) and puts it live">New Odoo server</a>
     <a class="button" href="{{ prefix }}/config/discover" title="Find the instances running on this machine and add them as drafts">Discover</a>
   </div>
   <div class="scroll">

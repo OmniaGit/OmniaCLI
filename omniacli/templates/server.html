@@ -245,6 +245,16 @@
   </section>
 {% endfor %}
 </div>
+{% if is_admin and made_here %}
+{% from "_repositories.html" import repositories as repositories_widget, repositories_script with context %}
+<div class="panel" style="margin-top: 16px">
+  <h2>Repositories</h2>
+  <p class="muted">Made by OmniaCLI: a repository added is cloned into {{ repo_roles | join(" and ") }}, put in their
+    <span class="mono">odoo.conf</span>, its requirements installed, and Odoo restarted; install its modules from Odoo's Apps.</p>
+  {{ repositories_widget(repo_roles, server.name, prefix ~ "/api/servers/" ~ (server.name | urlencode) ~ "/repositories", keep=("odoo",)) }}
+</div>
+{{ repositories_script() }}
+{% endif %}
 
 <h1 style="margin-top: 24px">Last jobs of {{ server.name }}</h1>
 <p><a href="{{ prefix }}/jobs?server={{ server.name | urlencode }}">All jobs of {{ server.name }}</a></p>

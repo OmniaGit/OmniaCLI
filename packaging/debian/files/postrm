@@ -5,15 +5,21 @@ set -e
 
 case "$1" in
     remove)
-        # the workspaces' and the sandboxes' helpers are gone with the venv
-        rm -f /etc/sudoers.d/omniacli-workspaces /etc/sudoers.d/omniacli-sandbox
+        # the workspaces', the sandboxes' and the Odoo servers' helpers are
+        # gone with the venv (the Odoo servers keep their units and lines)
+        rm -f /etc/sudoers.d/omniacli-workspaces /etc/sudoers.d/omniacli-sandbox /etc/sudoers.d/omniacli-odoo-helper
         rm -rf /opt/omniacli/venv /opt/omniacli/venv.old /opt/omniacli/python /opt/omniacli/python.old /opt/omniacli/.python.*
         ;;
     purge)
         # the sandboxes' users and disks stay, as the workspaces' storage:
         # an admin deletes them (README, Shell)
-        rm -f /etc/sudoers.d/omniacli-workspaces /etc/sudoers.d/omniacli-sandbox
+        rm -f /etc/sudoers.d/omniacli-workspaces /etc/sudoers.d/omniacli-sandbox /etc/sudoers.d/omniacli-odoo-helper
         rm -rf /opt/omniacli/venv /opt/omniacli/venv.old /opt/omniacli/python /opt/omniacli/python.old /opt/omniacli/.python.*
+        # the Odoo servers OmniaCLI made stay, running (/opt/omniacli/servers,
+        # their units, databases and the user odoo): OmniaCLI no longer
+        # restarts them, so the lines that let it go too
+        rm -f /etc/sudoers.d/omniacli-odoo-servers
+        rm -rf /var/lib/omniacli-odoo
         rm -f /etc/omniacli/omniacli.yaml /etc/omniacli/initial-admin-password
         rm -f /etc/systemd/system/omniacli.service.d/omniacli-user.conf
         rmdir /etc/systemd/system/omniacli.service.d 2>/dev/null || true

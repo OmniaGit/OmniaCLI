@@ -910,6 +910,27 @@ every step: [docs/vms.md](docs/vms.md).
 a link token straight into the users file instead of printing the line (the
 VMs made from a template get theirs so); OmniaCLI reads it at its next start.
 
+### New Odoo server
+
+**Servers › New Odoo server** (admins) makes an Odoo server on this machine
+and puts it live in one job, without a step by hand: the Odoo version (18.0,
+19.0, 20.0), the repositories (Odoo's own first, Enterprise and others with a
+branch each), and a test made as production when ticked. Each role gets
+`/opt/omniacli/servers/<name>/prod` (and `…/test`): its clones, a venv with
+Odoo's requirements and click-odoo-contrib, an `odoo.conf` (127.0.0.1, behind
+a proxy, one database, the list hidden, a random master password), a
+database with Odoo's base module, and a systemd unit
+`odoo-<name>-prod.service` started at boot. Odoo runs as the user `odoo`. The
+server is saved live, with run as `odoo` and its service. On its page,
+**Add repository** and **×** clone a repository into production and test and
+change the `addons_path` of both (the same widget as a workspace's).
+
+Allowed with `OMNIACLI_ODOO_SERVERS=1` in `/etc/default/omniacli`, then
+`dpkg-reconfigure omniacli`: it makes the user `odoo`, `/opt/omniacli/servers`
+and the PostgreSQL role `odoo`, and lets OmniaCLI's user run the root helper
+`omniacli odoo-helper`, which writes each server's unit and its sudoers lines
+(each written out, no `*`). Every step: [docs/odoo_servers.md](docs/odoo_servers.md).
+
 ### Git credentials
 
 On a machine whose working copies already have their git user (an ssh key,

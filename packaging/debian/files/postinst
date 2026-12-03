@@ -276,6 +276,52 @@ apply_sandbox() {
     mv "$tmp" "$SANDBOX_SUDOERS"
 }
 
+# The Odoo servers OmniaCLI creates (docs/odoo_servers.md): with
+# OMNIACLI_ODOO_SERVERS=1 in /etc/default/omniacli the service's user may run
+# their root helper (one sudoers line), which setup prepares now: the user
+# odoo, /opt/omniacli/servers, the PostgreSQL role odoo. Without it the
+# helper's line goes; the servers already made keep their own lines
+# (/etc/sudoers.d/omniacli-odoo-servers) and keep running.
+ODOO_HELPER_SUDOERS=/etc/sudoers.d/omniacli-odoo-helper
+odoo_servers_enabled() {
+    value=$(sed -n 's/^[[:space:]]*OMNIACLI_ODOO_SERVERS=//p' /etc/default/omniacli 2>/dev/null | tail -n 1 \
+        | sed 's/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')
+    [ "$value" = 1 ]
+}
+
+apply_odoo_servers() {
+    user="$1"
+    if ! odoo_servers_enabled; then
+        if [ -e "$ODOO_HELPER_SUDOERS" ]; then
+            rm -f "$ODOO_HELPER_SUDOERS"
+            echo "omniacli: the Odoo servers' helper is no longer allowed (no OMNIACLI_ODOO_SERVERS=1)"
+        fi
+        return 0
+    fi
+    if ! command -v visudo >/dev/null; then
+        echo "omniacli: OMNIACLI_ODOO_SERVERS=1, but sudo is not installed: no Odoo server can be created" >&2
+        return 0
+    fi
+    if ! "$VENV/bin/omniacli" odoo-helper setup "$user"; then
+        echo "omniacli: the Odoo servers could not be set up (above): none can be created" >&2
+        return 0
+    fi
+    tmp="$ODOO_HELPER_SUDOERS.tmp"
+    {
+        echo "# Written by the omniacli package from OMNIACLI_ODOO_SERVERS=1 in /etc/default/omniacli:"
+        echo "# change it there, then dpkg-reconfigure omniacli."
+        echo "$user ALL=(root) NOPASSWD: $VENV/bin/omniacli odoo-helper *"
+    } > "$tmp"
+    chmod 440 "$tmp"
+    if ! visudo -cf "$tmp" >/dev/null; then
+        rm -f "$tmp"
+        echo "omniacli: the sudoers line of the Odoo servers' helper does not check (visudo): nothing written" >&2
+        exit 1
+    fi
+    mv "$tmp" "$ODOO_HELPER_SUDOERS"
+    echo "omniacli: the Odoo servers' helper allowed to $user (OMNIACLI_ODOO_SERVERS)"
+}
+
 case "$1" in
     configure)
         if ! getent passwd omniacli >/dev/null; then
@@ -289,6 +335,7 @@ case "$1" in
         create_config
         apply_workspaces "$(service_user)"
         apply_sandbox "$(service_user)"
+        apply_odoo_servers "$(service_user)"
         # the plugins installed from the Plugins page, into the new venv
         [ -x "$VENV/bin/omniacli" ] && "$VENV/bin/omniacli" plugin-install --all || true
         ;;
