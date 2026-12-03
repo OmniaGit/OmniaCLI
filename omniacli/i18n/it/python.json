@@ -2195,5 +2195,11 @@
  "{why}. The instances run at {label}'s again, nothing is lost; Retry copies again, then switch": "{why}. Le istanze girano di nuovo da {label}, niente è perso; Riprova copia di nuovo, poi passa",
  "{workers} workers x {hard} MB is more than the workspace's {memory} GB: the kernel would kill Odoo instead of Odoo stopping one request": "{workers} worker x {hard} MB sono più dei {memory} GB del workspace: il kernel terminerebbe Odoo invece di lasciare che Odoo fermi una sola richiesta",
  "{workspace} is on this machine from now: its users log in here with their passwords": "{workspace} è su questa macchina da adesso: i suoi utenti entrano qui con la loro password",
- "{workspace} runs here as before the switch; nothing is lost: nobody wrote on the customer's machine": "{workspace} gira qui come prima del passaggio; niente è perso: nessuno ha scritto sulla macchina del cliente"
+ "{workspace} runs here as before the switch; nothing is lost: nobody wrote on the customer's machine": "{workspace} gira qui come prima del passaggio; niente è perso: nessuno ha scritto sulla macchina del cliente",
+ "A workspace and its tokens are made with a token of the machine: a workspace's token never reaches them": "Un workspace e i suoi token si creano con un token della macchina: il token di un workspace non ci arriva mai",
+ "A CI token never makes a workspace or a token": "Un token di CI non crea mai un workspace né un token",
+ "This token reaches some servers only: a workspace and its tokens are made with a token of the whole machine": "Questo token raggiunge solo alcuni server: un workspace e i suoi token si creano con un token di tutta la macchina",
+ "A workspace and its tokens need a token of the machine with the role admin; this one is {role}": "Un workspace e i suoi token richiedono un token della macchina con il ruolo admin; questo è {role}",
+ "The token {name} makes neutralized copies only: the token it makes is marked neutralized_only too": "Il token {name} crea solo copie neutralizzate: anche il token che crea va marcato neutralized_only",
+ "This token was made by the first call with this key: its value is shown once only": "Questo token è stato creato dalla prima chiamata con questa chiave: il suo valore si mostra una volta sola"
 }
