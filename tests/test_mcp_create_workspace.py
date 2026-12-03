@@ -301,3 +301,54 @@ def test_the_readme_and_the_instructions_name_them():
     assert NEW_TOOLS <= set(mcp_server.MACHINE_TOOLS) & set(mcp_server.NOT_FOR_CI) & set(mcp_server.NOT_FOR_LIMITED)
     assert apiv1.V1_TOOLS[("POST", "/api/v1/workspaces")] == ("create_workspace",)
     assert all(t in mcp_server._instructions() for t in NEW_TOOLS)
+
+
+async def test_a_link_or_an_oauth_token_never_makes_one(room, client, env):
+    """(review, 04/12/2026) Through a link (call_linked from another machine: the link is admin here) or with an
+    OAuth token of an admin person: refused, as a workspace's token; only a token of this machine's token page."""
+    from .test_app import access
+    from .test_oauth import bearer as oauth_bearer
+    from .test_oauth import connect
+
+    settings = room
+    link = (await access(client, "links/save", {"name": "central", "role": "admin", "new": True})).json()
+    _, oauth = await connect(client, level="production")
+    for headers in ({**HEADERS, "Authorization": f"Bearer {link['token']}"},
+                    {**HEADERS, **oauth_bearer(oauth["access_token"])}):
+        assert not NEW_TOOLS & await tool_names(client, headers)
+        for tool, args in (("create_workspace", {"name": "sarp", "disk_gb": 10, "dry_run": False}),
+                           ("create_workspace", {"name": "sarp", "disk_gb": 10}),
+                           ("create_workspace_token", {"workspace": "acme", "name": "x-bot", "role": "admin",
+                                                       "dry_run": False})):
+            refused = await call(client, tool, headers=headers, **args)
+            assert "error" in refused and "token of the machine" in refused["error"], (tool, refused)
+    assert "sarp" not in settings.workspaces and "x-bot" not in settings.tokens
+
+
+@pytest.mark.parametrize("limit", ["memory_gb", "cpus", "disk_gb"])
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
+async def test_a_limit_that_is_not_a_number_is_refused(room, client, env, limit, value):
+    """(review) NaN and infinity are no limit: refused before anything is written, never a 500."""
+    settings = room
+    admin = {**await token(client, "boss", "admin"), "Content-Type": "application/json"}
+    for dry_run in ("true", "false"):
+        content = '{"name": "w", ' + ('' if limit == "disk_gb" else '"disk_gb": 5, ') + \
+                  f'"{limit}": {value}, "dry_run": {dry_run}}}'
+        resp = await client.post(WORKSPACES, headers=admin, content=content)
+        assert resp.status_code in (400, 422), (resp.status_code, resp.text)
+    assert "w" not in settings.workspaces
+    mcp = await mcp_headers(client, "boss2", "admin")
+    refused = await call(client, "create_workspace", headers=mcp, **{"name": "w", "disk_gb": 5, limit: float(value),
+                                                                     "dry_run": False})
+    assert "error" in refused and "w" not in settings.workspaces, refused
+
+
+async def test_a_dry_run_replayed_says_nothing_was_made(room, client, env):
+    """(review) A dry run with an Idempotency-Key, asked again: still a dry run, never «made by the first call»."""
+    rest = {**await token(client, "boss", "admin"), "Idempotency-Key": "dry-1"}
+    body = {"name": "charles-acme", "role": "developer"}
+    first = await client.post(f"{WORKSPACES}/acme/tokens", headers=rest, json=body)
+    again = await client.post(f"{WORKSPACES}/acme/tokens", headers=rest, json=body)
+    assert first.json()["dry_run"] is True and again.json()["dry_run"] is True
+    assert again.json()["exists"] is False and not again.json().get("note"), again.json()
+    assert "charles-acme" not in room.tokens
