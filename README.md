@@ -943,7 +943,11 @@ renaming it renames their parent; they use its git credentials, their own
 over them. A production's page lists them, theirs links it, and the lists
 show them right after it. On a test or develop server **Merge into
 production** merges it into its parent's production and **Copy production to
-test** loads that production into it. `<server>/test` of a production with
+test** loads that production into it. On a production made by **New Odoo
+server**, **New test…** and **New develop…** make such a server, as Odoo.sh
+does: its own folder, production's clones on the chosen branches, a venv,
+its database a neutralized copy of production's (Odoo before 20) or an
+empty one, its service, live at the end. `<server>/test` of a production with
 no test of its own reaches its only test server, so what named it before the
 split still works. When OmniaCLI starts it makes each server that holds a
 production and a test two servers, `<name>` and `<name>-test`, and moves its

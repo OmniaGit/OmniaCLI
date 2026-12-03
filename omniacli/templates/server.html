@@ -30,9 +30,16 @@
   </div>
 </div>
 
-{% if children %}
+{% if children or child_form %}
 <section class="panel" style="margin-bottom: 14px">
-  <h2 style="margin-top: 0">Test and develop servers</h2>
+  <div class="server-head" style="padding: 0; border: 0">
+    <h2 style="margin-top: 0">Test and develop servers</h2>
+    {% if child_form %}<div class="actions" style="margin: 0">
+      <button type="button" data-new-child="test" {% if busy.values() | select | list %}disabled title="A job is running"{% endif %}>New test…</button>
+      <button type="button" data-new-child="develop" {% if busy.values() | select | list %}disabled title="A job is running"{% endif %}>New develop…</button>
+    </div>{% endif %}
+  </div>
+  {% if not children %}<p class="muted">None yet.</p>{% endif %}
   <table>
     {% for c in children %}
     <tr><td><a href="{{ prefix }}/servers/{{ c.name }}">{{ c.name }}</a></td>
@@ -42,6 +49,7 @@
     {% endfor %}
   </table>
 </section>
+{% if child_form %}{% from "_child_dialog.html" import child_dialog with context %}{{ child_dialog(child_form, server.name) }}{% endif %}
 {% endif %}
 <div class="instance-grid" style="--cols: {{ instances | length }}">
 {% for inst in instances %}

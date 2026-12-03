@@ -544,3 +544,185 @@ async def remove_repository(job: Job, server, name: str, set_repositories) -> No
         if targets[role].exists():
             shutil.rmtree(targets[role], ignore_errors=True)
     job.log(f"{name} removed from {server.name}")
+
+
+# --- a test or develop server made of a production made here (docs/environments.md) -----------
+
+CHILD_STAGES = ("test", "develop")
+
+
+@dataclass
+class ChildSpec:
+    parent: str
+    name: str
+    stage: str
+    # {repository of the production: the branch the child checks out}
+    branches: dict[str, str]
+    database: str
+    # a neutralized copy of production's database (Odoo before 20), else an empty one
+    copy_data: bool
+    python: str = ""
+
+
+def default_child_name(parent: str, stage: str, taken: set[str]) -> str:
+    """<parent>-test or <parent>-dev, then -2, -3... when taken."""
+    base = f"{parent}-{'test' if stage == 'test' else 'dev'}"
+    name, number = base, 2
+    while name in taken or (odoohelper.BASE / name).exists():
+        name, number = f"{base}-{number}", number + 1
+    return name
+
+
+def odoo_major(inst) -> int | None:
+    """The major version of a server made here: version_info of odoo/release.py
+    beside its odoo-bin (as the Odoo plugin reads it; the core does not import it)."""
+    odoo_bin = getattr(inst.options, "odoo_bin", None)
+    try:
+        text = (Path(odoo_bin).parent / "odoo" / "release.py").read_text(encoding="utf-8") if odoo_bin else ""
+    except OSError:
+        return None
+    found = re.search(r"^version_info\s*=\s*\((\d+)", text, re.M)
+    return int(found.group(1)) if found else None
+
+
+def can_copy(production) -> str | None:
+    """Why the production's database cannot be copied into a new server, None: it can.
+    The restore of Odoo 20 and later is refused everywhere here (not verified)."""
+    major = odoo_major(production)
+    if major is None:
+        return "the Odoo version of the production is not known"
+    if major >= 20:
+        return f"Odoo {major}: a database is not restored into Odoo 20 and later here (not verified)"
+    return None
+
+
+def parse_child(parent, payload: dict, taken: set[str], databases: set[str]) -> ChildSpec:
+    """The dialog's request on production parent, checked; JobFailed says what is wrong.
+    databases: the databases of the servers already here."""
+    stage = str(payload.get("stage") or "")
+    if stage not in CHILD_STAGES:
+        raise JobFailed(f"stage {stage!r}: one of {', '.join(CHILD_STAGES)}")
+    name = str(payload.get("name") or "").strip()
+    if not SERVER_NAME.fullmatch(name) or len(name) > odoohelper.MAX_NAME or ".." in name:
+        raise JobFailed(f"{name!r} is not a server name (letters, digits . _ -, 64 at most)")
+    if name in taken:
+        raise JobFailed(f"a server {name} exists already")
+    if (odoohelper.BASE / name).exists():
+        raise JobFailed(f"{odoohelper.BASE / name} exists already")
+    wanted = payload.get("branches") or {}
+    branches = {}
+    for repo in parent.production.repositories:
+        branch = str(wanted.get(repo.name) or "").strip() or repo.branch
+        if not BRANCH.fullmatch(branch) or branch.startswith(("-", "/")) or ".." in branch:
+            raise JobFailed(f"[{repo.name}] {branch!r} is not a branch name")
+        branches[repo.name] = branch
+    database = str(payload.get("database") or "").strip() or name.replace("-", "_").replace(".", "_")
+    if not DATABASE.fullmatch(database):
+        raise JobFailed(f"{database!r} is not a database name (letters, digits _ . -)")
+    if database in databases:
+        raise JobFailed(f"the database {database} is another server's")
+    copy_data = str(payload.get("data") or "copy") == "copy"
+    if copy_data:
+        problem = can_copy(parent.production)
+        if problem:
+            raise JobFailed(f"no copy of production's database: {problem}; choose an empty database")
+    return ChildSpec(parent.name, name, stage, branches, database, copy_data)
+
+
+def python_of(production) -> str | None:
+    """The Python production's venv was made with (pyvenv.cfg), for the same in the new server."""
+    try:
+        text = (production.options.venv_bin.parent / "pyvenv.cfg").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r"^executable\s*=\s*(\S+)\s*$", text, re.M)
+    return found.group(1) if found else None
+
+
+def child_data(spec: ChildSpec, production) -> dict:
+    """The new server as the servers file holds it: live, its instance under
+    test, restarted by its unit odoo-<name>-test, run as odoo."""
+    base = folder(spec.name, "test")
+    return {
+        "status": "active", "type": "odoo", "stage": spec.stage, "parent": spec.parent,
+        "test": {
+            "database": spec.database,
+            "odoo_config": str(base / "odoo.conf"),
+            "venv_bin": str(base / "venv" / "bin"),
+            "odoo_bin": str(base / "repos" / "odoo" / "odoo-bin"),
+            "update_modules": True,
+            "log_file": str(base / "log" / "odoo.log"),
+            "restart": {"type": "systemd", "service": odoohelper.unit_name(spec.name, "test").removesuffix(".service"),
+                        "sudo": True},
+            "run_as": odoohelper.ODOO_USER,
+            "auto_update": {"enabled": False, "interval_minutes": 10},
+            "repositories": [{"name": r.name, "path": str(base / "repos" / r.name), "remote": r.remote,
+                              "branch": spec.branches[r.name]} for r in production.repositories],
+        },
+    }
+
+
+async def make_child(job: Job, spec: ChildSpec, production, git_options: tuple, backup_dir: Path,
+                     parse, save) -> None:
+    """The job of New test / New develop: the helper prepares <name>/test
+    (venv with production's Python, unit, sudoers); production's clones are
+    copied and fetched, each on its branch; its requirements; odoo.conf on
+    free ports; the database a neutralized copy of production's (a new
+    backup of it restored by the plugin) or Odoo's base module; then the
+    server saved live (save({name: data})), started, answering. parse(data)
+    gives the server before it is saved (the restore needs its instance). A
+    step that fails takes away what was made."""
+    ports = free_ports(1)[0]
+    base = folder(spec.name, "test")
+    job.log(f"--- {spec.name}: {spec.stage} server of {spec.parent}, Python {spec.python}, database "
+            f"{spec.database} ({'a neutralized copy of production' if spec.copy_data else 'empty'}) "
+            f"on 127.0.0.1:{ports[0]}")
+    prepared = database = False
+    try:
+        await call_helper(job, "prepare", spec.name, "test", spec.python)
+        prepared = True
+        repos = []
+        for repo in production.repositories:
+            target = base / "repos" / repo.name
+            job.log(f"--- copy {repo.path} into {target}")
+            await run(job, ["cp", "-a", "--", str(repo.path), str(target)])
+            await run(job, ["git", *git_options, "fetch", repo.remote], cwd=target, timeout=CLONE_TIMEOUT)
+            branch = spec.branches[repo.name]
+            if branch != repo.branch:
+                code, _ = await capture(["git", "rev-parse", "--verify", "-q", f"refs/remotes/{repo.remote}/{branch}"],
+                                        cwd=target)
+                if code:
+                    raise JobFailed(f"[{repo.name}] no branch {branch} on {repo.remote}: push it first")
+                await checkout(job, target, branch, git_options)
+            repos.append(target)
+        venv_bin = base / "venv" / "bin"
+        await pip_install(job, venv_bin, ["--upgrade", "pip", "wheel"], "odoo")
+        files = [r / "requirements.txt" for r in repos if (r / "requirements.txt").is_file()]
+        job.log("--- requirements: " + ", ".join(map(str, files)))
+        await pip_install(job, venv_bin, [*(a for f in files for a in ("-r", str(f))), CLI_PACKAGE], "odoo")
+        paths = addons_path(repos)
+        job.log("--- addons_path: " + ", ".join(map(str, paths)))
+        write_file(base / "odoo.conf", conf_text(spec.name, "test", spec.database, ports, paths,
+                                                 secrets.token_urlsafe(24)))
+        data = child_data(spec, production)
+        database = True
+        if spec.copy_data:
+            backup_zip = await ops.backup(job, production, backup_dir)
+            await production.plugin.restore(job, parse(data).test, backup_zip, {"neutralize": True})
+        else:
+            await make_database(job, spec.name, "test", spec.database)
+        saved = await save({spec.name: data})
+        if not spec.copy_data:
+            # the restore of a copy started it already
+            await ops.restart(job, saved[spec.name].test)
+        await wait_up(job, ports[0])
+    except BaseException:
+        job.log("--- the creation failed: what was made is taken away")
+        if database:
+            await drop_database(job, spec.database)
+        if prepared:
+            await run(job, helper("remove", spec.name, "test"), check=False, timeout=HELPER_TIMEOUT)
+        raise
+    job.log(f"--- {spec.name} is live: http://127.0.0.1:{ports[0]} (database {spec.database}"
+            + (", a neutralized copy of production: its users and passwords" if spec.copy_data
+               else ", user admin, password admin") + ")")

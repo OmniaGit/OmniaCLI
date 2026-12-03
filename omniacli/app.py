@@ -1015,6 +1015,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "busy": {i.key: jobs.is_busy(i.key) for i in (pair or srv).instances.values()},
                 # merge: what goes into which production (None: no pair)
                 "pair": pair,
+                # New test / New develop on a production made here (None: not offered)
+                "child_form": child_form(srv) if me.can("admin") and me.kind == "user" else None,
                 "parent": settings.servers.get(srv.parent) if srv.parent else None,
                 "children": [{"name": c.name, "stage": c.stage, "status": c.status,
                               "web": c.test.web_url if c.test else None}
@@ -2100,6 +2102,72 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if server_busy(name):
             return refuse(f"A job is running on {name}: try again when it ends")
         return server
+
+    def all_databases() -> set[str]:
+        """The databases the servers here name."""
+        return {str(db) for srv in settings.servers.values() for i in srv.instances.values()
+                if (db := getattr(i.options, "database", None))}
+
+    def child_form(srv) -> dict | None:
+        """What New test / New develop on a production made here shows; None: not offered."""
+        if srv.stage != "production" or srv.production is None or not odooservers.managed(srv):
+            return None
+        taken = set(settings.servers)
+        return {"url": f"/api/servers/{srv.name}/children/create",
+                "names": {stage: odooservers.default_child_name(srv.name, stage, taken)
+                          for stage in odooservers.CHILD_STAGES},
+                "repositories": [{"name": r.name, "branch": r.branch} for r in srv.production.repositories],
+                "copy_problem": odooservers.can_copy(srv.production)}
+
+    @app.post("/api/servers/{name}/children/create", dependencies=[Depends(admin)])
+    async def server_child_create(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """New test / New develop: a server of its own made of production name
+        (docs/environments.md), live at the end."""
+        parent = made_here(name)
+        if isinstance(parent, JSONResponse):
+            return parent
+        if parent.stage != "production" or parent.production is None:
+            return refuse(f"{name} is not a production: a test or develop server is made of a production")
+        try:
+            spec = odooservers.parse_child(parent, payload, set(settings.servers), all_databases())
+        except JobFailed as exc:
+            return refuse(str(exc))
+        spec.python = odooservers.python_of(parent.production) or ""
+        if not spec.python:
+            version = odooservers.odoo_major(parent.production)
+            found = await asyncio.to_thread(odooservers.python_for, f"{version}.0") if version else None
+            if found is None:
+                return refuse(f"the Python of {name}'s venv is not known, and none found for Odoo {version}")
+            spec.python = str(found)
+        problem = await odooservers.allowed()
+        if problem:
+            return refuse(problem)
+        production = parent.production
+
+        def parse(data: dict):
+            return parse_servers({spec.name: data}, settings.logs_dir)[spec.name]
+
+        async def save(data: dict):
+            async with config_lock:
+                added = [n for n in data if n in settings.servers]
+                if added:
+                    raise JobFailed(f"a server {', '.join(added)} was added meanwhile")
+                try:
+                    parsed = parse_servers(data, settings.logs_dir)
+                except ConfigError as exc:
+                    raise JobFailed(str(exc)) from None
+                error = await store({**settings.servers, **parsed})
+            if error is not None:
+                raise JobFailed(f"the servers file was not written: {error.body.decode()}")
+            return {n: settings.servers[n] for n in data}
+
+        async def action(job):
+            await odooservers.make_child(job, spec, production, gitcredentials.options_for(settings, name),
+                                         settings.backup_dir, parse, save)
+
+        job = jobs.submit(f"New {spec.stage} server {spec.name} of {name}", [production.key, f"{spec.name}/test"],
+                          f"manual: {me}", action)
+        return {"job": job.id}
 
     @app.post("/api/servers/{name}/repositories/add", dependencies=[Depends(admin)])
     async def server_repository_add(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):

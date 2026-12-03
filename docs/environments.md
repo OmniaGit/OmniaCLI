@@ -106,6 +106,33 @@ jobs of before (they keep the old key), the files dropped on a terminal.
 
 *Verified*: `tests/test_environments.py`.
 
+## New test, New develop
+
+On the page of a production OmniaCLI made (**New Odoo server**,
+[odoo_servers](odoo_servers.md)), admins see **New test…** and **New
+develop…** in *Test and develop servers*, as Odoo.sh makes a staging or a
+development branch. The dialog asks the name (`<server>-test`,
+`<server>-dev`, then `-2`...), the database (the name, `-` and `.` as `_`),
+the branch of each repository of production (production's by default; a
+branch of the remote) and the data:
+
+- **a copy of production's database and files now, neutralized**: a new
+  backup of production (it stays among production's backups) restored into
+  the new server by the Odoo plugin's restore, as Copy production to test
+  does: neutralized (no scheduled actions, no outgoing mail), a new
+  database.uuid, its modules updated. Not offered for Odoo 20 and later:
+  a restore of Odoo 20 is refused everywhere here (not verified);
+- **an empty database**: Odoo's base module, user admin, password admin.
+
+The job (on production and the new server): the helper's `prepare` of
+`<name>/test` (the same Python as production's venv, from its `pyvenv.cfg`;
+the unit `odoo-<name>-test`; its sudoers lines), production's clones copied
+(`cp -a`), fetched and checked out on the branches, the requirements, an
+`odoo.conf` on free ports (`workers = 0`), the database, then the server
+saved live (`stage`, `parent`), started and answering. A step that fails
+drops the database and has the helper remove what it made. The new server
+uses its production's git credentials.
+
 ## Tried
 
 On 2026-12-03, in a Debian 13 container with systemd (the image of
@@ -139,8 +166,31 @@ container (*verified*):
 - the package installed over the running one: both Odoo kept running;
 - `test_deb.sh` on the same package: all six systems passed.
 
+New test and New develop, the same day, the same container, Odoo 19.0
+(*verified*):
+
+- `acme` made by the wizard without a test: its page offers **New test…**
+  and **New develop…** (seen in Chrome, the dialog open);
+- **New test**, a copy: `acme-test` live in 1 min 16 s on 8079; a row
+  changed in `acme_prod` is in `acme_test`, `database.is_neutralized` true,
+  another `database.uuid`; every filestore file an attachment of the copy
+  names is there; one start (the restore's), no restart after;
+- **New develop**, empty, `custom` on `develop`: `acme-dev` live on 8089,
+  `custom` on `develop`, `workers = 0`;
+- each its folder, unit (`odoo-acme-test-test`, `odoo-acme-dev-test`,
+  enabled) and sudoers lines; every Odoo process of the user `odoo`; the
+  production and both listed under it, and on the Dashboard;
+- a commit on `develop` pulled on `acme-dev`, **Merge into production
+  acme**: on `main` of the remote;
+- refused: New test on a test server, a name taken, deleting `acme` while it
+  has children; a branch not on the remote fails the job ("[custom] no
+  branch nope on origin: push it first") and takes away the folder, the
+  unit, the sudoers lines and the database;
+- `test_deb.sh` on the same package: all six systems passed.
+
 ## Next steps
 
-1. **New test** / **New develop** on a production made here (Odoo.sh-like).
-2. Deleting a test or develop server made here (unit, folder, database).
-3. MCP, links and workspaces.
+1. Deleting a test or develop server made here (unit, folder, database).
+2. MCP, links and workspaces.
+3. A develop server on a new branch, made from production's and pushed
+   (today the branch must be on the remote).

@@ -332,3 +332,97 @@ def test_only_omniacli_s_user_through_sudo_or_root_itself(monkeypatch):
     assert odoohelper._caller(state, root_too=True).pw_name == me
     with pytest.raises(odoohelper.HelperError, match="not set up"):
         odoohelper._caller({"user": None, "roles": []}, root_too=True)
+
+
+# --- New test / New develop (docs/environments.md) -----------------------------
+
+
+def made_production(tmp_path, monkeypatch, major=19):
+    """The production a wizard made, parsed, with odoo/release.py and pyvenv.cfg."""
+    from omniacli.config import parse_servers
+    monkeypatch.setattr(odoohelper, "BASE", tmp_path)
+    spec = provision.parse_spec(payload(test=False), set())
+    data = provision.server_data(spec)
+    base = tmp_path / "acme" / "prod"
+    (base / "repos" / "odoo" / "odoo").mkdir(parents=True)
+    (base / "repos" / "odoo" / "odoo" / "release.py").write_text(
+        f"RELEASE_LEVELS = []\nversion_info = ({major}, 0, 0, FINAL, 0, '')\n")
+    (base / "venv").mkdir(parents=True)
+    (base / "venv" / "pyvenv.cfg").write_text("home = /usr/bin\nexecutable = /usr/bin/python3.13\n")
+    return parse_servers(data)["acme"]
+
+
+def test_a_child_request(tmp_path, monkeypatch):
+    prod = made_production(tmp_path, monkeypatch)
+    spec = provision.parse_child(prod, {"stage": "develop", "name": "acme-dev",
+                                        "branches": {"custom": "feature-x"}}, {"acme"}, {"acme_prod"})
+    assert (spec.parent, spec.stage, spec.database, spec.copy_data) == ("acme", "develop", "acme_dev", True)
+    assert spec.branches == {"odoo": "20.0", "enterprise": "20.0", "custom": "feature-x"}
+    assert provision.python_of(prod.production) == "/usr/bin/python3.13"
+    assert provision.odoo_major(prod.production) == 19 and provision.can_copy(prod.production) is None
+    data = provision.child_data(spec, prod.production)
+    assert (data["stage"], data["parent"]) == ("develop", "acme") and "production" not in data
+    assert data["test"]["odoo_config"] == f"{tmp_path}/acme-dev/test/odoo.conf"
+    assert data["test"]["restart"]["service"] == "odoo-acme-dev-test"
+    assert [r["branch"] for r in data["test"]["repositories"]] == ["20.0", "20.0", "feature-x"]
+    for bad, message in [({"stage": "staging", "name": "x"}, "stage"),
+                         ({"stage": "test", "name": "a b"}, "server name"),
+                         ({"stage": "test", "name": "acme"}, "exists already"),
+                         ({"stage": "test", "name": "x", "branches": {"odoo": "-x"}}, "branch name"),
+                         ({"stage": "test", "name": "x", "database": "acme_prod"}, "another server's")]:
+        with pytest.raises(JobFailed, match=message):
+            provision.parse_child(prod, bad, {"acme"}, {"acme_prod"})
+    assert provision.default_child_name("acme", "test", {"acme", "acme-test"}) == "acme-test-2"
+    assert provision.default_child_name("acme", "develop", {"acme"}) == "acme-dev"
+
+
+def test_odoo_20_children_get_an_empty_database(tmp_path, monkeypatch):
+    prod = made_production(tmp_path, monkeypatch, major=20)
+    assert "Odoo 20" in provision.can_copy(prod.production)
+    with pytest.raises(JobFailed, match="choose an empty database"):
+        provision.parse_child(prod, {"stage": "test", "name": "acme-test"}, {"acme"}, set())
+    spec = provision.parse_child(prod, {"stage": "test", "name": "acme-test", "data": "empty"}, {"acme"}, set())
+    assert spec.copy_data is False
+
+
+async def test_new_test_and_develop_from_a_production_made_here(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(provision, "allowed", no_problem)
+    monkeypatch.setattr(provision, "python_for", lambda version, found=None: Path("/usr/bin/python3.13"))
+
+    async def made(job, spec, git_options, save):
+        await save(provision.server_data(spec))
+
+    monkeypatch.setattr(provision, "create", made)
+    await wait_job(client, (await client.post("/api/servers/create-odoo", headers=auth(),
+                                              json=payload(test=False))).json()["job"])
+    page = (await client.get("/servers/acme", headers=auth())).text
+    assert 'data-new-child="test"' in page and 'data-new-child="develop"' in page and "acme-test" in page
+    seen = {}
+
+    async def fake_child(job, spec, production, git_options, backup_dir, parse, save):
+        seen["spec"], seen["production"] = spec, production.key
+        data = provision.child_data(spec, production)
+        assert parse(data).test.options.database == spec.database
+        await save({spec.name: data})
+
+    monkeypatch.setattr(provision, "make_child", fake_child)
+    monkeypatch.setattr(provision, "python_of", lambda production: "/usr/bin/python3.13")
+    resp = await client.post("/api/servers/acme/children/create", headers=auth(), json={
+        "stage": "develop", "name": "acme-dev", "data": "empty", "branches": {"custom": "feature-x"}})
+    assert resp.status_code == 200, resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success", job
+    assert job["title"] == "New develop server acme-dev of acme"
+    assert set(job["instances"]) == {"acme/production", "acme-dev/test"}
+    assert seen["production"] == "acme/production" and seen["spec"].python == "/usr/bin/python3.13"
+    child = client.settings.servers["acme-dev"]
+    assert (child.stage, child.parent, child.active) == ("develop", "acme", True)
+    # the child: no New test there, and a production with a child is not deleted
+    assert 'data-new-child' not in (await client.get("/servers/acme-dev", headers=auth())).text
+    assert (await client.post("/api/servers/acme-dev/children/create", headers=auth(),
+                              json={"stage": "test", "name": "x", "data": "empty"})).status_code == 400
+    assert (await client.post("/api/servers/acme/children/create", headers=auth("dev"),
+                              json={})).status_code == 403
+    taken = await client.post("/api/servers/acme/children/create", headers=auth(),
+                              json={"stage": "test", "name": "acme-dev", "data": "empty"})
+    assert taken.status_code == 400 and "exists already" in taken.json()["error"]
