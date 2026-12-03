@@ -921,15 +921,32 @@ Odoo's requirements and click-odoo-contrib, an `odoo.conf` (127.0.0.1, behind
 a proxy, one database, the list hidden, a random master password), a
 database with Odoo's base module, and a systemd unit
 `odoo-<name>-prod.service` started at boot. Odoo runs as the user `odoo`. The
-server is saved live, with run as `odoo` and its service. On its page,
-**Add repository** and **×** clone a repository into production and test and
-change the `addons_path` of both (the same widget as a workspace's).
+production is saved live as `<name>`, with run as `odoo` and its service, and
+the test as its own server `<name>-test` whose parent is `<name>`
+([servers as environments](#servers-as-environments)). On the page of each,
+**Add repository** and **×** clone a repository into it and change its
+`addons_path` (the same widget as a workspace's).
 
 Allowed with `OMNIACLI_ODOO_SERVERS=1` in `/etc/default/omniacli`, then
 `dpkg-reconfigure omniacli`: it makes the user `odoo`, `/opt/omniacli/servers`
 and the PostgreSQL role `odoo`, and lets OmniaCLI's user run the root helper
 `omniacli odoo-helper`, which writes each server's unit and its sudoers lines
 (each written out, no `*`). Every step: [docs/odoo_servers.md](docs/odoo_servers.md).
+
+### Servers as environments
+
+A server is one environment: a **production**, or a **test** or **develop**
+server made of a production, its **parent** (`stage` and `parent` in the
+servers file; a server of before is a production, or a test when it has only
+a test). A production with test or develop servers is deleted after them;
+renaming it renames their parent; they use its git credentials, their own
+over them. `<server>/test` of a production with no test of its own reaches
+its only test server, so what named it before the split still works.
+`omniacli split-servers [--apply]`, run as OmniaCLI's user with OmniaCLI
+stopped, makes each server that holds a production and a test two servers,
+`<name>` and `<name>-test`, and moves its backups, schedules, groups and logs
+(a workspace's servers keep their pair). Every step:
+[docs/environments.md](docs/environments.md).
 
 ### Git credentials
 

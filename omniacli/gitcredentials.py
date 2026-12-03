@@ -108,11 +108,20 @@ def save(path: Path, found: dict[str, dict[str, Credential]]) -> None:
     os.replace(tmp, path)
 
 
-def merged(found: dict[str, dict[str, Credential]], server: str, workspace: str | None) -> dict[str, Credential]:
-    """The credentials of a server: its workspace's, then its own over them."""
+def merged(found: dict[str, dict[str, Credential]], server: str, workspace: str | None,
+           parent: str | None = None) -> dict[str, Credential]:
+    """The credentials of a server: its workspace's, then those of the
+    production it was made of (a test or develop server), then its own over them."""
     result = dict(found.get(f"workspace:{workspace}", {})) if workspace else {}
+    if parent:
+        result.update(found.get(f"server:{parent}", {}))
     result.update(found.get(f"server:{server}", {}))
     return result
+
+
+def _parent(settings, server: str) -> str | None:
+    srv = settings.servers.get(server)
+    return srv.parent if srv is not None else None
 
 
 def store_dir(credentials_file: Path) -> Path:
@@ -150,7 +159,8 @@ def options_for(settings, server: str) -> tuple[str, ...]:
     if settings.credentials_file is None:
         return ()
     try:
-        creds = merged(load(settings.credentials_file), server, settings.workspace_of(server))
+        creds = merged(load(settings.credentials_file), server, settings.workspace_of(server),
+                       _parent(settings, server))
     except CredentialError:
         return ()
     if not creds:
@@ -160,7 +170,7 @@ def options_for(settings, server: str) -> tuple[str, ...]:
 
 def apply(server, options: tuple[str, ...]) -> None:
     """Every repository of the server's instances gets these git options."""
-    for inst in (server.production, server.test):
+    for inst in server.instances.values():
         for repo in (inst.repositories if inst is not None else []):
             repo.git_options = options
 
@@ -178,7 +188,7 @@ def bind(settings) -> None:
     folder = store_dir(settings.credentials_file)
     kept = set()
     for name, server in settings.servers.items():
-        creds = merged(found, name, settings.workspace_of(name))
+        creds = merged(found, name, settings.workspace_of(name), server.parent)
         options: tuple[str, ...] = ()
         if creds:
             store = write_store(folder, name, creds)

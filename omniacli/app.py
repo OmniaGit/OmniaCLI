@@ -43,6 +43,7 @@ from .accesslog import AccessLog
 from .diskhistory import DiskHistory, DiskRecorder
 from .auth import ROLES as ACCESS_ROLES
 from .auth import WORKSPACE_ROLE, Authenticator, Principal, hash_password, hash_token, new_token, verify_password
+from .config import check_parents
 from .config import (
     PUBLISHED_COMMANDS,
     PULLER_FILE_MIB,
@@ -1853,6 +1854,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # the status is never taken from the form: a save makes a draft,
             # only passing checks make it active
             server_data["status"] = "draft"
+            kept = settings.servers.get(original) if original is not None else None
+            if kept is not None and kept.stage != "production" and not server_data.get("production"):
+                # the form does not show them (yet): a saved test or develop server keeps its stage and
+                # parent (a production's is what its instances say, as for a server of before)
+                server_data.setdefault("stage", kept.stage)
+                if kept.parent is not None:
+                    server_data.setdefault("parent", kept.parent)
             try:
                 parsed = parse_servers({name: server_data}, settings.logs_dir)[name]
             except (ConfigError, TypeError, ValueError, AttributeError) as exc:
@@ -1878,6 +1886,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 # an edited server keeps its place in the list
                 servers[name if key == original else key] = parsed if key == original else srv
             servers.setdefault(name, parsed)
+            if original is not None and name != original:
+                # a renamed production keeps its test and develop servers
+                servers = {k: dataclasses.replace(v, parent=name) if v.parent == original else v
+                           for k, v in servers.items()}
             error = await store(servers)
             if error:
                 return error
@@ -1930,7 +1942,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         await updater.reload()
 
     async def store(servers):
-        """write_servers; a response on error."""
+        """write_servers; a response on error (a test or develop server whose
+        production would not be there any more, or would not be one: 409)."""
+        try:
+            check_parents(servers)
+        except ConfigError as exc:
+            return refuse(str(exc), status.HTTP_409_CONFLICT)
         try:
             await write_servers(servers)
         except OSError as exc:
@@ -1984,7 +2001,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         problem = await odooservers.allowed()
         if problem:
             return refuse(problem)
-        if any(jobs.is_busy(f"{spec.name}/{role}") for role in ROLES):
+        if any(jobs.is_busy(f"{spec.server_of(role)}/{role}") for role in spec.roles):
             return refuse(f"A job is running on {spec.name}")
         # the git credentials: those of another server, and/or one typed here
         scope = f"server:{spec.name}"
@@ -2008,17 +2025,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         git_options = gitcredentials.options_for(settings, spec.name)
 
         async def save(data: dict):
+            """{name: data} of the production and its test server, saved together."""
             async with config_lock:
-                if spec.name in settings.servers:
-                    raise JobFailed(f"a server {spec.name} was added meanwhile")
+                added = [n for n in data if n in settings.servers]
+                if added:
+                    raise JobFailed(f"a server {', '.join(added)} was added meanwhile")
                 try:
-                    parsed = parse_servers({spec.name: data}, settings.logs_dir)[spec.name]
+                    parsed = parse_servers(data, settings.logs_dir)
                 except ConfigError as exc:
                     raise JobFailed(str(exc)) from None
-                error = await store({**settings.servers, spec.name: parsed})
+                error = await store({**settings.servers, **parsed})
             if error is not None:
                 raise JobFailed(f"the servers file was not written: {error.body.decode()}")
-            return settings.servers[spec.name]
+            return {n: settings.servers[n] for n in data}
 
         async def action(job):
             try:
@@ -2032,7 +2051,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise
 
         job = jobs.submit(f"New Odoo server {spec.name} (Odoo {spec.version})",
-                          [f"{spec.name}/{role}" for role in spec.roles], f"manual: {me}", action)
+                          [f"{spec.server_of(role)}/{role}" for role in spec.roles], f"manual: {me}", action)
         return {"job": job.id}
 
     def made_here(name: str):
@@ -2185,6 +2204,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"No server {name}", status.HTTP_404_NOT_FOUND)
             if server_busy(name):
                 return refuse(f"A job is running on {name}: try again when it ends")
+            children = [c.name for c in settings.children(name)]
+            if children:
+                return refuse(f"{name} is the production of {', '.join(children)}: delete them first",
+                              status.HTTP_409_CONFLICT)
             servers = {k: v for k, v in settings.servers.items() if k != name}
             error = await store(servers)
             if error:

@@ -132,11 +132,26 @@ def test_the_servers_file_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(odoohelper, "BASE", tmp_path)
     spec = provision.parse_spec(payload(), set())
     data = provision.server_data(spec)
-    prod = data["production"]
-    assert data["status"] == "active" and prod["run_as"] == "odoo"
+    # production and test: two servers, the test's parent the production (docs/environments.md)
+    assert list(data) == ["acme", "acme-test"]
+    prod, test = data["acme"]["production"], data["acme-test"]["test"]
+    assert data["acme"]["status"] == "active" and data["acme"]["stage"] == "production"
+    assert "parent" not in data["acme"] and "test" not in data["acme"]
+    assert data["acme-test"]["stage"] == "test" and data["acme-test"]["parent"] == "acme"
+    assert "production" not in data["acme-test"]
+    assert prod["run_as"] == "odoo"
     assert prod["restart"] == {"type": "systemd", "service": "odoo-acme-prod", "sudo": True}
     assert prod["odoo_config"] == f"{tmp_path}/acme/prod/odoo.conf"
-    assert [r["branch"] for r in data["test"]["repositories"]] == ["20.0", "20.0", "develop"]
+    assert test["odoo_config"] == f"{tmp_path}/acme/test/odoo.conf"
+    assert test["restart"]["service"] == "odoo-acme-test"
+    assert [r["branch"] for r in test["repositories"]] == ["20.0", "20.0", "develop"]
+    assert list(provision.server_data(provision.parse_spec(payload(test=False), set()))) == ["acme"]
+
+
+def test_the_wizard_refuses_a_test_name_taken():
+    with pytest.raises(JobFailed, match="acme-test exists already"):
+        provision.parse_spec(payload(), {"acme-test"})
+    provision.parse_spec(payload(test=False), {"acme-test"})
 
 
 # --- the root helper's checks (as a user: it refuses) ------------------------
@@ -225,8 +240,12 @@ async def test_create_saves_the_credentials_and_the_server_live(client, monkeypa
     assert job["status"] == "success", job
     assert seen["spec"].python == "/usr/bin/python3.13"
     assert "credential.helper=" in seen["options"]
-    saved = yaml.safe_load(client.settings.servers_file.read_text())["servers"]["acme"]
+    servers = yaml.safe_load(client.settings.servers_file.read_text())["servers"]
+    saved = servers["acme"]
     assert saved["status"] == "active" and saved["production"]["run_as"] == "odoo"
+    assert servers["acme-test"]["parent"] == "acme" and servers["acme-test"]["stage"] == "test"
+    assert set(seen["server"]) == {"acme", "acme-test"}
+    assert [c.name for c in client.settings.children("acme")] == ["acme-test"]
     found = gitcredentials.load(client.settings.credentials_file)
     assert found["server:acme"]["github.com"].token == "tok"
     again = await client.post("/api/servers/create-odoo", headers=auth(), json=payload())
@@ -274,7 +293,13 @@ async def test_repositories_of_a_server_made_here(client, monkeypatch, tmp_path)
     add = await client.post("/api/servers/acme/repositories/add", headers=auth(), json={
         "name": "plm", "url": "https://github.com/OmniaGit/odooplm.git", "production_branch": "20.0"})
     await wait_job(client, add.json()["job"])
-    assert calls[-1] == ("add", "plm", "https://github.com/OmniaGit/odooplm.git", {"production": "20.0", "test": "20.0"})
+    # each server its own: the production's repositories here, the test's on its own server
+    assert calls[-1] == ("add", "plm", "https://github.com/OmniaGit/odooplm.git", {"production": "20.0"})
+    assert "/api/servers/acme-test/repositories" in (await client.get("/servers/acme-test", headers=auth())).text
+    test_add = await client.post("/api/servers/acme-test/repositories/add", headers=auth(), json={
+        "name": "plm", "url": "https://github.com/OmniaGit/odooplm.git", "test_branch": "dev"})
+    await wait_job(client, test_add.json()["job"])
+    assert calls[-1] == ("add", "plm", "https://github.com/OmniaGit/odooplm.git", {"test": "dev"})
     taken = await client.post("/api/servers/acme/repositories/add", headers=auth(), json={
         "name": "custom", "url": "https://bitbucket.org/acme/custom.git", "production_branch": "main"})
     assert taken.status_code == 400 and "already" in taken.json()["error"]

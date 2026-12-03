@@ -101,6 +101,31 @@ def _save_link_token(args) -> int:
     return 0
 
 
+def _split_servers(args) -> int:
+    from . import environments
+
+    if args.apply and os.geteuid() == 0:
+        print("Run it as OmniaCLI's user (runuser -u omniacli -- ...): the files it writes stay that user's",
+              file=sys.stderr)
+        return 2
+    settings = load_settings(args.config)
+    done = environments.split(settings, apply=args.apply)
+    if not done:
+        print("No server holds a production and a test: nothing to split")
+        return 0
+    for one in done:
+        print(f"{one.server} -> {one.server} + {one.child}")
+        for line in one.lines:
+            print(f"  {line}")
+    if not args.apply:
+        print("Nothing changed: --apply does it, with OmniaCLI stopped")
+    else:
+        # read again as OmniaCLI will: the files written must load
+        load_settings(args.config)
+        print(f"Done; every file changed was copied first to <file>{environments.BACKUP_SUFFIX}")
+    return 0
+
+
 def _check_config(args) -> int:
     from . import checks
 
@@ -328,6 +353,13 @@ def main(argv: list[str] | None = None) -> int:
                                       "of an Odoo server OmniaCLI creates (setup, prepare, remove)")
     odoo_helper.add_argument("args", nargs=argparse.REMAINDER, help="<action> [arguments]")
     odoo_helper.set_defaults(func=_odoo_helper)
+
+    split = sub.add_parser("split-servers",
+                           help="make each server that holds a production and a test two servers, "
+                                "<name> and <name>-test (stage test, parent <name>); docs/environments.md")
+    split.add_argument("-c", "--config", default="/etc/omniacli/omniacli.yaml")
+    split.add_argument("--apply", action="store_true", help="do it (else only say what it would do)")
+    split.set_defaults(func=_split_servers)
 
     check = sub.add_parser("check-config", help="run the Test & activate checks on every server")
     check.add_argument("-c", "--config", default="omniacli.yaml")

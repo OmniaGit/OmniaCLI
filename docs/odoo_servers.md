@@ -101,8 +101,10 @@ For each role:
 5. the database, as `odoo`: `odoo-bin -d <db> -i base --stop-after-init`.
    The user **admin**, password **admin**: change it at the first login.
 
-Then the server is saved live (restart type `systemd`, its unit, `run_as:
-odoo`), each unit started and Odoo's login page awaited. A step that fails
+Then the servers are saved live (restart type `systemd`, its unit, `run_as:
+odoo`): the production as `<name>`, the test as a server of its own,
+`<name>-test`, its parent `<name>` ([environments](environments.md)), its
+folder still `<name>/test` and its unit `odoo-<name>-test`; each unit started and Odoo's login page awaited. A step that fails
 drops the databases made, has the helper remove each role (unit stopped and
 removed, folder deleted, sudoers lines gone) and takes the credentials saved
 for it away.
@@ -130,9 +132,11 @@ became `/opt/omniacli/servers/../../etc` (*verified*).
 ## Repositories later
 
 On the page of a server made here, admins see **Repositories**: **Add
-repository** clones one into production and test (each on its branch, with
-the server's credentials), puts it in both `addons_path`s, installs its
-`requirements.txt` as `odoo`, saves the server and restarts both; **×** takes
+repository** clones one into that server's instance (on its branch, with
+the server's credentials; a test server: those of its production too),
+puts it in its `addons_path`, installs its `requirements.txt` as `odoo`,
+saves the server and restarts it; the production and its test are each
+changed on their own page. **×** takes
 it out the same way and deletes its clones (Odoo's own stays). A step that
 fails puts the `odoo.conf` back and deletes the clones. It is the same widget
 as a workspace's instances (`templates/_repositories.html`).

@@ -37,6 +37,8 @@ REPOSITORY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 REPOSITORY_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::\d{1,5})?/[A-Za-z0-9._~/-]+")
 BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 DATABASE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}")
+# the test a wizard makes beside its production: a server of its own (docs/environments.md)
+TEST_SUFFIX = "-test"
 # the first http port tried, then each 10 more; the gevent (websocket) port is 3 more
 FIRST_PORT = 8069
 PORT_STEP = 10
@@ -77,17 +79,32 @@ class ServerSpec:
     def roles(self) -> list[str]:
         return ["production", "test"] if self.test else ["production"]
 
+    def server_of(self, role: str) -> str:
+        """The server of a role: the production is the server named in the
+        wizard, the test its test server <name>-test (docs/environments.md)."""
+        return self.name if role == "production" else f"{self.name}{TEST_SUFFIX}"
+
 
 def folder(server: str, role: str) -> Path:
     return odoohelper.role_folder(server, role)
 
 
+def instance_folder(inst) -> Path:
+    """The folder of an instance made here: its odoo.conf's (a test server
+    split from its production keeps the folder made for both, <name>/test)."""
+    return inst.options.odoo_config.parent
+
+
 def managed(server) -> bool:
-    """A server this module made: its production's Odoo config is in its folder."""
-    inst = server.production or server.test
-    if inst is None or getattr(inst.options, "odoo_config", None) is None:
+    """A server this module made: each Odoo config is <base>/<server>/<prod|test>/odoo.conf."""
+    if not server.instances:
         return False
-    return inst.options.odoo_config == folder(server.name, inst.role) / "odoo.conf"
+    for inst in server.instances.values():
+        conf = getattr(inst.options, "odoo_config", None)
+        if conf is None or conf.name != "odoo.conf" or conf.parent.parent.parent != odoohelper.BASE \
+                or conf.parent.name not in odoohelper.ROLES.values():
+            return False
+    return True
 
 
 def check_repository(name: str, url: str, branch: str) -> None:
@@ -107,6 +124,8 @@ def parse_spec(payload: dict, taken: set[str]) -> ServerSpec:
         raise JobFailed(f"{name!r} is not a server name (letters, digits . _ -, 64 at most)")
     if name in taken:
         raise JobFailed(f"a server {name} exists already")
+    if payload.get("test") and f"{name}{TEST_SUFFIX}" in taken:
+        raise JobFailed(f"a server {name}{TEST_SUFFIX} exists already: it would be the test of {name}")
     version = str(payload.get("version") or "")
     if version not in PYTHONS:
         raise JobFailed(f"Odoo {version!r}: one of {', '.join(PYTHONS)}")
@@ -384,10 +403,15 @@ async def wait_up(job: Job, port: int) -> None:
 
 
 def server_data(spec: ServerSpec) -> dict:
-    """The server as the servers file holds it: live, restarted by its unit, run as odoo."""
-    data = {"status": "active", "type": "odoo"}
+    """{server: its data} as the servers file holds them: live, restarted by
+    its unit, run as odoo; the test a server of its own whose parent is the production."""
+    found = {}
     for role in spec.roles:
         base = folder(spec.name, role)
+        data = {"status": "active", "type": "odoo", "stage": role}
+        if role != "production":
+            data["parent"] = spec.name
+        found[spec.server_of(role)] = data
         data[role] = {
             "database": spec.databases[role],
             "odoo_config": str(base / "odoo.conf"),
@@ -402,14 +426,14 @@ def server_data(spec: ServerSpec) -> dict:
             "repositories": [{"name": r.name, "path": str(base / "repos" / r.name), "remote": "origin",
                               "branch": r.branches[role]} for r in spec.repositories],
         }
-    return data
+    return found
 
 
 async def create(job: Job, spec: ServerSpec, git_options: tuple, save) -> None:
     """The job of the wizard: each role prepared by the helper, cloned (test:
     a copy of production's clones, then its branches), its venv filled, its
-    odoo.conf, its database; then the server saved live (save(data), a
-    coroutine), its units started and Odoo answering. A step that fails takes
+    odoo.conf, its database; then the servers saved live (save({name: data}),
+    a coroutine giving {name: Server}), its units started and Odoo answering. A step that fails takes
     away what was made (the databases, the helper's roles)."""
     pairs = free_ports(len(spec.roles))
     spec.ports = dict(zip(spec.roles, pairs))
@@ -445,9 +469,9 @@ async def create(job: Job, spec: ServerSpec, git_options: tuple, save) -> None:
                                                      secrets.token_urlsafe(24)))
             databases.append(spec.databases[role])
             await make_database(job, spec.name, role, spec.databases[role])
-        server = await save(server_data(spec))
+        saved = await save(server_data(spec))
         for role in spec.roles:
-            await ops.restart(job, server.instances[role])
+            await ops.restart(job, saved[spec.server_of(role)].instances[role])
             await wait_up(job, spec.ports[role][0])
     except BaseException:
         job.log("--- the creation failed: what was made is taken away")
@@ -456,8 +480,8 @@ async def create(job: Job, spec: ServerSpec, git_options: tuple, save) -> None:
         for role in reversed(prepared):
             await run(job, helper("remove", spec.name, role), check=False, timeout=HELPER_TIMEOUT)
         raise
-    job.log(f"--- {spec.name} is live: " + ", ".join(
-        f"{role} http://127.0.0.1:{spec.ports[role][0]} (database {spec.databases[role]}, user admin, password admin)"
+    job.log(f"--- {', '.join(spec.server_of(r) for r in spec.roles)} live: " + ", ".join(
+        f"{spec.server_of(role)} ({role}) http://127.0.0.1:{spec.ports[role][0]} (database {spec.databases[role]}, user admin, password admin)"
         for role in spec.roles))
 
 
@@ -472,7 +496,7 @@ async def add_repository(job: Job, server, name: str, url: str, branches: dict[s
     try:
         for role in roles:
             inst = server.instances[role]
-            target = folder(server.name, role) / "repos" / name
+            target = instance_folder(inst) / "repos" / name
             if target.exists():
                 raise JobFailed(f"{target} exists already")
             await clone(job, target, url, branches[role], git_options)
@@ -511,12 +535,12 @@ async def remove_repository(job: Job, server, name: str, set_repositories) -> No
     kept = {role: [r for r in server.instances[role].repositories if r.name != name] for role in roles}
     for role in roles:
         set_addons_path(server.instances[role].options.odoo_config, addons_path([r.path for r in kept[role]]))
+    targets = {role: instance_folder(server.instances[role]) / "repos" / name for role in roles}
     done = await set_repositories(server.name, {role: [
         {"name": r.name, "path": str(r.path), "branch": r.branch, "remote": r.remote} for r in kept[role]]
         for role in roles})
     for role in roles:
         await ops.restart(job, done.instances[role])
-        target = folder(server.name, role) / "repos" / name
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
+        if targets[role].exists():
+            shutil.rmtree(targets[role], ignore_errors=True)
     job.log(f"{name} removed from {server.name}")

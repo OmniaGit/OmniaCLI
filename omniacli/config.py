@@ -39,6 +39,11 @@ RESTART_TYPES = ("systemd", "initd", "process", "compose")
 OMNIACLI_COMMAND = Path(sys.executable).parent / "omniacli"
 # a server name is part of URLs and of the job keys
 SERVER_STATUSES = ("active", "draft")
+# what a server is for (docs/environments.md): a production, or a test or a
+# develop server, each made of a production (its parent) as Odoo.sh does.
+# A production's instance is its role production; a test's and a develop's
+# is its role test: the role says how it is guarded, the stage what it is for
+STAGES = ("production", "test", "develop")
 SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # the system user an instance's venv commands run as (sudo -u)
 USER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\$?")
@@ -256,6 +261,9 @@ class Server:
     type: str = "odoo"
     # its plugin is not installed or is disabled (error says which)
     missing_plugin: bool = False
+    # STAGES; parent: the production a test or develop server was made of
+    stage: str = "production"
+    parent: str | None = None
 
     @property
     def active(self) -> bool:
@@ -426,9 +434,24 @@ class Settings:
 
     def instance(self, server: str, role: str, drafts: bool = False) -> Instance | None:
         """An instance of an active server, or also of a draft (drafts: for an
-        admin's backup and its download; a draft saved incomplete has none)."""
+        admin's backup and its download; a draft saved incomplete has none).
+
+        server/test of a production with no test of its own is the test of its
+        only test server (docs/environments.md): what another machine, a
+        schedule there or an MCP client named before the split still reaches."""
         srv = self.servers.get(server)
-        return srv.instances.get(role) if srv and (srv.active or drafts) else None
+        if srv is None or not (srv.active or drafts):
+            return None
+        found = srv.instances.get(role)
+        if found is None and role == "test" and srv.stage == "production":
+            tests = [c for c in self.children(server) if c.stage == "test" and (c.active or drafts)]
+            if len(tests) == 1:
+                found = tests[0].instances.get("test")
+        return found
+
+    def children(self, server: str) -> list[Server]:
+        """The test and develop servers made of production server, by name."""
+        return sorted((s for s in self.servers.values() if s.parent == server), key=lambda s: s.name)
 
     def all_instances(self) -> list[Instance]:
         """The instances of the active servers."""
@@ -660,11 +683,13 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
 
         kind = str(srv.get("type") or DEFAULT_TYPE)
         written = {role: srv[role] for role in ROLES if srv.get(role)}
+        stage, parent = _parse_stage(name, srv, written)
         plugin = registry().get(kind)
         if plugin is None:
             # kept as written, without actions, until its plugin is there
             servers[name] = Server(name=name, instances={}, status=status, data=written,
-                                   error=registry().why_missing(kind), type=kind, missing_plugin=True)
+                                   error=registry().why_missing(kind), type=kind, missing_plugin=True,
+                                   stage=stage, parent=parent)
             continue
         try:
             servers[name] = _parse_server(name, srv, status, logs_dir, plugin)
@@ -673,7 +698,42 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
                 raise
             servers[name] = Server(name=name, instances={}, status=status, data=written,
                                    error=str(exc), type=kind)
+        servers[name].stage, servers[name].parent = stage, parent
     return servers
+
+
+def _parse_stage(name: str, srv: dict, written: dict) -> tuple[str, str | None]:
+    """(stage, parent) of a server as written: a server that names no stage
+    is a production when it has a production, else a test (as before stages)."""
+    where = f"servers.{name}"
+    stage = str(srv.get("stage") or ("production" if "production" in written or not written else "test"))
+    if stage not in STAGES:
+        raise ConfigError(f"{where}.stage must be one of {', '.join(STAGES)}")
+    parent = str(srv.get("parent") or "").strip() or None
+    if stage == "production":
+        if parent is not None:
+            raise ConfigError(f"{where}: a production has no parent (only a test or develop server has one)")
+        if written and "production" not in written:
+            raise ConfigError(f"{where}: a production server has its instance under 'production'")
+    else:
+        if "production" in written:
+            raise ConfigError(f"{where}: a {stage} server has its instance under 'test', not 'production'")
+        if parent is not None and (not SERVER_NAME.fullmatch(parent) or parent == name):
+            raise ConfigError(f"{where}.parent: {parent!r} is not another server's name")
+    return stage, parent
+
+
+def check_parents(servers: dict[str, Server]) -> None:
+    """Every parent is a production of the file (a test or develop server
+    of a production that is not there any more is refused, as the rest)."""
+    for srv in servers.values():
+        if srv.parent is None:
+            continue
+        parent = servers.get(srv.parent)
+        if parent is None:
+            raise ConfigError(f"servers.{srv.name}.parent: no server {srv.parent}")
+        if parent.stage != "production":
+            raise ConfigError(f"servers.{srv.name}.parent: {srv.parent} is a {parent.stage} server, not a production")
 
 
 def _parse_server(name: str, srv: dict, status: str, logs_dir: Path | None, plugin) -> Server:
@@ -733,6 +793,11 @@ def instance_to_dict(instance: Instance) -> dict:
 
 def server_to_dict(server: Server) -> dict:
     data = {"status": server.status, "type": server.type}
+    if server.stage != "production":
+        # a production is what a server of before is: nothing more written
+        data["stage"] = server.stage
+    if server.parent is not None:
+        data["parent"] = server.parent
     if server.data is not None:
         data.update(server.data)
     data.update({role: instance_to_dict(i) for role, i in server.instances.items()})
@@ -744,7 +809,9 @@ def load_servers(path: Path, logs_dir: Path | None = None) -> dict[str, Server]:
         return {}
     with open(path, encoding="utf-8") as fh:
         data = yaml.safe_load(fh) or {}
-    return parse_servers(data.get("servers") or {}, logs_dir)
+    servers = parse_servers(data.get("servers") or {}, logs_dir)
+    check_parents(servers)
+    return servers
 
 
 def save_servers(path: Path, servers: dict[str, Server]) -> None:
