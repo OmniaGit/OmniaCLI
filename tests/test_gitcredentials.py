@@ -231,6 +231,8 @@ def test_what_a_refusal_of_the_git_server_means():
     said = ops.git_failure("git@github.com:DueEsseTI/OCA-PR.git",
                            ["14:00:00 ERROR: Repository not found.", "14:00:00 fatal: Could not read from remote repository."])
     assert "deploy key" in said and "another repository" in said
+    # a workspace's repository never reads with the machine's key (03/12/2026): its workspace's account key
+    assert "machine" not in said and "account key of its workspace" in said
     said = ops.git_failure("https://github.com/DueEsseTI/Common.git", [
         "remote: Write access to repository not granted.",
         "fatal: unable to access 'https://github.com/DueEsseTI/Common.git/': The requested URL returned error: 403"])

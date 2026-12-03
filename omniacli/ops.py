@@ -350,7 +350,8 @@ def git_failure(url: str, lines: list[str]) -> str | None:
                 or "Could not read from remote repository" in text or "does not appear to be a git repository" in text):
             return (f"{url}: {host} did not let OmniaCLI's keys read this repository. Over ssh it is read with the "
                     "repository's own deploy key (+ Add a repository › its key, pasted in the repository's Settings › "
-                    "Deploy keys) or with the machine's git key added to an account that reads it; a key that is "
+                    "Deploy keys) or with the account key of its workspace (+ Add a repository › The account key of "
+                    "workspace …) added to an account that reads it; a key that is "
                     "already the deploy key of another repository is not accepted by GitHub for this one. Or add "
                     "it over https with a token that reads it")
         return None

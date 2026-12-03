@@ -1757,10 +1757,10 @@ use»). Writing an ssh address in **+ Add a repository** shows its own key
 (*Show its key*: made the first time, `POST /api/workspaces/<ws>/git-key`
 with `{"url"}`, kept in `credentials/deploy-keys/`, 0600 in 0700) and the
 page where it goes (GitHub: the repository's *Settings › Deploy keys*,
-read only). The machine's git key stays, for an **account** that reads
-several repositories (its *SSH keys*, not a deploy key): *The key of this
-machine, for an account*. git's ssh (`core.sshCommand`, `IdentitiesOnly`)
-offers the repository's deploy key first, then the machine's: a server
+read only). The workspace's account key stays, for an **account** that reads
+several of its repositories (its *SSH keys*, not a deploy key): *The account
+key of workspace <name>*. git's ssh (`core.sshCommand`, `IdentitiesOnly`)
+offers the repository's deploy key first, then the workspace's account key: a server
 takes the first key it knows, so a key that is another repository's deploy
 key must not come first (GitHub answers «Repository not found» to it).
 A refusal is said in words in the job instead of «git exited with code
@@ -1841,8 +1841,8 @@ read with the machine's credentials or its git key stops updating, and its job
 says *this repository used the machine's credentials: save the workspace's git
 credentials (the workspace's page › External services › Git credentials)*. Save
 there a token that reads it (https), or, over ssh, make the workspace's key
-(+ Add a repository › its key, or *The key of this machine, for an account*,
-now the workspace's) and add it to the repository or to the account.
+(+ Add a repository › its key, or *The account key of workspace <name>*)
+and add it to the repository or to the account.
 
 ### GitHub
 
