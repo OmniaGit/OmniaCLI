@@ -1818,6 +1818,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "add_repository": lambda *a, **k: add_repository(*a, **k),
                                              # the handover and the move (AD-008 §9 step 10): the pages' code
                                              "machine": lambda *a, **k: api_hooks["machine"](*a, **k),
+                                             # a workspace and its token made by a token: the pages' Save
+                                             "workspace_admin": lambda *a, **k: api_hooks["workspace_admin"](*a, **k),
                                              # the protection of this panel (AD-017 slice 7): the pages' code
                                              "central_backup": lambda *a, **k: api_hooks["central_backup"](*a, **k),
                                              # the destinations of the backups (AD-016 §16.1): the pages' code
@@ -6886,6 +6888,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def workspace_save(payload: dict = Body(...), me: Principal = Depends(current_user)):
         """Create (new: true) or change a workspace: its servers and members
         must exist, a server and a domain are in one workspace only."""
+        return await workspace_store(payload, me)
+
+    def workspace_summary(ws: Workspace) -> dict:
+        """What create_workspace answers of a workspace: its form's fields, no secret."""
+        return {"name": ws.name, "label": ws.label, "domain": ws.domain, "storage": ws.storage,
+                "limits": dict(ws.limits), "members": dict(ws.members)}
+
+    async def workspace_store(payload: dict, me: Principal, dry_run: bool = False):
+        """The Save of a workspace's form (workspace_save), and MCP's and the REST API's create_workspace: every
+        check and refusal; dry_run: checked only, nothing written, {"ok": true, "dry_run": true, "workspace": what
+        it would be}."""
         name = str(payload.get("name") or "").strip()
         new = bool(payload.get("new"))
         async with workspaces_lock:
@@ -6942,10 +6955,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 problem = workspaceops.disk_problem(room, found, ws, bool(payload.get("force_disk")))
                 if problem:
                     return refuse(f"disk_gb: {problem}")
+            if dry_run:
+                return {"ok": True, "dry_run": True, "workspace": workspace_summary(ws)}
             refused = await store_workspaces(found)
             if refused:
                 return refused
-        if before is None or not ws.instances():
+        if before is None:
+            # a new one: as it was written (create_workspace answers it, even if it is changed meanwhile)
+            return {"ok": True, "workspace": workspace_summary(ws)}
+        if not ws.instances():
             return {"ok": True}
         names = before.domain != ws.domain
         resources = any(before.limits.get(k) != ws.limits.get(k) for k in ("cpus", "memory_gb"))
@@ -13057,6 +13075,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """An MCP token of the workspace (new: true; it is in the answer, once),
         or its role changed: it sees the workspace's instances only, with its
         role there; never a machine's token."""
+        return await workspace_token_store(workspace, payload, me, request.client.host if request.client else "")
+
+    async def workspace_token_store(workspace: str, payload: dict, me: Principal, ip: str, dry_run: bool = False):
+        """The Save of a workspace's token (workspace_token_save), and MCP's and the REST API's
+        create_workspace_token: every check and refusal of the page; dry_run: checked only, nothing made, no
+        value. A new token is in the access log by who made it, never by its value."""
         ws = a_workspace(workspace)
         name = str(payload.get("name") or "").strip()
         role = str(payload.get("role") or TOKEN_DEFAULT_ROLE)
@@ -13084,6 +13108,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             refused = token_limits(payload, web, name, set(ws.servers))
             if refused:
                 return refused
+            if dry_run:
+                return {"ok": True, "dry_run": True, "token": None}
             token = new_token() if new else None
             if token:
                 web.tokens[name] = hash_token(token)
@@ -13092,6 +13118,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             refused = await store_access(web)
             if refused:
                 return refused
+            if token:
+                marks = [m for m, on in (("ci", web.token_ci.get(name)),
+                                         ("neutralized copies only", web.token_neutralized_only.get(name))) if on]
+                servers = web.token_servers.get(name)
+                access_log.record("permissions", me.kind, me.name, ip,
+                                  f"token {name} of {ws.name} made: role {role}"
+                                  + "".join(f", {m}" for m in marks)
+                                  + (f", servers {' '.join(servers)}" if servers else ""), workspace=ws.name)
             if person != ws.token_people.get(name):
                 people = {t: u for t, u in ws.token_people.items() if t != name}
                 if person:
@@ -13102,7 +13136,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     refused = await store_workspaces(found)
                 if refused:
                     return refused
-                access_log.record("permissions", me.kind, me.name, request.client.host if request.client else "",
+                access_log.record("permissions", me.kind, me.name, ip,
                                   f"token {name} of {ws.name} " + (f"for {person}: no more than {person} may"
                                                                   if person else "for no person: its level only"),
                                   workspace=ws.name)
@@ -35059,11 +35093,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def api_accepted(request: Request, job, **extra) -> dict:
         return {"job": api_job(request, job), **extra, "follow": f"{P}/jobs/{job.id}", "log": f"{P}/jobs/{job.id}/log"}
 
-    async def api_once(request: Request, me: Principal, key: Optional[str], run) -> JSONResponse:
+    async def api_once(request: Request, me: Principal, key: Optional[str], run, status_code: int = 202,
+                       keep=None) -> JSONResponse:
         """A POST that starts a job: run() answers it (a dict, or ApiError); with an Idempotency-Key the
-        same key and request within 24 hours answers the same job again (apiguard.Idempotency)."""
+        same key and request within 24 hours answers the same job again (apiguard.Idempotency). keep(answer): what
+        the keys' file keeps of it and answers again (a value given once taken out); status_code: the answer's."""
         if key is None:
-            return JSONResponse(await run(), status_code=202)
+            return JSONResponse(await run(), status_code=status_code)
         refused = guard.idempotency.check_key(key)
         if refused is not None:
             raise refused
@@ -35077,8 +35113,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     body["job"] = api_job(request, job)
                 return JSONResponse(body, status_code=before["status"], headers={"Idempotent-Replayed": "true"})
             answer = await run()
-            guard.idempotency.remember(me.name, key, print_, 202, answer)
-        return JSONResponse(answer, status_code=202)
+            guard.idempotency.remember(me.name, key, print_, status_code, keep(answer) if keep else answer)
+        return JSONResponse(answer, status_code=status_code)
 
     def api_row(inst: Instance, state: str) -> dict:
         known = stagings.load(stagings_file).get(inst.server, {})
@@ -35562,6 +35598,125 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return 200, found
 
     api_hooks["machine"] = machine_act
+
+    # --- a workspace and a workspace's token made by a token (Carlo, 04/12/2026: an agent drives OmniaCLI with one
+    # token per workspace): the Save of the workspaces' form and of a workspace's Tokens (workspace_store,
+    # workspace_token_store), called by the REST API and MCP alike, for an admin token of the machine only
+
+    def workspace_admin_refusal(me: Principal) -> ApiError | None:
+        """Why me may not make a workspace or a workspace's token (None: it may): a token of the machine (never a
+        workspace's, never one limited to some servers, never a CI's) with the role admin."""
+        # a token of this machine's token page only: never a link (another machine acting here), an OAuth grant, a
+        # workspace's token, nor one carried through a link (review, 04/12/2026)
+        if (me.scoped or me.kind != "token" or me.via or me.name not in settings.tokens
+                or settings.oauth_grant(me.name) is not None):
+            return ApiError(403, "machine_token_required", "A workspace and its tokens are made with a token of the "
+                                                           "machine: a workspace's token never reaches them")
+        if me.ci or (me.kind == "token" and settings.token_ci(me.name)):
+            return ApiError(403, "forbidden", "A CI token never makes a workspace or a token")
+        if settings.token_servers(me.name):
+            return ApiError(403, "forbidden", "This token reaches some servers only: a workspace and its tokens are "
+                                              "made with a token of the whole machine")
+        if not me.can("admin"):
+            return ApiError(403, "forbidden", "A workspace and its tokens need a token of the machine with the role "
+                                              f"admin; this one is {me.role}")
+        return None
+
+    async def workspace_admin_act(op: str, me: Principal, ip: str, body: dict, dry_run: bool,
+                                  workspace: str = "") -> tuple[int, dict]:
+        """(status, answer) of create_workspace or create_workspace_token, as the page's Save answers it
+        ({"error": ..., "code": ...} for a refusal). The token's value is in the answer of the one that makes it,
+        never in a dry run's, never in the access log."""
+        refused = workspace_admin_refusal(me)
+        if refused is None and op == "create_workspace_token" and not body.get("neutralized_only") \
+                and apiguard.neutralize_required(settings, me):
+            # a token of neutralized copies only makes none without its mark: it would get past its own
+            refused = ApiError(403, "neutralized_only", f"The token {me.name} makes neutralized copies only: the "
+                                                        "token it makes is marked neutralized_only too")
+        if refused is not None:
+            access_log.record("action", me.kind, me.name, ip, f"refused: {op} ({refused.code})"[:300],
+                              status=refused.status, **({"workspace": workspace} if workspace else {}))
+            return refused.status, {"error": refused.message, "code": refused.code}
+        try:
+            if op == "create_workspace":
+                name = str(body.get("name") or "").strip()
+                limits = {k: body.get(k) for k in WORKSPACE_LIMITS if body.get(k) not in (None, "")}
+                storage = str(body.get("storage") or "").strip() or next(iter(settings.storage_roots), "")
+                payload = {"name": name, "new": True, "label": body.get("label") or "",
+                           "domain": body.get("domain") or "", "storage": storage, "limits": limits,
+                           "members": dict(body.get("members") or {}), "force_disk": bool(body.get("force_disk"))}
+                found = await workspace_store(payload, me, dry_run)
+                if not isinstance(found, Response):
+                    shown = found["workspace"]
+                    if not dry_run:
+                        access_log.record("action", me.kind, me.name, ip,
+                                          f"workspace {name} created: storage {shown['storage'] or 'none'}, "
+                                          + ", ".join(f"{k} {v}" for k, v in shown["limits"].items()), workspace=name)
+                    found = {"ok": True, "dry_run": dry_run, "workspace": shown}
+            else:
+                name = str(body.get("name") or "").strip()
+                payload = {"name": name, "role": str(body.get("role") or TOKEN_DEFAULT_ROLE), "new": True,
+                           "ci": bool(body.get("ci")), "neutralized_only": bool(body.get("neutralized_only")),
+                           "servers": list(body.get("servers") or [])}
+                if body.get("person"):
+                    payload["person"] = str(body["person"])
+                found = await workspace_token_store(workspace, payload, me, ip, dry_run)
+                if not isinstance(found, Response):
+                    found = {"ok": True, "dry_run": dry_run, "exists": False, "name": name, "workspace": workspace,
+                             "role": payload["role"], "ci": payload["ci"],
+                             "neutralized_only": payload["neutralized_only"], "servers": payload["servers"],
+                             "person": payload.get("person") or None, "token": None if dry_run else found["token"]}
+        except HTTPException as exc:
+            return exc.status_code, {"error": str(exc.detail)}
+        if isinstance(found, Response):
+            try:
+                data = json.loads(found.body)
+            except ValueError:
+                data = {}
+            return found.status_code, data if isinstance(data, dict) else {"error": "Refused"}
+        return 200, found
+
+    api_hooks["workspace_admin"] = workspace_admin_act
+
+    def api_workspace_answer(status_code: int, data: dict) -> dict:
+        if status_code >= 400:
+            message = data.get("error") if isinstance(data.get("error"), str) else "Refused"
+            raise ApiError(status_code, data.get("code") or apiv1.code_of(status_code), message)
+        return data
+
+    @api_router.post(P + "/workspaces", response_model=apiv1.WorkspaceCreated, summary="Make a workspace",
+                     description="The Save of a new workspace's form (Workspaces › New workspace), with its checks "
+                                 "and refusals: with dry_run true (the default) checked only, nothing written; with "
+                                 "dry_run false the workspace is in the workspaces' file, at once. Its disk is made "
+                                 "with its first instance. A token of the machine with the role admin, never a "
+                                 "workspace's, a CI's or one limited to some servers.")
+    async def api_create_workspace(request: Request, body: apiv1.WorkspaceBody,
+                                   idempotency_key: Optional[str] = IDEMPOTENCY_HEADER,
+                                   me: Principal = Depends(api_token)):
+        async def run():
+            return api_workspace_answer(*await workspace_admin_act(
+                "create_workspace", me, api_ip(request), body.model_dump(), body.dry_run))
+        return await api_once(request, me, idempotency_key, run, status_code=200)
+
+    @api_router.post(P + "/workspaces/{workspace}/tokens", response_model=apiv1.WorkspaceTokenMade,
+                     summary="Make a workspace's token",
+                     description="The Save of a new token on a workspace's page (Tokens), with its rules: it sees "
+                                 "that workspace's instances only, with its role there, never a machine's tool; a CI "
+                                 "one never acts on a production. With dry_run true (the default) checked only, no "
+                                 "token and no value; with dry_run false the answer gives its value once (only its "
+                                 "hash stays here): with an Idempotency-Key a repeated answer has token null and "
+                                 "exists true. In the access log by who made it, never by its value. A token of the "
+                                 "machine with the role admin, never a workspace's, a CI's or one limited to some "
+                                 "servers.")
+    async def api_create_workspace_token(request: Request, body: apiv1.WorkspaceTokenBody,
+                                         workspace: str = PathParam(description="The workspace's name"),
+                                         idempotency_key: Optional[str] = IDEMPOTENCY_HEADER,
+                                         me: Principal = Depends(api_token)):
+        async def run():
+            return api_workspace_answer(*await workspace_admin_act(
+                "create_workspace_token", me, api_ip(request), body.model_dump(), body.dry_run,
+                workspace=workspace))
+        return await api_once(request, me, idempotency_key, run, status_code=200, keep=apiguard.token_replayed)
 
     def api_machine_answer(request: Request, status_code: int, data: dict, **extra) -> dict:
         """A step's answer as the API gives it: a refusal raised, a job as the job to follow."""

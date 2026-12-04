@@ -147,8 +147,15 @@ V1_LINK_DESTINATION_TOOLS = {
     # one of them restored on another machine, which reads the destination itself (AD-016 §16.6, slice 6)
     ("POST", "/api/v1/links/{name}/copies/restore"): ("restore_offsite_copy",),
 }
+# a workspace and a workspace's token made by a token (Carlo, 04/12/2026: an agent drives OmniaCLI with one token per
+# workspace): the machine's admin tokens only, never a workspace's, a CI's or one limited to some servers
+V1_WORKSPACE_ADMIN_TOOLS = {
+    ("POST", "/api/v1/workspaces"): ("create_workspace",),
+    ("POST", "/api/v1/workspaces/{workspace}/tokens"): ("create_workspace_token",),
+}
 V1_TOOLS = {**V1_WORKSPACE_TOOLS, **V1_MACHINE_TOOLS, **V1_CENTRAL_TOOLS, **V1_RELAY_TOOLS, **V1_IDENTITY_TOOLS,
-            **V1_PORTAL_TOOLS, **V1_DESTINATION_TOOLS, **V1_PROFILING_TOOLS, **V1_LINK_DESTINATION_TOOLS}
+            **V1_PORTAL_TOOLS, **V1_DESTINATION_TOOLS, **V1_PROFILING_TOOLS, **V1_LINK_DESTINATION_TOOLS,
+            **V1_WORKSPACE_ADMIN_TOOLS}
 # the steps of a move and of its return as MCP's move_instance and move_back name them: what follows move/ (or
 # move/back/) in the REST path
 MOVE_STEPS = {"prepare": "", "complete": "complete", "cancel": "cancel", "delete_copy": "delete-copy"}
@@ -338,6 +345,72 @@ class AddRepositoryBody(_Model):
     name: str = Field("", description="The repository's folder in the instance; empty: the last part of the address")
     confirm: Optional[str] = Field(None, description="The server's name, given once the token's owner agreed: required "
                                                      "on a production (not on a staging)")
+
+
+class WorkspaceBody(_Model):
+    name: str = Field(description="The workspace's name: 1-32 lower case letters, digits and -, not starting or "
+                                  "ending with -; its instances are named <name>-<instance>")
+    label: str = Field("", description="Its label, shown beside the name (at most 100 characters)")
+    domain: str = Field("", description="Its domain: its instances answer on <instance>.<domain>; empty: none yet")
+    storage: str = Field("", description="The storage of its disk, one of workspaces.storage of the main "
+                                         "configuration; empty: the first one, as the form chooses it")
+    disk_gb: Optional[float] = Field(None, description="Its disk, in GB: what its instances may take (without it "
+                                                       "no instance is made in it)")
+    memory_gb: Optional[float] = Field(None, description="The memory its instances may use together, in GB; "
+                                                         "null: not limited")
+    cpus: Optional[float] = Field(None, description="The CPUs its instances may use together; null: not limited")
+    instances: Optional[int] = Field(None, description="How many instances it may have; null: not limited")
+    members: Dict[str, str] = Field({}, description="Its people, {user: role} (user, developer or admin): users "
+                                                    "of this machine")
+    force_disk: bool = Field(False, description="Promise the disk room another workspace was promised, as the "
+                                                "form's «force»: it must still fit in the room free now")
+    dry_run: bool = Field(True, description="true (the default): checked only, nothing written")
+
+
+class WorkspaceShown(BaseModel):
+    name: str = Field(description="The workspace's name")
+    label: str = Field(description="Its label")
+    domain: str = Field(description="Its domain, empty for none")
+    storage: str = Field(description="The storage of its disk")
+    limits: Dict[str, float] = Field(description="Its limits: disk_gb, memory_gb, cpus, instances (those set)")
+    members: Dict[str, str] = Field(description="Its people, {user: role}")
+
+
+class WorkspaceCreated(BaseModel):
+    ok: bool = Field(description="true: checked (dry_run) or made")
+    dry_run: bool = Field(description="true: nothing was written")
+    workspace: WorkspaceShown = Field(description="The workspace, as it is (or would be)")
+
+
+class WorkspaceTokenBody(_Model):
+    name: str = Field(description="The token's name, new on this machine: 1-64 letters, digits, . _ @ -")
+    role: str = Field("developer", description="Its level in the workspace: user reads, developer also acts on "
+                                               "tests and stagings, admin also on productions (with confirm)")
+    ci: bool = Field(False, description="A CI's token: it never acts on a production")
+    neutralized_only: bool = Field(False, description="It makes neutralized copies only (UX-019); a token marked so "
+                                                      "makes tokens marked so only")
+    servers: List[str] = Field([], description="The workspace's servers it reaches; empty: all of them")
+    person: str = Field("", description="A person of the workspace it acts for: it may never do more than that "
+                                        "person; empty: its level only")
+    dry_run: bool = Field(True, description="true (the default): checked only, no token, no value")
+
+
+class WorkspaceTokenMade(BaseModel):
+    ok: bool = Field(description="true: checked (dry_run) or made")
+    dry_run: bool = Field(description="true: nothing was made")
+    exists: bool = Field(False, description="true in an answer repeated for an Idempotency-Key: the token was made "
+                                            "by the first call, and its value is not shown again")
+    name: str = Field(description="The token's name, in the access log and in its jobs' «started by»")
+    workspace: str = Field(description="The only workspace it reaches")
+    role: str = Field(description="Its level in the workspace")
+    ci: bool = Field(description="A CI's token: it never acts on a production")
+    neutralized_only: bool = Field(description="It makes neutralized copies only")
+    servers: List[str] = Field(description="The servers it reaches; empty: all the workspace's")
+    person: Optional[str] = Field(None, description="The person it acts for, null for none")
+    token: Optional[str] = Field(None, description="Its value, given once (only its hash stays here): "
+                                                   "Authorization: Bearer <token> for /mcp and /api/v1. null in a "
+                                                   "dry run and in a repeated answer")
+    note: Optional[str] = Field(None, description="Why token is null in a repeated answer")
 
 
 class ConfirmBody(_Model):

@@ -6498,6 +6498,8 @@ provides: OmniaCLI installed by hand on Python 3.9 runs without it.
 | `handover_status`, `prepare_handover` | (admin token of the machine, never a CI's) the handover of a workspace to its customer's own OmniaCLI as its dialog says it, and Prepare: `instances`, `confirm` = the workspace's name; the answer has the **code once** (with an `idempotency_key` a repeated call answers `code: null`, and the code is never kept) |
 | `receive_workspace`, `reception_status`, `switch_workspace` | (admin token of the customer's machine, never a CI's) the code read (`dry_run`, the default: what arrives and what this machine lacks, nothing changes), then received (a job, until *ready*), its reception's state, and Switch to this machine with `confirm` = the workspace's name |
 | `move_status`, `move_instance`, `move_back` | (admin token of the machine, never a CI's) the move of an instance to the machine of a link and its return, a `step` at a time: `prepare` (with `link` for a move), `complete`, `cancel`, `delete_copy`, each with `confirm` = the server's name; asked of the home even for an instance placed elsewhere |
+| `create_workspace` | (admin token of the machine, never a workspace's, a CI's or one limited to some servers) a workspace as *Workspaces › New workspace* saves it, with the same checks and refusals: `name`, `disk_gb` (its disk, made with its first instance), `memory_gb`, `cpus`, `instances` (none: not limited), `label`, `domain`, `storage` (empty: the machine's first), `members` (`{user: role}`), `force_disk`; first `dry_run` (the default) checks it and writes nothing. In the access log by who made it |
+| `create_workspace_token` | (admin token of the machine, the same) a token of one `workspace`, as its page's *Tokens* makes one: `name`, `role` there (`user`, `developer`, `admin`), `ci`, `neutralized_only`, `servers` (some of the workspace's), `person`. It reaches that workspace only and never a machine's tool, whatever its role; a CI one never acts on a production; a caller of neutralized copies only makes it `neutralized_only` or none. First `dry_run` (the default): no token. Then the answer gives its value **once** in `token`: with the same `idempotency_key` again it answers `exists: true` and `token: null`, and the keys' file never holds it. The access log says who made which token, never its value |
 
 With an admin token `dev_setup`, `backup` and `list_backups` also reach the
 draft servers (saved complete), and their backups download with that token;
@@ -6715,6 +6717,27 @@ MCP does not list it their tools.
 | `GET /api/v1/moves/{server}` | what *Move to another machine…* says: sizes, names, each machine of a link and why not, the move or its return under way | — |
 | `POST /api/v1/moves/{server}` (`{"link"}`), `…/complete`, `…/cancel`, `…/delete-copy` | the steps of the move | the server |
 | `POST /api/v1/moves/{server}/back`, `…/back/complete`, `…/back/cancel`, `…/back/delete-copy` | the steps of its return | the server |
+
+**A workspace and its tokens** (Carlo, 04/12/2026: an agent drives OmniaCLI
+with one token per workspace): the Save of *Workspaces › New workspace* and of
+a workspace's *Tokens*, for an admin token of the machine only, never a
+workspace's (`machine_token_required`), a CI's or one limited to some servers
+(`403 forbidden`). Each has its MCP tool. `dry_run` is true by default: checked
+only, nothing written, no token. Both answer `200`.
+
+| Route | What it does |
+|---|---|
+| `POST /api/v1/workspaces` | `{"name", "disk_gb", "memory_gb", "cpus", "instances", "label", "domain", "storage", "members", "force_disk", "dry_run"}`: MCP's `create_workspace`; answers `{"ok", "dry_run", "workspace"}` |
+| `POST /api/v1/workspaces/{workspace}/tokens` | `{"name", "role", "ci", "neutralized_only", "servers", "person", "dry_run"}`: MCP's `create_workspace_token`; answers the token's marks and its value **once** in `token`; with an `Idempotency-Key` a repeated answer has `"token": null`, `"exists": true`, and the keys' file never holds the value |
+
+```bash
+# a workspace, then its own token for the agent that works in it
+curl -s -X POST https://omnia.example.com/api/v1/workspaces -H "Authorization: Bearer $ADMIN" \
+  -H 'Content-Type: application/json' -d '{"name": "sarp", "disk_gb": 50, "memory_gb": 4, "dry_run": false}'
+curl -s -X POST https://omnia.example.com/api/v1/workspaces/sarp/tokens -H "Authorization: Bearer $ADMIN" \
+  -H 'Idempotency-Key: sarp-agent-1' -H 'Content-Type: application/json' \
+  -d '{"name": "agent-sarp", "role": "developer", "dry_run": false}'
+```
 
 Their jobs read `api: token <name>` (or `mcp: token <name>`) as who started
 them. The routes of a move are not a server's path: for an instance placed

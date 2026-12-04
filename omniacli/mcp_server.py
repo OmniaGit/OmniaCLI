@@ -75,6 +75,10 @@ puts a repository of test on another branch before update_test.
 add_repository (admin token, as «Add a repository»; confirm=<server name> on
 a production, never a CI token) clones a repository into production and test
 of an instance of a workspace, test on test_branch when given.
+With an admin token of the machine (never a workspace's, a CI's or one limited
+to some servers): create_workspace makes a workspace as the panel's form, and
+create_workspace_token a token of that workspace only (its value once), each
+first with dry_run=true.
 With an admin token of the machine (never a CI's, never a workspace's): hand a
 workspace over to its customer's own OmniaCLI (handover_status, then
 prepare_handover with confirm=<workspace>: its code, given once, goes to the
@@ -131,6 +135,9 @@ def _instructions() -> str:
     helps = [p.mcp_help.strip() for p in plugins.registry().plugins.values() if p.mcp_help.strip()]
     return "\n\n".join([INSTRUCTIONS, *helps])
 
+# a workspace and a workspace's token made by a token (Carlo, 04/12/2026: an agent drives OmniaCLI with one token per
+# workspace): an admin token of the machine only, never a workspace's, a CI's or one limited to some servers
+WORKSPACE_ADMIN_TOOLS = frozenset({"create_workspace", "create_workspace_token"})
 # the role an MCP token needs for a tool; the others: any token
 TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               # a production's backup asks the admin role, never a CI token's (apiguard.production_refusal)
@@ -181,7 +188,9 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               # the detail of a row of the slowest pages, as the table (from the developer up); Odoo's profiler of
               # an instance, the machine's admins only (AD-019, «Dettaglio di una pagina e profilazione»)
               "instance_monitor_page": "developer",
-              **{t: "admin" for t in ("profiling_status", "profiling_open", "profiling_close")}}
+              **{t: "admin" for t in ("profiling_status", "profiling_open", "profiling_close")},
+              # a workspace and a workspace's token made by a token (Carlo, 04/12/2026): the machine's admins only
+              **{t: "admin" for t in WORKSPACE_ADMIN_TOOLS}}
 CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_backup_new_key",
                  "central_backup_confirm_key", "central_backup_run",
                  "agent_relay_status", "agent_relay_publish", "agent_relay_remove", "link_relay",
@@ -201,25 +210,26 @@ WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "rest
                "portal_publish",
                "portal_passkeys", "portal_panel_second_factor", "set_instance_destination", "set_default_destination",
                "set_pitr_days", "pitr_enable", "pitr_disable", "profiling_open", "profiling_close",
-               "keep_link_destinations", "restore_offsite_copy"}
+               "keep_link_destinations", "restore_offsite_copy", *WORKSPACE_ADMIN_TOOLS}
 # the tools of the machine's tokens only: a workspace's token never reaches them
 MACHINE_TOOLS = {"read_server", "add_draft_server", "list_links", "linked_tools", "call_linked",
                  "handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
                  "move_status", "move_instance", "move_back", *CENTRAL_TOOLS,
                  "destinations_status", "set_default_destination",
                  "portal_status", "portal_publish", "portal_passkeys",
-                 "portal_panel_second_factor", "profiling_status", "profiling_open", "profiling_close"}
+                 "portal_panel_second_factor", "profiling_status", "profiling_open", "profiling_close",
+                 *WORKSPACE_ADMIN_TOOLS}
 # the tools of a move asked of the home of a placed instance, never of the machine it is on (its move is the home's)
 HOME_TOOLS = {"move_status", "move_instance", "move_back"}
 # the tools a CI's token never uses, whatever its role (apiguard.machine_refusal): not in its list
 NOT_FOR_CI = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
               "move_status", "move_instance", "move_back", *CENTRAL_TOOLS, "destinations_status",
               "set_default_destination", "profiling_status", "profiling_open", "profiling_close",
-              "list_links", "linked_tools", "call_linked"}
+              "list_links", "linked_tools", "call_linked", *WORKSPACE_ADMIN_TOOLS}
 # the tools that act on a whole workspace or on the machine (a handover, a reception, a switch): never for a token
 # limited to some servers, which reaches the move of its own servers only (app.machine_act says why)
 NOT_FOR_LIMITED = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
-                   *CENTRAL_TOOLS}
+                   *CENTRAL_TOOLS, *WORKSPACE_ADMIN_TOOLS}
 # the role of the token of the request being served, for the list of tools,
 # and the workspace it is bound to (empty: the machine's)
 _ROLE = contextvars.ContextVar("omniacli_mcp_role", default="user")
@@ -239,6 +249,8 @@ NEUTRAL_HEADER = apiguard.NEUTRAL_HEADER
 # a token of this machine limited to some servers (Settings › Users › API and AI assistants › Servers): the tools of
 # a whole workspace or of the machine (NOT_FOR_LIMITED) are not in its list
 _LIMITED = contextvars.ContextVar("omniacli_mcp_limited", default=False)
+# a token of this machine's token page, neither a link, an OAuth grant nor a token carried by a link
+_PLAIN = contextvars.ContextVar("omniacli_mcp_plain", default=False)
 # the home's scope of that token (placement.scope_decode): its provider's label and its members, for the redaction
 _FOUND = contextvars.ContextVar("omniacli_mcp_found", default=None)
 # the headers a link sends with who acts through it and the most it may do
@@ -415,6 +427,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         role, scope, grant = _ROLE.get(), _SCOPE.get(), _GRANT.get()
         return [t for t in await every_tool() if allowed(t.name, role) and not (scope and t.name in MACHINE_TOOLS)
                 and not (_CI.get() and t.name in NOT_FOR_CI)
+                and not (t.name in WORKSPACE_ADMIN_TOOLS and not _PLAIN.get())
                 and not ((_LIMITED.get() or (grant is not None and grant.servers is not None))
                          and t.name in NOT_FOR_LIMITED)
                 and not (grant is not None and (grant.lacks(capabilities.TOOLS.get(t.name)) or (
@@ -2122,6 +2135,78 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                                  lambda: api["add_repository"](inst.server, asked, source_of(ctx), token=True),
                                  wait_seconds)
 
+    # --- a workspace and a workspace's token made by a token (Carlo, 04/12/2026): the pages' Save of the workspaces'
+    # form and of a workspace's Tokens (app.workspace_admin_act), an admin token of the machine only
+
+    async def workspace_admin(ctx: Context, op: str, body: dict, dry_run: bool, workspace: str = "") -> dict:
+        need(ctx, op)
+        machine_only(ctx, op)
+        if not _PLAIN.get():
+            # a link (another machine acting here), an OAuth grant: never (review, 04/12/2026)
+            raise ToolError(f"machine_token_required: {op} is for a token of the machine made on its token page: "
+                            "never a link, an OAuth grant or a workspace's token")
+        if api.get("workspace_admin") is None:
+            raise ToolError("This OmniaCLI makes no workspace through MCP")
+        request = getattr(ctx.request_context, "request", None)
+        ip = (getattr(getattr(request, "client", None), "host", "") or "") if request is not None else ""
+        code, data = await api["workspace_admin"](op, as_principal(ctx), ip, body, dry_run, workspace=workspace)
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        return data
+
+    @server.tool()
+    async def create_workspace(name: str, disk_gb: float, ctx: Context, memory_gb: float | None = None,
+                               cpus: float | None = None, instances: int | None = None, label: str = "",
+                               domain: str = "", storage: str = "", members: dict[str, str] | None = None,
+                               force_disk: bool = False, dry_run: bool = True, idempotency_key: str = "") -> dict:
+        """(admin token of the machine, never a workspace's, a CI's or one
+        limited to some servers) Make a workspace, as Workspaces › New
+        workspace saves it, with the same checks and refusals. FIRST with
+        dry_run=true (the default): checked only, nothing written; then
+        dry_run=false. name: 1-32 a-z 0-9 -; disk_gb: its disk (made with its
+        first instance); memory_gb, cpus, instances: its limits (none: not
+        limited); storage: one of the machine's storages (empty: the first);
+        members: {user: role} of users of this machine; force_disk: promise
+        room another workspace was promised. Then create_workspace_token for
+        its token. idempotency_key: the same key with the same arguments
+        within 24 hours answers the same.
+        Example: create_workspace(name="sarp", disk_gb=50, memory_gb=4)."""
+        body = {"name": name, "disk_gb": disk_gb, "memory_gb": memory_gb, "cpus": cpus, "instances": instances,
+                "label": label, "domain": domain, "storage": storage, "members": members or {},
+                "force_disk": force_disk}
+        if dry_run:
+            return await workspace_admin(ctx, "create_workspace", body, True)
+        return await once(ctx, "create_workspace", idempotency_key, body,
+                          lambda: workspace_admin(ctx, "create_workspace", body, False), keep=lambda answer: answer)
+
+    @server.tool()
+    async def create_workspace_token(workspace: str, name: str, ctx: Context, role: str = "developer",
+                                     ci: bool = False, neutralized_only: bool = False,
+                                     servers: list[str] | None = None, person: str = "", dry_run: bool = True,
+                                     idempotency_key: str = "") -> dict:
+        """(admin token of the machine, never a workspace's, a CI's or one
+        limited to some servers) Make a token of one workspace, as its page's
+        Tokens makes one: it sees that workspace's instances only, with role
+        there (user, developer or admin), never a machine's tool, whatever its
+        role. ci: a CI's token, which never acts on a production;
+        neutralized_only: it makes neutralized copies only; servers: some of
+        the workspace's servers only; person: a person of the workspace it
+        never does more than. FIRST with dry_run=true (the default): checked
+        only, no token. With dry_run=false the answer gives its value ONCE in
+        token (only its hash stays here): give it to the user to keep as a
+        password, never in a chat log of others. In the access log by who made
+        it, never by its value. idempotency_key: a repeated call answers
+        exists=true and token null, never the value again.
+        Example: create_workspace_token(workspace="sarp", name="charles-sarp",
+        role="developer", dry_run=false)."""
+        body = {"name": name, "role": role, "ci": ci, "neutralized_only": neutralized_only,
+                "servers": list(servers or []), "person": person}
+        if dry_run:
+            return await workspace_admin(ctx, "create_workspace_token", body, True, workspace)
+        return await once(ctx, "create_workspace_token", idempotency_key, {"workspace": workspace, **body},
+                          lambda: workspace_admin(ctx, "create_workspace_token", body, False, workspace),
+                          keep=apiguard.token_replayed)
+
     server.streamable_http_app(
         streamable_http_path="/mcp", stateless_http=True, json_response=True,
         # the bearer token already stops what DNS rebinding protection is for,
@@ -2227,6 +2312,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             _NEUTRAL.set(bool(delegated.get("neutralized_only")) if delegated is not None
                          else kind == "link" and headers.get(NEUTRAL_HEADER.encode()) == b"1")
             _LIMITED.set(bool(kind == "mcp" and settings.token_servers(name)))
+            # a token of this machine's token page (not a link, not an OAuth grant, not one carried by a link): the
+            # only caller of the tools that make a workspace or a token (WORKSPACE_ADMIN_TOOLS)
+            _PLAIN.set(bool(kind == "mcp" and delegated is None and name in settings.tokens
+                            and settings.oauth_grant(name) is None))
             _FOUND.set(delegated)
             _GRANT.set(settings.token_grant(name) if kind == "mcp" else _delegated_grant(delegated, role))
             if delegated is not None and delegated.get("token_servers"):
