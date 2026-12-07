@@ -214,7 +214,13 @@ async def no_problem():
     return None
 
 
+async def sudo_refuses():
+    return provision.HINT
+
+
 async def test_the_wizard_page_says_why_it_cannot_create(client, monkeypatch):
+    # sudo refused as on a machine without OMNIACLI_ODOO_SERVERS=1: a CI runner's sudo allows everything
+    monkeypatch.setattr(provision, "allowed", sudo_refuses)
     page = await client.get("/config/new-odoo", headers=auth())
     assert page.status_code == 200 and "New Odoo server" in page.text
     assert "OMNIACLI_ODOO_SERVERS=1" in page.text  # sudo refuses the helper here
