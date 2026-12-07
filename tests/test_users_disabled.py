@@ -214,6 +214,8 @@ async def test_on_a_server_the_sandbox_follows_its_user(client, monkeypatch):
 
     settings = client.app.state.settings
     settings.machine = "server"
+    # the sandboxes on (OMNIACLI_SANDBOXES=1, Carlo 07/12/2026): off, a server has no Shell at all
+    monkeypatch.setenv("OMNIACLI_SANDBOXES", "1")
     calls, state = [], {"error": None}
 
     def fake(action):

@@ -294,8 +294,24 @@ apply_self_update() {
 # helper and a login shell of any user of the group, nothing else as them.
 SANDBOX_SUDOERS=/etc/sudoers.d/omniacli-sandbox
 SANDBOX_ROOT=/var/lib/omniacli-sandbox
+# off unless OMNIACLI_SANDBOXES=1 in /etc/default/omniacli (Carlo, 07/12/2026), as the Odoo servers
+sandboxes_enabled() {
+    value=$(sed -n 's/^[[:space:]]*OMNIACLI_SANDBOXES=//p' /etc/default/omniacli 2>/dev/null | tail -n 1 \
+        | sed 's/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')
+    [ "$value" = 1 ]
+}
+
 apply_sandbox() {
     user="$1"
+    if ! sandboxes_enabled; then
+        if [ -e "$SANDBOX_SUDOERS" ]; then
+            rm -f "$SANDBOX_SUDOERS"
+            echo "omniacli: the shell sandboxes are off (no OMNIACLI_SANDBOXES=1): their sudoers lines removed"
+        else
+            echo "omniacli: the shell sandboxes are off (no OMNIACLI_SANDBOXES=1): a server has no Shell"
+        fi
+        return 0
+    fi
     if ! command -v visudo >/dev/null; then
         echo "omniacli: sudo is not installed: no shell sandboxes (the Shell of a server does not open)"
         return 0
@@ -320,7 +336,7 @@ apply_sandbox() {
     fi
     mv "$tmp" "$SANDBOX_SUDOERS" || { rm -f "$tmp"; return 0; }
     # said, as every root capability the package gives (merge of 07/12/2026)
-    echo "omniacli: shell sandboxes allowed to $user ($SANDBOX_SUDOERS: its sandbox helper as root, bash as the users of omniacli-sandbox)"
+    echo "omniacli: the shell sandboxes allowed to $user (OMNIACLI_SANDBOXES=1, $SANDBOX_SUDOERS: their helper as root, bash as the users of omniacli-sandbox)"
 }
 
 # The Odoo servers OmniaCLI creates (docs/odoo_servers.md): with

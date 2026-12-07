@@ -116,12 +116,16 @@ its list of what it made (`/var/lib/omniacli-odoo/servers.json`, root's),
 checked with `visudo` before they are used:
 
 ```
-omniacli ALL=(odoo) NOPASSWD:SETENV: /usr/bin/psql
 omniacli ALL=(odoo) NOPASSWD:SETENV: /opt/omniacli/servers/acme/prod/venv/bin/
 omniacli ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password start odoo-acme-prod
 omniacli ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password stop odoo-acme-prod
 omniacli ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password restart odoo-acme-prod
 ```
+
+No psql (Carlo, 07/12/2026): a database of a server is dropped by the helper,
+`odoo-helper drop-database <name>` (a checked name, never `postgres` or a
+template), its one database command; the psql page of these instances does
+not connect (its check says so, as a warning).
 
 Each unit is written out. A line with `*` (`systemctl start odoo@*.service`)
 was tried and refused: sudo let `systemctl start odoo@x.service ssh.service`

@@ -377,9 +377,9 @@ async def make_database(job: Job, server: str, role: str, database: str) -> None
         raise JobFailed(f"the database {database} was not made (Odoo's log above)")
 
 
-async def drop_database(job: Job, database: str) -> None:
-    await run(job, as_user("odoo", ["psql", "-X", "-d", "postgres", "-c",
-                                    f'DROP DATABASE IF EXISTS "{database}"']), check=False, timeout=120)
+async def drop_database(job: Job, database: str) -> int:
+    """DROP DATABASE IF EXISTS through the root helper (OmniaCLI's user has no psql as odoo): its exit code."""
+    return await run(job, helper("drop-database", database), check=False, timeout=HELPER_TIMEOUT)
 
 
 async def wait_up(job: Job, port: int) -> None:
@@ -767,9 +767,7 @@ async def delete_child(job: Job, server, backup_dir: Path, backup: bool, shared_
         job.log(f"--- the database {database} is kept: another server names it")
     else:
         job.log(f"--- drop the database {database}")
-        code = await run(job, as_user("odoo", ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-c",
-                                               f'DROP DATABASE IF EXISTS "{database}"']),
-                         check=False, timeout=120)
+        code = await drop_database(job, database)
         if code:
             raise JobFailed(f"the database {database} was not dropped (above): the server stays in the list, "
                             f"its folder and unit are gone")

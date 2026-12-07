@@ -30,10 +30,12 @@ PostgreSQL is installed, and the sudoers file. prepare: the folders of a role,
 its venv (made as odoo with the Python given: a python3[.N] of root's in
 /usr/bin, /usr/local/bin or OmniaCLI's bundled Python), its unit, enabled at
 boot but not started (OmniaCLI starts it after the database), and the
-sudoers lines OmniaCLI then uses: run_as odoo for the venv's programs and
-psql, and systemctl start, stop and restart of the unit, each written out (no
-*). remove: the unit stopped and removed, the role's folder deleted, the
-sudoers lines gone; the database is OmniaCLI's to drop (as odoo, before).
+sudoers lines OmniaCLI then uses: run_as odoo for the venv's programs, and
+systemctl start, stop and restart of the unit, each written out (no *); no
+psql (Carlo, 07/12/2026). remove: the unit stopped and removed, the role's
+folder deleted, the sudoers lines gone. drop-database: DROP DATABASE IF
+EXISTS of a checked name as odoo, the one database command OmniaCLI's user
+has (a server deleted, a creation that failed).
 remove may also be run by root itself, to delete a server by hand.
 
 What the helper made is listed in STATE/servers.json (root's): the sudoers
@@ -223,11 +225,11 @@ def _postgres(required: bool) -> str:
 
 
 def _sudoers_text(user: str, roles: list[list[str]]) -> str:
+    """The lines of the servers made here: each role's venv as odoo (Odoo, its scripts), its unit's start, stop and
+    restart. No psql (Carlo, 07/12/2026): a database is dropped by this helper (drop_database), nothing else."""
     systemctl = shutil.which("systemctl", path=ENV["PATH"]) or "/usr/bin/systemctl"
-    psql = shutil.which("psql", path=ENV["PATH"]) or "/usr/bin/psql"
     lines = ["# Written by omniacli odoo-helper from the Odoo servers it made (docs/odoo_servers.md):",
-             "# do not change it, it is written again at each server made or removed.",
-             f"{user} ALL=({ODOO_USER}) NOPASSWD:SETENV: {psql}"]
+             "# do not change it, it is written again at each server made or removed."]
     for server, role in sorted(roles):
         lines.append(f"{user} ALL=({ODOO_USER}) NOPASSWD:SETENV: {role_folder(server, role)}/venv/bin/")
         for action in ("start", "stop", "restart"):
@@ -366,7 +368,22 @@ def remove(server: str, role: str) -> dict:
     return {"server": server, "role": role, "removed": True}
 
 
-ACTIONS = {"setup": (setup, 1), "prepare": (prepare, 3), "remove": (remove, 2)}
+# a database Odoo made: PostgreSQL's ordinary name, never one of the cluster's own
+DATABASE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}")
+CLUSTER_DATABASES = frozenset({"postgres", "template0", "template1"})
+
+
+def drop_database(database: str) -> dict:
+    """The one database command of OmniaCLI's user (a server deleted, a creation failed): DROP DATABASE IF EXISTS
+    of a checked name, as odoo, its owner. No other psql reaches odoo's role (Carlo, 07/12/2026)."""
+    if not DATABASE_NAME.fullmatch(database) or database in CLUSTER_DATABASES:
+        raise HelperError(f"{database!r} is not a database of an Odoo server")
+    wh._run("runuser", "-u", ODOO_USER, "--", "psql", "-X", "-v", "ON_ERROR_STOP=1", "-d", "postgres",
+            "-c", f'DROP DATABASE IF EXISTS "{database}"')
+    return {"database": database, "dropped": True}
+
+
+ACTIONS = {"setup": (setup, 1), "prepare": (prepare, 3), "remove": (remove, 2), "drop-database": (drop_database, 1)}
 
 
 def run(argv: list[str]) -> dict:

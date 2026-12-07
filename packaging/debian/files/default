@@ -32,3 +32,11 @@
 # systemd unit per server and role. Apply a change with
 #   dpkg-reconfigure omniacli
 #OMNIACLI_ODOO_SERVERS=
+
+# The shell sandboxes (README, Shell): 1 gives every user of this server a
+# Shell of its own, a Linux user without privileges and with a small disk,
+# made by their root helper (a sudoers line in /etc/sudoers.d/omniacli-sandbox,
+# the group omniacli-sandbox, /var/lib/omniacli-sandbox). Without it a server
+# has no Shell. Apply a change with
+#   dpkg-reconfigure omniacli
+#OMNIACLI_SANDBOXES=

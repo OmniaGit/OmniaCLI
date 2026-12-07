@@ -274,7 +274,7 @@ def _page_context(request: Request) -> dict:
         # a shell of OmniaCLI's own user: not on a server, where the Shell
         # opens in the user's sandbox (sandboxhelper.py) and Claude not at all
         "own_user_shells": bool(settings and settings.machine == MACHINE_DEVELOPMENT),
-        "sandbox_shells": bool(settings and settings.machine != MACHINE_DEVELOPMENT),
+        "sandbox_shells": bool(settings and settings.machine != MACHINE_DEVELOPMENT and sandboxops.enabled()),
         # restart, start and stop: every role; an MCP token only reads
         "can_restart": bool(user and user.kind != "token"),
         "is_admin": bool(user and user.can("admin")),
@@ -13005,7 +13005,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 if not isinstance(made, dict):
                     return made
                 answer.update(made)
-        if not new and disabled != was_disabled and settings.machine != MACHINE_DEVELOPMENT:
+        if not new and disabled != was_disabled and settings.machine != MACHINE_DEVELOPMENT and sandboxops.enabled():
             # its sandbox's account too (no login, its processes killed);
             # OmniaCLI refuses a disabled user's shell by itself anyway
             try:
@@ -13032,7 +13032,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if settings.user_role(name) == "admin" and not other_admins(name):
                 return refuse(f"{name} is the last admin")
             warning = ""
-            if settings.machine != MACHINE_DEVELOPMENT:
+            if settings.machine != MACHINE_DEVELOPMENT and sandboxops.enabled():
                 # its sandbox and disk first: one that cannot be deleted keeps the user
                 try:
                     await sandboxops.delete(name)
@@ -15424,8 +15424,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return f"This machine is a server: no {kind} as OmniaCLI's own user"
 
     def sandboxed(kind: str) -> bool:
-        """The Shell of a server: the login shell of the user's sandbox."""
-        return kind == "shell" and settings.machine != MACHINE_DEVELOPMENT
+        """The Shell of a server: the login shell of the user's sandbox, when they are on (OMNIACLI_SANDBOXES=1);
+        off, a server has no Shell (shell_refused), as before them."""
+        return kind == "shell" and settings.machine != MACHINE_DEVELOPMENT and sandboxops.enabled()
 
     def sandbox_owner(me: Principal) -> tuple[str, str | None]:
         """(the local user whose sandbox me opens, why none), refused when

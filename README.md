@@ -374,7 +374,11 @@ prepared before Test & activate. The job's log opens in a new tab.
   lower of the link's role and the user's. Every shell opened and closed is
   in the access log, with who and for how long. It is the access of that
   system user, as SSH would give it: give the developer role accordingly.
-  **On a server** the Shell opens in the user's **sandbox** instead: a Linux
+  **On a server** there is no Shell, unless root turns the **sandboxes** on
+  with `OMNIACLI_SANDBOXES=1` in `/etc/default/omniacli` and
+  `dpkg-reconfigure omniacli` (off by default: without it the package writes
+  no sudoers line, group nor folder for them). Then the Shell opens in the
+  user's **sandbox**: a Linux
   user of its own, `omniacli-sb-<n>`, without privileges and without a
   password, made by the root helper `omniacli sandbox-helper` at the user's
   first shell. Its home is a disk of its own (an ext4 image in

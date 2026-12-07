@@ -261,9 +261,10 @@ def drawn_for(link: str, role: str, development: bool, person: str, zone: str = 
     the person's name); zone: the machine's clock (its moments are written by it), "" for this panel's."""
     rank = ROLES.index(role) if role in ROLES else 0
     found = {"drawn_here": link, "can_act": rank >= 1, "is_admin": rank >= 2, "own_user_shells": development,
-             # the Shell of the machine: of its own user where it is a development machine, else a sandbox's
-             # (app._page_context); its VirtualBox machines are on its own pages only
-             "sandbox_shells": not development, "virtual_machines": False,
+             # the Shell of the machine: of its own user where it is a development machine; a server's sandbox
+             # Shell (OMNIACLI_SANDBOXES there, which this panel does not know) and its VirtualBox machines are
+             # on its own pages only
+             "sandbox_shells": False, "virtual_machines": False,
              "scoped": False, "my_workspaces": [],
              # the crumb «Workspaces» of a workspace's pages (destinations, access log): the machine's admins
              "workspaces_menu": rank >= 2,

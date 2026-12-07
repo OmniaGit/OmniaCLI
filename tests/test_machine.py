@@ -63,7 +63,9 @@ def server(env):
 
 
 @pytest.mark.parametrize("user", ["dev", "admin"])
-def test_a_server_opens_no_shell_of_its_own_user(server, tmp_path, user):
+def test_a_server_opens_no_shell_of_its_own_user(server, tmp_path, user, monkeypatch):
+    # the sandboxes on (OMNIACLI_SANDBOXES=1, Carlo 07/12/2026): off, a server has no Shell at all
+    monkeypatch.setenv("OMNIACLI_SANDBOXES", "1")
     folder = tmp_path / "claude-here"
     folder.mkdir()
     server.servers["srv"].instances["test"].claude_dir = folder
@@ -91,6 +93,9 @@ def sandbox(monkeypatch):
     """The root helper and sudo faked: ensure answers a sandbox user, and the
     shell started as that user is an ordinary one, which records it."""
     from omniacli import sandboxops, shell as shell_module
+
+    # the sandboxes on (OMNIACLI_SANDBOXES=1): off, a server has no Shell
+    monkeypatch.setenv(sandboxops.SWITCH, "1")
 
     calls, real_start = {"ensure": [], "as_user": []}, shell_module.Shell.start.__func__
 
@@ -197,7 +202,9 @@ def test_who_runs_the_database_client():
     assert ServicePlugin.db_shell_as_service(None, None) is True
 
 
-def test_through_a_link_the_server_decides(env, tmp_path, customer_server):  # noqa: F811
+def test_through_a_link_the_server_decides(env, tmp_path, customer_server, monkeypatch):  # noqa: F811
+    # the sandboxes on (OMNIACLI_SANDBOXES=1, Carlo 07/12/2026): off, a server has no Shell at all
+    monkeypatch.setenv("OMNIACLI_SANDBOXES", "1")
     customer, url = customer_server
     env["settings"].machine = "server"
     conf = tmp_path / "mine"

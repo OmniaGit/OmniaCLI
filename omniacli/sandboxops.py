@@ -7,6 +7,7 @@ and deleted with it."""
 from __future__ import annotations
 
 import json
+import os
 
 from .config import OMNIACLI_COMMAND
 from .ops import capture
@@ -17,6 +18,16 @@ TIMEOUT = 120
 # what an admin does when sudo refuses the helper (README, Shell)
 HINT = ("sudo does not allow the shell sandboxes' helper to OmniaCLI's user: as root, run "
         "dpkg-reconfigure omniacli (it writes /etc/sudoers.d/omniacli-sandbox)")
+
+
+# the switch in /etc/default/omniacli, which the service reads (its unit's EnvironmentFile) and the package too
+SWITCH = "OMNIACLI_SANDBOXES"
+
+
+def enabled() -> bool:
+    """The shell sandboxes are on: OMNIACLI_SANDBOXES=1 (Carlo, 07/12/2026: off unless asked, as the Odoo servers).
+    Off, a server has no Shell, as before them."""
+    return os.environ.get(SWITCH, "").strip() == "1"
 
 
 class SandboxError(Exception):
