@@ -291,6 +291,8 @@ body.console-expanded { overflow: hidden; }
 @media (min-width: 576px) { .form-grid { grid-template-columns: max-content minmax(0, 1fr); row-gap: 8px; } .form-grid > label:not(:first-child) { margin-top: 0; } }
 .form-grid label, .form-grid > .form-label { color: var(--muted); }
 .with-button { display: flex; flex-wrap: wrap; gap: 8px; }
+.server-boxes { display: flex; flex-direction: column; gap: var(--sp-2); }
+.server-boxes label { font-weight: var(--fw-regular); }
 .with-button.one-line { flex-wrap: nowrap; } .with-button.one-line > input { flex: 1; min-width: 0; } .with-button.one-line > button { flex-shrink: 0; }
 .pip-buttons { display: flex; gap: 8px; } .pip-buttons[hidden] { display: none; }
 .conf-notes { margin-top: 10px; font-size: var(--fs-14); line-height: var(--lh-20);} .conf-notes p { margin: 2px 0; }
@@ -1228,6 +1230,33 @@ window.omniaMarked = (name, text, className = "") => {
     box.hidden = false;
     return box;
   };
+  // the boxes of servers (_icons.html's server_boxes, ACC-10): the group's value is the text of names it replaced,
+  // "" for all of them, "a, b" for some; a name written that has no box gets one, so nothing saved is lost unseen
+  window.omniaServerBoxes = (group) => {
+    if (group.dataset.wired) return group;
+    group.dataset.wired = "1";
+    const all = group.querySelector("[data-all]"), boxes = () => [...group.querySelectorAll("[data-server]")];
+    const sync = () => { for (const b of boxes()) { b.disabled = all.checked; if (all.checked) b.checked = false; } };
+    all.addEventListener("change", sync);
+    Object.defineProperty(group, "value", {
+      get: () => (all.checked ? "" : boxes().filter((b) => b.checked).map((b) => b.value).join(", ")),
+      set: (text) => {
+        const names = String(text || "").split(",").map((n) => n.trim()).filter(Boolean);
+        for (const name of names) if (!boxes().some((b) => b.value === name)) {
+          const label = document.createElement("label"), box = document.createElement("input");
+          box.type = "checkbox"; box.dataset.server = ""; box.value = name;
+          label.append(box, " ", name);
+          group.append(label);
+        }
+        all.checked = !names.length;
+        sync();
+        for (const b of boxes()) b.checked = names.includes(b.value);
+      },
+    });
+    sync();
+    return group;
+  };
+  document.addEventListener("DOMContentLoaded", () => { for (const g of document.querySelectorAll(".server-boxes")) window.omniaServerBoxes(g); });
   window.omniaJson = (resp) => (resp ? resp.json().catch(() => ({})) : Promise.resolve({}));
   // the words of an error caught around a fetch: the network's fall said as above, not as the browser says it
   window.omniaErrorText = (e) => (e && e.name === "TypeError" && /fetch|network|load failed/i.test(e.message || "")

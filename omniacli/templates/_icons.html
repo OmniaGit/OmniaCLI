@@ -45,3 +45,14 @@
   <line class="ground" x1="2" y1="39" x2="42" y2="39"/>
 </svg>
 {%- endmacro %}
+
+{# server_boxes(id, names): the servers a token reaches, as boxes (ACC-10) where a text of names separated by commas
+   was: «All the servers» first (the others off while it is on), then one box per server; base.html's script gives the
+   group a value as the text field had ("" for all of them, "a, b" for some), so the dialogs read and write it as before #}
+{% macro server_boxes(id, names) -%}
+<span class="label muted" id="{{ id }}-label" data-for-token>{{ _("Servers") }}</span>
+<div data-for-token class="server-boxes" id="{{ id }}" role="group" aria-labelledby="{{ id }}-label">
+  <label title="{{ _('The token reaches every server of this machine, also those added later') }}"><input type="checkbox" data-all checked> {{ _("All the servers") }}</label>
+  {% for n in names %}<label title="{{ _('The token reaches {name}', name=n) }}"><input type="checkbox" data-server value="{{ n }}"> {{ n }}</label>{% endfor %}
+</div>
+{%- endmacro %}

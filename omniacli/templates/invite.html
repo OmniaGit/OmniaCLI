@@ -28,7 +28,7 @@ h1 { margin: 0; font-size: var(--fs-24); font-weight: var(--fw-bold); letter-spa
 h1 span { color: var(--accent); }
 .lead { margin: 0 0 24px; color: var(--muted); font-size: var(--fs-14); line-height: var(--lh-20);}
 .lang-switch { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r); overflow: hidden; flex: none; }
-.lang-switch a { padding: 4px 10px; font-size: var(--fs-12); font-weight: var(--fw-semibold); color: var(--muted); text-decoration: none; line-height: var(--lh-18);}
+.lang-switch a { display: inline-flex; align-items: center; min-height: var(--control-h-sm); padding: 4px 10px; font-size: var(--fs-12); font-weight: var(--fw-semibold); color: var(--muted); text-decoration: none; line-height: var(--lh-18);}
 .lang-switch a:hover { color: var(--text); }
 .lang-switch a[aria-current="true"] { background: var(--panel-2); color: var(--text); }
 label { display: block; font-size: var(--fs-14); font-weight: var(--fw-regular); color: var(--muted); margin: 16px 0 4px; line-height: var(--lh-20);}
@@ -83,9 +83,28 @@ body { background-image: none; justify-content: center; }
     <p class="help">{{ _("at least {count} characters", count=min_password) }}</p>
     <label for="again">{{ _("The same password again") }}</label>
     <input type="password" id="again" name="again" autocomplete="new-password" minlength="{{ min_password }}" required>
+    <p class="error" id="again-error" role="alert" hidden>{{ _("The two passwords are not the same") }}</p>
     <button title="{{ _('Saves your password and logs you in. The link then works no more: from now you log in with your name and this password.') }}">{{ _("Set the password and log in") }}</button>
   </form>
   <p class="foot">{{ _("The link works once, until {date}.", date=expires) }}</p>
+  <script>
+  // the two passwords compared under the second one, when it is left and at the submit (ACC-05, UX-017 §5.6)
+  (function () {
+    const first = document.getElementById("password"), again = document.getElementById("again");
+    const note = document.getElementById("again-error");
+    const show = (on) => {
+      note.hidden = !on;
+      if (on) { again.setAttribute("aria-invalid", "true"); again.setAttribute("aria-describedby", note.id); }
+      else { again.removeAttribute("aria-invalid"); again.removeAttribute("aria-describedby"); }
+    };
+    again.addEventListener("blur", () => show(!!again.value && again.value !== first.value));
+    again.addEventListener("input", () => show(false));
+    again.form.addEventListener("submit", (event) => {
+      if (again.value === first.value) return;
+      event.preventDefault(); show(true); again.focus();
+    });
+  })();
+  </script>
   {% elif state == "expired" %}
   <p class="note" role="alert">{{ _("This invitation expired on {date}: ask who invited you to send it again.", date=expires) }}</p>
   {% elif state == "used" %}

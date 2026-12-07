@@ -1,5 +1,5 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
-{% from "_icons.html" import dialog_x with context %}
+{% from "_icons.html" import dialog_x, server_boxes with context %}
 {% extends "base.html" %}
 {% block title %}{{ _("Users") }} · {{ brand.name }}{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
@@ -178,10 +178,7 @@
       <span class="label" data-for-token>{{ _("Limits") }}</span>
       <div data-for-token class="id-ways"><label title="{{ _('A production is updated by hand only: a CI token never starts, stops, updates, backs up, hands over nor moves one, whatever its level') }}"><input type="checkbox" id="id-ci"> {{ _("A token of a CI: never on a production") }}</label>
         <label title="{{ _('Every instance this token makes or loads from a backup or from a copy of a link is neutralized: neutralize=false is refused (403).') }}"><input type="checkbox" id="id-neutralized-only"> {{ _("Only neutralized copies") }}</label></div>
-      <label for="id-servers" data-for-token>{{ _("Servers") }}</label>
-      <div data-for-token><input type="text" id="id-servers" autocomplete="off" list="id-server-names" placeholder="{{ _('all') }}">
-        <datalist id="id-server-names">{% for n in server_names %}<option value="{{ n }}"></option>{% endfor %}</datalist>
-        <span class="muted field-help">{{ _("The servers it reaches, separated by commas; empty: all of them.") }}</span></div>
+      {{ server_boxes("id-servers", server_names) }}
     </div>
     <p class="error" id="id-error" role="alert"></p>
     <div class="actions">

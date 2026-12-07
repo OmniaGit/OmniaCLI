@@ -1016,6 +1016,8 @@
  "The test copy of this instance: try the code here, then bring it to production": "La copia di test di questa istanza: prova qui il codice, poi portalo in produzione",
  "The test database and its filestore are replaced by the backup of production, neutralized; then the changed modules are updated and test is started.": "Il database di test e il suo filestore vengono sostituiti dal backup della produzione, neutralizzato; poi i moduli modificati vengono aggiornati e test viene avviato.",
  "The time, how many are kept, where a copy goes and who is told when one fails": "L'orario, quanti se ne tengono, dove va una copia e chi viene avvisato se uno fallisce",
+ "The token reaches every server of this machine, also those added later": "Il token raggiunge ogni server di questa macchina, anche quelli aggiunti dopo",
+ "The token reaches {name}": "Il token raggiunge {name}",
  "The tunnel does not open": "Il tunnel non si apre",
  "The type of the instance, its services, its port, its log and the commands to work on it from a shell": "Il tipo dell'istanza, i suoi servizi, la porta, il log e i comandi per lavorarci da una shell",
  "The upload failed: OmniaCLI cannot be reached": "Caricamento non riuscito: OmniaCLI non è raggiungibile",

@@ -32,6 +32,8 @@
     title="{{ _('Adds another OmniaCLI to operate from here: its address and a token made on its Users page are needed. Its instances then show on the Dashboard.') }}">{{ _("New link") }}</button></div>
 </div>
 <div id="error" class="banner" role="alert" hidden></div>
+{# the outcome of a Try pressed, said once to a screen reader; the cells try at the opening without a word (ACC-07) #}
+<p class="visually-hidden" id="link-said" role="status"></p>
 <section class="panel">
   <div {{ "hidden" if links | length <= 8 }}>{{ list_search("links", _("Search link, address, SSH host…"), request.query_params.get("q", "")) }}</div>
   <div class="scroll">
@@ -53,7 +55,7 @@
         {% else %}{{ _("Direct") }} · <span class="mono">{{ link.url }}</span>{% endif %}
         {% if link.url.startswith("http://") and not link.ssh %}<br><span class="error">{{ _("http: the token travels in clear, use it only through a VPN or an SSH tunnel") }}</span>{% endif %}
         {% if link.ssh and not public_key %}<br><span class="error">{{ _("OmniaCLI's SSH key is missing: Edit… makes it") }}</span>{% endif %}</td>
-      <td class="link-state" role="status">
+      <td class="link-state">
         {% if tunnel == "starting" %}<span class="link-dot starting">{{ _("Tunnel starting") }}</span>
         {% elif tunnel and tunnel != "up" %}<span class="link-dot down">{{ _("Does not answer") }}</span>
         {% else %}<span class="link-dot">{{ _("To be tried") }}</span>{% endif %}
@@ -216,7 +218,7 @@
   }
 
   // whether each link answers: asked when the page opens, all at once, and again with Try
-  async function tryLink(row) {
+  async function tryLink(row, said = false) {
     const dot = row.querySelector(".link-dot"), detail = row.querySelector(".link-detail");
     dot.className = "link-dot"; dot.textContent = T.trying; detail.textContent = ""; detail.className = "link-detail";
     const resp = await fetch("{{ prefix }}/api/links/" + encodeURIComponent(row.dataset.link) + "/test", {method: "POST",
@@ -225,13 +227,18 @@
     if (data.ok) {
       dot.className = "link-dot up"; dot.textContent = T.up;
       detail.textContent = T.as.replace("{version}", data.version || "?").replace("{role}", T.roles[data.role] || data.role || "?");
+      if (said) say(row);
       return;
     }
     const starting = data.tunnel === "starting";
     dot.className = "link-dot " + (starting ? "starting" : "down"); dot.textContent = starting ? T.starting : T.down;
     detail.className = "link-detail" + (starting ? "" : " error");
     detail.textContent = omniaFailText(resp, data);
+    if (said) say(row);
   }
+  const say = (row) => {
+    $("link-said").textContent = `${row.dataset.link}: ${row.querySelector(".link-dot").textContent}. ${row.querySelector(".link-detail").textContent}`;
+  };
   const rows = [...document.querySelectorAll("tr[data-link]")];
   for (const row of rows) {
     // the destinations of its machine kept here (AD-016 §16.4): on or off with the link's name typed
@@ -251,7 +258,7 @@
       }
       location.reload();
     };
-    row.querySelector("[data-test]").onclick = () => tryLink(row);
+    row.querySelector("[data-test]").onclick = () => tryLink(row, true);
     row.querySelector("[data-edit]").onclick = () => openDialog(row);
     row.querySelector("[data-delete]").onclick = async () => {
       if (!await omniaAsk(T.deleteQ.replace("{name}", row.dataset.link), row.querySelector("[data-delete]"), {danger: true})) return;

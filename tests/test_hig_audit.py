@@ -193,3 +193,39 @@ async def test_acc_the_workspace_form(client):
     assert "await omniaTypeName({{ _(\"Delete workspace {name}?" in text
     edit = (await client.get("/workspaces?edit=acme", headers={"Authorization": AUTH})).text
     assert "<title>Limits and disk · acme · " in edit
+
+
+# ACC-05: that the two new passwords match was said only at the submit, in the banner at the top
+def test_acc05_the_second_password_says_it_differs_under_itself():
+    account = template("account.html")
+    assert 'again.addEventListener("blur", () => { if (again.value && differ()) omniaFieldError(again, DIFFER, false); });' in account
+    assert "if (differ()) { omniaFieldError(again, DIFFER); return; }" in account
+    invite = template("invite.html")
+    assert '<p class="error" id="again-error" role="alert" hidden>' in invite
+    assert 'again.setAttribute("aria-invalid", "true"); again.setAttribute("aria-describedby", note.id);' in invite
+    assert "event.preventDefault(); show(true); again.focus();" in invite
+
+
+# ACC-07: every cell of the links' states was role=status and all tried at the opening: two announcements a row
+def test_acc07_only_a_try_pressed_is_said():
+    text = template("links.html")
+    assert '<td class="link-state" role="status">' not in text and '<td class="link-state">' in text
+    assert '<p class="visually-hidden" id="link-said" role="status"></p>' in text
+    assert 'row.querySelector("[data-test]").onclick = () => tryLink(row, true);' in text and "    tryLink(row);\n" in text
+
+
+# ACC-09: IT/EN of the login, the invitation and the second step's link about 26 px high, at the touch too
+def test_acc09_the_language_buttons_are_a_target():
+    for name in ("login.html", "invite.html", "second_factor_link.html"):
+        assert ".lang-switch a { display: inline-flex; align-items: center; min-height: var(--control-h-sm);" in template(name), name
+
+
+# ACC-10: the servers of a token were a text of names separated by commas
+async def test_acc10_the_servers_of_a_token_are_boxes(client):
+    page = (await client.get("/users", headers={"Authorization": AUTH})).text
+    assert '<div data-for-token class="server-boxes" id="id-servers" role="group" aria-labelledby="id-servers-label">' in page
+    assert '<input type="checkbox" data-server value="srv">' in page and 'id="id-server-names"' not in page
+    assert "server_boxes(\"id-servers\", servers)" in template("workspace.html")
+    base = template("base.html")
+    assert 'window.omniaServerBoxes = (group) => {' in base
+    assert 'get: () => (all.checked ? "" : boxes().filter((b) => b.checked).map((b) => b.value).join(", ")),' in base

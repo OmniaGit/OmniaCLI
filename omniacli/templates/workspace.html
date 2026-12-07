@@ -1,5 +1,5 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
-{% from "_icons.html" import dialog_x, icon, toggletip with context %}
+{% from "_icons.html" import dialog_x, icon, server_boxes, toggletip with context %}
 {% extends "base.html" %}
 {% block title %}{{ ws.name }} · {{ brand.name }}{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
@@ -521,10 +521,7 @@ dialog .field-help { display: block; font-size: var(--fs-14); margin-top: 4px; l
       <div data-for-token><select id="id-person"><option value="">{{ _("nobody: its level only") }}</option>
         {% for m in members %}<option value="{{ m.name }}">{{ m.name }}</option>{% endfor %}</select>
         <span class="muted field-help">{{ _("The token of a person gets no more than that person, now and later: a smaller role of the person makes the token smaller.") }}</span></div>
-      <label for="id-servers" data-for-token>{{ _("Servers") }}</label>
-      <div data-for-token><input type="text" id="id-servers" autocomplete="off" list="id-server-names" placeholder="{{ _('all') }}">
-        <datalist id="id-server-names">{% for n in servers %}<option value="{{ n }}"></option>{% endfor %}</datalist>
-        <span class="muted field-help">{{ _("The servers it reaches, separated by commas; empty: all of them.") }}</span></div>
+      {{ server_boxes("id-servers", servers) }}
     </div>
     <p class="muted" id="id-elsewhere" style="font-size: var(--fs-14); line-height: var(--lh-20);" hidden>{{ _("also elsewhere: its password is the machine's administrator's") }}</p>
     <p class="error" id="id-error" role="alert"></p>

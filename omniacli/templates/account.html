@@ -33,14 +33,17 @@
   <button class="primary" title="{{ _('Changes your password after checking the current one. Your sessions in other browsers end; this one stays open.') }}">{{ _("Change password") }}</button>
 </form>
 <script>
+// the two new passwords compared under the second one, when it is left and at the submit, not in the banner at the
+// top (ACC-05, UX-017 §5.6: base.html's omniaFieldError, gone at the first key typed in the field)
+const DIFFER = {{ _("The two new passwords differ") | tojson }};
+const again = document.getElementById("again"), differ = () => again.value !== document.getElementById("password").value;
+again.addEventListener("blur", () => { if (again.value && differ()) omniaFieldError(again, DIFFER, false); });
 document.getElementById("password-form").onsubmit = async (event) => {
   event.preventDefault();
   const errorBox = document.getElementById("error");
   errorBox.hidden = true;
   const password = document.getElementById("password").value;
-  if (password !== document.getElementById("again").value) {
-    errorBox.textContent = {{ _("The two new passwords differ") | tojson }}; errorBox.hidden = false; return;
-  }
+  if (differ()) { omniaFieldError(again, DIFFER); return; }
   const resp = await fetch("{{ prefix }}/api/account/password", {method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify({current: document.getElementById("current").value, password})}).catch(() => null);
