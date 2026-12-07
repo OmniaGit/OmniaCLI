@@ -1,5 +1,5 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
-{% from "_icons.html" import dialog_x with context %}
+{% from "_icons.html" import dialog_x, server_boxes with context %}
 {% extends "base.html" %}
 {% block title %}{{ _("Users") }} · {{ brand.name }}{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
@@ -38,7 +38,7 @@
 {% if portal_url %}<div class="banner info" id="portal-where">{{ _("The customers log in at") }} <a class="mono" href="{{ portal_url }}" target="_blank" rel="noopener">{{ portal_url }}</a>: {{ _("the invitations of the users of the workspaces carry this address.") }}</div>
 {% elif portal_settable %}<div class="banner" id="portal-where">{{ _("The customers' portal has no address yet: the customers cannot log in from the internet, and their invitations carry the address you see now.") }}
   <a href="{{ prefix }}/options#portal-address-panel" title="{{ _('Opens the Options, where the administrators of the machine give the portal its address') }}">{{ _("Give it an address in Options") }}</a></div>{% endif %}
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 <nav class="tabs" role="tablist" aria-label="{{ _('Who gets in') }}">
   <button type="button" role="tab" data-tab="people" aria-selected="true" title="{{ _('The people who log in here with a name and a password') }}">{{ _("People") }} ({{ users | length }})</button>
   <button type="button" role="tab" data-tab="incoming" title="{{ _('The other OmniaCLI instances that may operate this one, each with its token') }}">{{ _("Other instances") }} ({{ links | length }})</button>
@@ -178,10 +178,7 @@
       <span class="label" data-for-token>{{ _("Limits") }}</span>
       <div data-for-token class="id-ways"><label title="{{ _('A production is updated by hand only: a CI token never starts, stops, updates, backs up, hands over nor moves one, whatever its level') }}"><input type="checkbox" id="id-ci"> {{ _("A token of a CI: never on a production") }}</label>
         <label title="{{ _('Every instance this token makes or loads from a backup or from a copy of a link is neutralized: neutralize=false is refused (403).') }}"><input type="checkbox" id="id-neutralized-only"> {{ _("Only neutralized copies") }}</label></div>
-      <label for="id-servers" data-for-token>{{ _("Servers") }}</label>
-      <div data-for-token><input type="text" id="id-servers" autocomplete="off" list="id-server-names" placeholder="{{ _('all') }}">
-        <datalist id="id-server-names">{% for n in server_names %}<option value="{{ n }}"></option>{% endfor %}</datalist>
-        <span class="muted field-help">{{ _("The servers it reaches, separated by commas; empty: all of them.") }}</span></div>
+      {{ server_boxes("id-servers", server_names) }}
     </div>
     <p class="error" id="id-error" role="alert"></p>
     <div class="actions">
@@ -252,7 +249,7 @@
   };
   const T = {save: {{ _("Save") | tojson }}, ownRole: {{ _("You cannot change your own role") | tojson }},
              atLeast: {{ _("at least {count} characters") | tojson }}, keep: {{ _("empty: it stays the one of now") | tojson }},
-             error: {{ _("Error") | tojson }}, here: {{ _("This machine") | tojson }}, loading: {{ _("Loading…") | tojson }},
+             here: {{ _("This machine") | tojson }}, loading: {{ _("Loading…") | tojson }},
              choose: {{ _("Choose the workspace") | tojson }}, noWorkspace: {{ _("no workspace") | tojson }},
              customer: {{ _("It is made on the machine of the workspace, and sees only its instances.") | tojson }},
              revokeQ: {{ _("Revoke the invitation of {name}? The link works no more and the user, who never got in, is deleted.") | tojson }}};
@@ -262,7 +259,7 @@
     const resp = await fetch("{{ prefix }}/api/access/" + url, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body)}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { where.textContent = data.error || data.detail || (T.error + " " + (resp ? resp.status : "")); where.hidden = false; return null; }
+    if (!resp || !resp.ok) { where.textContent = omniaFailText(resp, data); where.hidden = false; return null; }
     return data;
   }
 
@@ -445,7 +442,7 @@
         body: JSON.stringify({user: name, required})}).catch(() => null);
       const data = resp ? await resp.json().catch(() => ({})) : {};
       if (resp && resp.ok) { location.reload(); return; }
-      errorBox.textContent = data.error || (T.error + " " + (resp ? resp.status : "")); errorBox.hidden = false;
+      errorBox.textContent = omniaFailText(resp, data); errorBox.hidden = false;
     };
   }
   // a user's sessions: listed in their dialog, ended one by one or all
@@ -462,7 +459,7 @@
     const resp = await fetch("{{ prefix }}/api/access/users/sessions?name=" + encodeURIComponent(sessionsOf),
       {headers: {Accept: "application/json"}}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { box.textContent = data.error || data.detail || (T.error + " " + (resp ? resp.status : "")); return; }
+    if (!resp || !resp.ok) { box.textContent = omniaFailText(resp, data); return; }
     table.replaceChildren();
     const head = table.insertRow();
     for (const t of [S.device, S.address, S.began, S.seen, S.how, ""]) { const th = document.createElement("th"); th.textContent = t; head.append(th); }

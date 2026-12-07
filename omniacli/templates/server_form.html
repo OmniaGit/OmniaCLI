@@ -20,7 +20,7 @@
   <div><h1>{{ tr(title) }}</h1>
     <p>{{ _("A server: its production and test instances, how they restart and update, and their repositories.") }}</p></div>
 </div>
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 <form id="form" class="server-form" autocomplete="off">
   <section class="panel">
     <h2 style="margin-bottom: 16px">{{ _("General") }}</h2>
@@ -104,7 +104,7 @@
       <h3>{{ _("Repositories") }}</h3>
       <div class="scroll">
       <table class="repos">
-        <thead><tr><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("Path") }}</th><th scope="col">{{ _("Remote") }}</th><th scope="col">{{ _("Branch") }}</th><th scope="col"></th></tr></thead>
+        <thead><tr><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("Path") }}</th><th scope="col">{{ _("Remote") }}</th><th scope="col">{{ _("Branch") }}</th><th scope="col"><span class="visually-hidden">{{ _("Actions") }}</span></th></tr></thead>
         <tbody></tbody>
       </table>
       </div>
@@ -130,8 +130,6 @@ const ROLES = ["production", "test"];
 // placeholders, choices and buttons) and the roles, in the page's language
 const TEXTS = {{ plugin_texts.d | tojson }};
 const tx = (text) => (text && TEXTS[text]) || text;
-const ERROR = (status) => {{ _("Error {status}") | tojson }}.replace("{status}", status);
-const UNREACHABLE = {{ _("OmniaCLI cannot be reached") | tojson }};
 // the core's settings of an instance; the plugin's come from its fields
 const DEFAULTS = {
   log_file: "", run_as: "", domain: "", claude_dir: "", from_link: {link: "", server: "", role: "production"},
@@ -169,9 +167,21 @@ function repoRow(tbody, repo) {
   read.type = "button"; read.textContent = {{ _("Branches") | tojson }};
   read.title = {{ _("Read the branches of the remote and choose one from a list") | tojson }};
   read.onclick = () => readBranches(tr, read);
-  del.type = "button"; del.textContent = {{ _("Remove") | tojson }}; del.onclick = () => tr.remove();
+  del.type = "button"; del.textContent = {{ _("Remove") | tojson }}; del.onclick = () => { tr.remove(); nameRepos(tbody); };
   del.title = {{ _("Takes this repository off the list of the form: its folder on the disk is not touched. It is saved with the form.") | tojson }};
   td.style.whiteSpace = "nowrap"; td.append(read, " ", del); tr.appendChild(td); tbody.appendChild(tr);
+  nameRepos(tbody);
+}
+
+// the cells of the repositories say their column and their row to a screen reader (SRV-06): «Path of repository 2»
+function nameRepos(tbody) {
+  const heads = [...tbody.closest("table").querySelectorAll("thead th")].map((th) => th.textContent.trim());
+  tbody.querySelectorAll("tr").forEach((tr, row) => {
+    tr.querySelectorAll("[data-r]").forEach((input) => {
+      const column = heads[input.closest("td").cellIndex];
+      input.setAttribute("aria-label", {{ _("{column} of repository {n}") | tojson }}.replace("{column}", column).replace("{n}", row + 1));
+    });
+  });
 }
 
 // The Branch cell becomes a list of the remote's branches; a branch typed
@@ -187,7 +197,7 @@ async function readBranches(tr, button) {
   }).catch(() => null);
   button.disabled = false;
   const data = resp ? await resp.json().catch(() => ({})) : {};
-  if (!resp || !resp.ok) { omniaSay(data.error || (resp ? ERROR(resp.status) : UNREACHABLE)); return; }
+  if (!resp || !resp.ok) { omniaSay(omniaFailText(resp, data)); return; }
   const old = tr.querySelector('[data-r="branch"]');
   const chosen = old.value.trim() || data.current;
   const select = document.createElement("select");
@@ -201,6 +211,7 @@ async function readBranches(tr, button) {
   if (!select.options.length) { omniaSay({{ _("The remote has no branches") | tojson }}); return; }
   select.value = chosen || select.options[0].value;
   select.title = data.note || "";
+  select.setAttribute("aria-label", old.getAttribute("aria-label") || "");
   old.replaceWith(select);
   if (data.note) omniaSay(data.note);
 }
@@ -255,6 +266,21 @@ function pluginFields(box, role, values) {
     grid.append(label, cell);
   }
   processFields(box);
+  nameFields(box, role);
+}
+
+// every label of a role box names its field (SRV-01): the field gets an id of its role and key, the label its for
+// (a click on it reaches the field, a box is ticked), and the help under the field describes it
+function nameFields(box, role) {
+  for (const label of box.querySelectorAll(".form-grid > label")) {
+    const cell = label.nextElementSibling;
+    const input = cell && (cell.matches("[data-k]") ? cell : cell.querySelector("[data-k]"));
+    if (!input) continue;
+    input.id = `${role}-${input.dataset.k.replace(/[^\w-]/g, "-")}`;
+    label.htmlFor = input.id;
+    const help = cell.querySelector(".field-help");
+    if (help) { help.id = input.id + "-help"; input.setAttribute("aria-describedby", help.id); }
+  }
 }
 
 const boxes = {};
@@ -355,9 +381,11 @@ function processFields(box) {
   box.querySelector('[data-k="run_as"]').placeholder = process ? {{ _("not with restart type process") | tojson }} : {{ _("empty: the user running OmniaCLI") | tojson }};
 }
 
-function showError(text) {
+// the error at the top of the form, its HTTP status in its title
+function showError(text, resp) {
   const errorBox = document.getElementById("error");
   errorBox.textContent = text;
+  errorBox.title = resp && resp.status ? "HTTP " + resp.status : "";
   errorBox.hidden = false;
   window.scrollTo(0, 0);
 }
@@ -382,7 +410,7 @@ async function formButton(box, role, spec, button) {
   const line = (text, cls) => { const p = document.createElement("p"); p.textContent = text; if (cls) p.className = cls; notes.appendChild(p); };
   if (!resp || !resp.ok) {
     if (tab) tab.close();
-    const text = data.error || data.detail || (resp ? ERROR(resp.status) : {{ _("The server does not answer") | tojson }});
+    const text = omniaFailText(resp, data);
     // a button that fills shows its error under the fields, one that starts a job at the top
     if (!spec.confirm) { notes.hidden = false; notes.replaceChildren(); line(text, "error"); }
     else showError(text);
@@ -458,13 +486,6 @@ function formServer() {
   return server;
 }
 
-function showError(text) {
-  const box = document.getElementById("error");
-  box.textContent = text;
-  box.hidden = false;
-  window.scrollTo(0, 0);
-}
-
 document.getElementById("check").addEventListener("click", async (ev) => {
   const button = ev.currentTarget;
   button.disabled = true;
@@ -480,7 +501,7 @@ document.getElementById("check").addEventListener("click", async (ev) => {
       data.ok ? {{ _("All checks passed. Nothing was saved.") | tojson }} : {{ _("Some checks failed. Nothing was saved.") | tojson }}, data.ok);
     return;
   }
-  showError(data.error || (resp ? ERROR(resp.status) : UNREACHABLE));
+  showError(omniaFailText(resp, data), resp);
 });
 
 document.getElementById("form").addEventListener("submit", async (ev) => {
@@ -492,8 +513,10 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
   const resp = await fetch("{{ prefix }}/api/servers/save", {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({original: MODEL.original, name: document.getElementById("name").value.trim(), server, activate}),
-  });
+  }).catch(() => null);
+  // the buttons come back whatever happened, the network's fall too (SRV-03)
   for (const b of document.querySelectorAll("button[type=submit]")) b.disabled = false;
+  if (!resp) { showError(omniaFailText(null)); return; }
   const data = await resp.json().catch(() => ({}));
   if (resp.ok && !data.checks) { location.href = "{{ prefix }}/config"; return; }
   if (data.checks) {
@@ -504,7 +527,7 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
     OmniaChecks.show({{ _("Checks") | tojson }}, data.checks, summary, ok, () => { if (resp.ok) location.href = "{{ prefix }}/config"; });
     return;
   }
-  showError(data.error || ERROR(resp.status));
+  showError(omniaFailText(resp, data), resp);
 });
 </script>
 {% endblock %}

@@ -86,7 +86,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .topnav { display: none; position: absolute; top: 56px; left: 0; right: 0; flex-direction: column; gap: 0;
   padding: var(--sp-6) var(--sp-12) var(--sp-10); background: var(--side-bg); box-shadow: var(--shadow-lg); }
 .topnav.open { display: flex; }
-.nav-link { padding: var(--sp-10) var(--sp-12); border-radius: var(--r); color: var(--side-text); text-decoration: none;
+.nav-link { display: flex; align-items: center; min-height: var(--control-h); padding: var(--sp-10) var(--sp-12); border-radius: var(--r); color: var(--side-text); text-decoration: none;
   font-size: var(--fs-14); line-height: var(--lh-20); font-weight: var(--fw-regular); white-space: nowrap; }
 .nav-link:hover { background: var(--side-hover); color: var(--side-current); text-decoration: none; }
 .nav-link[aria-current="page"] { color: var(--side-current); font-weight: var(--fw-semibold); box-shadow: inset 3px 0 0 var(--brand-top); }
@@ -100,7 +100,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .topnav-more .logout button:hover { background: var(--side-hover); color: var(--side-current); }
 .top-end { margin-left: auto; display: flex; align-items: center; gap: var(--sp-10); flex: none; }
 .top-end .side-account, .top-end .lang-switch, .top-end .logout { display: none; }
-.side-account { display: flex; align-items: center; gap: var(--sp-8); color: var(--side-text); text-decoration: none; }
+.side-account { display: flex; align-items: center; gap: var(--sp-8); min-height: var(--control-h); color: var(--side-text); text-decoration: none; }
 .side-account:hover { color: var(--side-current); text-decoration: none; }
 .top-end .side-account span:not(.avatar) { display: none; }
 .avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--brand-top); color: var(--side-bg); display: grid;
@@ -142,6 +142,8 @@ tr.click-row { cursor: pointer; }
 .staging-mark { color: var(--muted); margin-right: 6px; }
 .row-name { font-size: var(--fs-14); margin-left: 6px; line-height: var(--lh-20);}
 @media (max-width: 767.98px) { .hide-sm { display: none; } }
+/* said where a hidden column would have said it (SRV-10) */
+.show-sm { display: none; } @media (max-width: 767.98px) { .show-sm { display: inline; } }
 .ok { color: var(--ok); }
 details.group { margin-bottom: 16px; }
 details.group > summary { cursor: pointer; margin-bottom: 8px; }
@@ -219,6 +221,8 @@ button.danger:hover:not(:disabled), .button.danger:hover { background: var(--err
 /* the confirm of what deletes or stops is primary and danger at once: white on red, not red on red; red in every brand */
 button.primary.danger, button.primary.danger:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
 button.primary.danger:hover:not(:disabled) { background: var(--danger-hover); border-color: var(--danger-hover); }
+/* pressed: a darker ground, at the touch too (SHL-09) */
+button:active:not(:disabled), .button:active:not([aria-disabled="true"]) { filter: brightness(.92); }
 button:disabled, .button[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 /* a button that is an icon: square, tertiary; its aria-label the short name, its title the help */
 .icon-btn, button.icon-btn { width: var(--icon-btn); height: var(--icon-btn); min-height: var(--icon-btn); padding: 0;
@@ -238,6 +242,8 @@ details[open] > summary .i:has(use[href="#i-chevron-down"]) { transform: rotate(
 .row-menu-items .button:not(.danger):hover { background: var(--panel-2); }
 /* a summary is a target too: 24 px at least */
 summary { min-height: 24px; }
+/* at the touch the summaries of the groups reach the touch target (SHL-07, UX-017 D6) */
+@media (pointer: coarse) { summary { min-height: var(--control-h-sm); } }
 /* what is being read (UX-017 §5.12): grey lines in its place, a soft pulse for at most 5 s; the words «Reading…»
    for a screen reader at once, for the eyes after 5 s */
 .skeleton-line { display: block; height: var(--lh-20); margin: var(--sp-6) 0; border-radius: var(--r-sm); background: var(--panel-2);
@@ -246,7 +252,12 @@ summary { min-height: 24px; }
 .skeleton-block { display: block; height: var(--h, 64px); border-radius: var(--r-sm); background: var(--panel-2);
   animation: skeleton-pulse var(--dur-400) var(--ease-in-out) 12 alternate; }
 @keyframes skeleton-pulse { from { opacity: 1; } to { opacity: .6; } }
-.reading-quiet:not(.reading-slow) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* words for a screen reader only (the name of a column of buttons, a «new» the dot shows) */
+/* the link past the bar: hidden until Tab reaches it (SHL-05) */
+.skip-link { position: absolute; left: var(--sp-8); top: -100px; z-index: 100; padding: var(--sp-8) var(--sp-12); background: var(--panel);
+  color: var(--text); border: var(--bw) solid var(--border-strong); border-radius: var(--r); }
+.skip-link:focus { top: var(--sp-8); }
+.visually-hidden, .reading-quiet:not(.reading-slow) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .status { font-weight: var(--fw-semibold); }
 .status.success { color: var(--ok); } .status.failed, .status.interrupted, .status.stopped, .error { color: var(--err); }
 .status.running, .status.queued, .status.warned { color: var(--warn); }
@@ -288,8 +299,10 @@ body.console-expanded { overflow: hidden; }
 .form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px 12px; align-items: center; }
 .form-grid > label:not(:first-child) { margin-top: var(--sp-8); }
 @media (min-width: 576px) { .form-grid { grid-template-columns: max-content minmax(0, 1fr); row-gap: 8px; } .form-grid > label:not(:first-child) { margin-top: 0; } }
-.form-grid label { color: var(--muted); }
+.form-grid label, .form-grid > .form-label { color: var(--muted); }
 .with-button { display: flex; flex-wrap: wrap; gap: 8px; }
+.server-boxes { display: flex; flex-direction: column; gap: var(--sp-2); }
+.server-boxes label { font-weight: var(--fw-regular); }
 .with-button.one-line { flex-wrap: nowrap; } .with-button.one-line > input { flex: 1; min-width: 0; } .with-button.one-line > button { flex-shrink: 0; }
 .pip-buttons { display: flex; gap: 8px; } .pip-buttons[hidden] { display: none; }
 .conf-notes { margin-top: 10px; font-size: var(--fs-14); line-height: var(--lh-20);} .conf-notes p { margin: 2px 0; }
@@ -383,7 +396,7 @@ dialog .form-actions > span > button, dialog .actions > span > button { justify-
   border-radius: var(--r); padding: 6px 10px; margin-bottom: 10px; }
 .addon-group { font-weight: var(--fw-semibold); color: var(--muted); margin: 8px 0 4px; font-size: var(--fs-12);
   text-transform: uppercase; letter-spacing: .04em; line-height: var(--lh-18);}
-.addon { display: block; padding: 2px 0; font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: var(--fs-12); line-height: var(--lh-18);}
+.addon { display: block; padding: 2px 0; font-family: var(--mono); font-size: var(--fs-12); line-height: var(--lh-18);}
 .addon-version { white-space: pre; } .addon.addon-newer, .addon.addon-newer .addon-version { color: var(--err); }
 .instance-grid { display: grid; gap: 16px; grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr)); }
 /* a button of a row or beside a heading */
@@ -643,6 +656,8 @@ summary { cursor: pointer; color: var(--muted); }
 {% if brand.css %}<style id="brand-style">{{ brand.css | safe }}</style>{% endif -%}
 </head>
 <body>
+{# the first stop of Tab: past the bar, to the page's own content (SHL-05) #}
+<a class="skip-link" href="#main">{{ _("Skip to the content") }}</a>
 {% include "_sprite.html" %}
 {% from "_icons.html" import dialog_x, icon with context %}
 {% set here = request.url.path if request else "" %}
@@ -681,7 +696,8 @@ summary { cursor: pointer; color: var(--muted); }
   {# shown through a link of a newer OmniaCLI: the menu of who looks, its own
      places (central_menu, prefix-less), the same in every page #}
   {% set central = central_menu is not none %}
-  <a class="brand" href="{{ '' if central else prefix }}/"><img src="{{ ('' if drawn_here else prefix) ~ brand.logo if brand.logo else '/icon-180.png' }}" alt="">
+  {# the link home is named also where the brand's name is hidden (under 992 px, SHL-02) #}
+  <a class="brand" href="{{ '' if central else prefix }}/" aria-label="{{ brand.name }}"><img src="{{ ('' if drawn_here else prefix) ~ brand.logo if brand.logo else '/icon-180.png' }}" alt="">
     {%- if brand.custom %}<span class="brand-name">{{ brand.name }}</span>{% else %}<span class="brand-name">Omnia<span>CLI</span></span>{% endif %}</a>
   <button type="button" class="menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="topnav"
           title="{{ _('Opens and closes the menu: the places of OmniaCLI') }}">{{ icon("menu", 20) }}{{ _("Menu") }}</button>
@@ -1199,6 +1215,73 @@ window.omniaMarked = (name, text, className = "") => {
   span.append(window.omniaIcon(name), " ", text);
   return span;
 };
+// what a request that failed says to whom made it (SRV-08, BKP-11, ACC-11, SHL-04): the server's own words when it
+// sent some, else a sentence for the case with its remedy, never a bare «500» or «Failed to fetch». resp: the
+// fetch's answer, null when there was none (the network); data: its JSON, {} when it was none (a proxy's HTML page).
+// omniaFailShow puts the sentence in a box and the status in its title; omniaJson reads a body that may be no JSON
+(function () {
+  const F = {network: {{ _("OmniaCLI cannot be reached: check the connection, then try again") | tojson }},
+             login: {{ _("Your session has ended: log in again, then try again") | tojson }},
+             role: {{ _("Your role does not allow this: ask an administrator of this machine") | tojson }},
+             gone: {{ _("Not found: it may have been removed meanwhile. Reload the page") | tojson }},
+             busy: {{ _("Something else is being done on it now: try again when it ends") | tojson }},
+             big: {{ _("The file is too big for this server") | tojson }},
+             server: {{ _("The server did not answer as it should: try again in a minute; if it happens again, look at the log of OmniaCLI") | tojson }},
+             refused: {{ _("The request was refused (HTTP {status}): reload the page and try again") | tojson }}};
+  window.omniaFailText = (resp, data) => {
+    const said = data && (data.error || (typeof data.detail === "string" ? data.detail : ""));
+    if (said) return String(said);
+    const status = resp && typeof resp.status === "number" ? resp.status : 0;
+    if (!status) return F.network;
+    return {401: F.login, 403: F.role, 404: F.gone, 409: F.busy, 413: F.big}[status]
+      || (status >= 500 ? F.server : F.refused.replace("{status}", status));
+  };
+  window.omniaFailShow = (box, resp, data) => {
+    box.textContent = window.omniaFailText(resp, data);
+    box.title = resp && resp.status ? "HTTP " + resp.status : "";
+    box.hidden = false;
+    return box;
+  };
+  // the boxes of servers (_icons.html's server_boxes, ACC-10): the group's value is the text of names it replaced,
+  // "" for all of them, "a, b" for some; a name written that has no box gets one, so nothing saved is lost unseen
+  window.omniaServerBoxes = (group) => {
+    if (group.dataset.wired) return group;
+    group.dataset.wired = "1";
+    const all = group.querySelector("[data-all]"), boxes = () => [...group.querySelectorAll("[data-server]")];
+    // none ticked without «All»: the server would read "" as all of them, so the form does not send it
+    const sync = () => {
+      for (const b of boxes()) { b.disabled = all.checked; if (all.checked) b.checked = false; }
+      all.setCustomValidity(!all.checked && !boxes().some((b) => b.checked) ? group.dataset.none || "" : "");
+    };
+    all.addEventListener("change", sync);
+    group.addEventListener("change", (event) => { if (event.target !== all) sync(); });
+    Object.defineProperty(group, "value", {
+      get: () => (all.checked ? "" : boxes().filter((b) => b.checked).map((b) => b.value).join(", ")),
+      set: (text) => {
+        const names = String(text || "").split(",").map((n) => n.trim()).filter(Boolean);
+        // a box added for a name of another token goes with it
+        for (const b of group.querySelectorAll("[data-extra]")) b.remove();
+        for (const name of names) if (!boxes().some((b) => b.value === name)) {
+          const label = document.createElement("label"), box = document.createElement("input");
+          label.dataset.extra = "";
+          box.type = "checkbox"; box.dataset.server = ""; box.value = name;
+          label.append(box, " ", name);
+          group.append(label);
+        }
+        all.checked = !names.length;
+        for (const b of boxes()) b.checked = names.includes(b.value);
+        sync();
+      },
+    });
+    sync();
+    return group;
+  };
+  document.addEventListener("DOMContentLoaded", () => { for (const g of document.querySelectorAll(".server-boxes")) window.omniaServerBoxes(g); });
+  window.omniaJson = (resp) => (resp ? resp.json().catch(() => ({})) : Promise.resolve({}));
+  // the words of an error caught around a fetch: the network's fall said as above, not as the browser says it
+  window.omniaErrorText = (e) => (e && e.name === "TypeError" && /fetch|network|load failed/i.test(e.message || "")
+    ? F.network : String((e && e.message) || e));
+})();
 // the page's own dialogs instead of the browser's (alert, confirm, prompt): a
 // message, a question, a text to write, and the name typed to confirm what
 // cannot be undone (its button stays off until the name is written as it
@@ -1253,7 +1336,9 @@ window.omniaMarked = (name, text, className = "") => {
     cancel.title = {{ _("Closes without changing anything") | tojson }};
     done = resolve;
     dialog.showModal();
-    if (writing) { input.focus(); input.select(); } else (name ? input : go).focus();
+    // what deletes or stops, with no name to type, starts on Cancel: a key held or pressed twice never confirms it
+    // unread (ACC-01); the order of the buttons stays the contract's (UX-017 §5.5)
+    if (writing) { input.focus(); input.select(); } else (name ? input : labels.danger && labels.cancel ? cancel : go).focus();
   });
   // a message (what alert did): resolves when it is closed
   window.omniaSay = (message) => open(String(message), {go: {{ _("Close") | tojson }}, goTitle: {{ _("Closes this message") | tojson }}});
@@ -1410,7 +1495,8 @@ window.omniaMarked = (name, text, className = "") => {
              stillOne: {{ _("1 thing already read is still to look at") | tojson }},
              stillMany: {{ _("{n} things already read are still to look at") | tojson }},
              critical: {{ _("critical") | tojson }}, warning: {{ _("to look at") | tojson }},
-             open: {{ _("Opens the page where this is fixed") | tojson }}, unread: {{ _("The bell cannot be read now") | tojson }}};
+             open: {{ _("Opens the page where this is fixed") | tojson }}, unread: {{ _("The bell cannot be read now") | tojson }},
+             fresh: {{ _("new") | tojson }}, withCritical: {{ _("{text}, something critical among them") | tojson }}};
   const fill = (text, values) => text.replace(/\{(\w+)\}/g, (m, k) => (k in values ? values[k] : m));
   let data = null;
   function draw() {
@@ -1418,7 +1504,8 @@ window.omniaMarked = (name, text, className = "") => {
     count.hidden = !data.count;
     count.textContent = data.count > 99 ? "99+" : String(data.count);
     count.classList.toggle("critical", fresh.some((i) => i.level === "critical"));
-    button.setAttribute("aria-label", data.count ? (data.count === 1 ? B.newOne : fill(B.newMany, {n: data.count})) : button.title);
+    const said = data.count ? (data.count === 1 ? B.newOne : fill(B.newMany, {n: data.count})) : button.title;
+    button.setAttribute("aria-label", fresh.some((i) => i.level === "critical") ? fill(B.withCritical, {text: said}) : said);
     even.hidden = data.count > 0;
     read.hidden = !data.count;
     list.replaceChildren(...items.map((i) => {
@@ -1430,7 +1517,9 @@ window.omniaMarked = (name, text, className = "") => {
       const mark = document.createElement("span");
       mark.className = "mark " + i.level;
       mark.title = i.level === "critical" ? B.critical : B.warning;
-      mark.append(window.omniaIcon(i.level === "critical" ? "octagon-alert" : "triangle-alert"));
+      // the icon is the level's only bearer: it says it (SHL-08); a new one says so too, the dot and the bold do not
+      mark.append(window.omniaIcon(i.level === "critical" ? "octagon-alert" : "triangle-alert", 16, mark.title));
+      if (i.new) { const word = document.createElement("span"); word.className = "visually-hidden"; word.textContent = B.fresh + ": "; mark.append(word); }
       const body = document.createElement(i.page ? "a" : "span");
       if (i.page) { body.href = i.page; body.title = B.open; }
       body.textContent = i.text;
@@ -1453,10 +1542,13 @@ window.omniaMarked = (name, text, className = "") => {
   async function load() {
     try {
       const resp = await fetch("/api/bell", {headers: {Accept: "application/json"}});
-      if (!resp.ok) return;
+      if (!resp.ok) throw new Error(String(resp.status));
       data = await resp.json();
       draw();
-    } catch (e) { /* the next minute asks again */ }
+    } catch (e) {
+      // said in the foot, as Mark as read says it (SHL-12); the next minute asks again
+      if (!data) foot.replaceChildren(B.unread + " · ", map);
+    }
   }
   const show = (open) => { panel.hidden = !open; button.setAttribute("aria-expanded", String(open)); };
   button.addEventListener("click", (event) => { event.stopPropagation(); show(panel.hidden); if (!panel.hidden && !data) load(); });
@@ -1474,7 +1566,7 @@ window.omniaMarked = (name, text, className = "") => {
   setInterval(() => { if (!document.hidden) load(); }, 60000);
 })();
 </script>{% endif %}
-<main>
+<main id="main" tabindex="-1">
 {# a machine in agent mode (AD-017 §17.3): its own pages are its reserve, said to the people of the machine who log in
    here; never on a page drawn by a central panel, never to a customer #}
 {% if managed_from and not drawn_here %}<div class="banner info" id="managed-from" role="status">{{ _("This machine is managed from {central}: these pages are its reserve, for when that panel cannot be reached.", central=managed_from if managed_from != "-" else _("a central panel")) }}</div>{% endif %}

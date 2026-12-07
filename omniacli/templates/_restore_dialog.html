@@ -12,9 +12,11 @@
     <p class="muted" style="margin-top: 0" id="restore-what"></p>
     <div id="restore-upload">
     <label><input type="radio" name="restore-source" value="" checked> <span id="restore-source-label">{{ _("A zip from this computer") }}</span></label>
-    <input type="file" id="restore-file" accept=".zip" style="display: block; margin: 4px 0 8px 24px">
+    <input type="file" id="restore-file" aria-labelledby="restore-source-label" accept=".zip" style="display: block; margin: 4px 0 8px 24px">
     </div>
     <p class="muted" id="restore-backup-first" hidden style="margin: 6px 0">{{ _("Before the restore a backup of the instance as it is now is made, automatically: it is in the list of its backups, to restore it if needed.") }}</p>
+    {# what the list of the backups is doing: being read, empty, unreadable (BKP-09) #}
+    <p class="muted" id="restore-backups-said" role="status" style="margin: 6px 0"></p>
     <div id="restore-backups" class="scroll" style="max-height: 35vh; margin: 6px 0"></div>
     {% for f in restore_fields %}
     {% if f.kind == "checkbox" %}
@@ -28,7 +30,7 @@
         <input type="text" id="restore-typed" autocomplete="off" class="mono" style="display: block; margin-top: 4px"></label>
     </div>
     <progress id="restore-progress" max="100" value="0" hidden style="width: 100%; margin-top: 10px"></progress>
-    <p id="restore-error" class="error"></p>
+    <p id="restore-error" class="error" role="alert"></p>
     <div class="actions">
       <button type="submit" class="danger" id="restore-go" title="{{ _('Drops the database and the files of this instance and loads the zip or the backup chosen above. It cannot be undone. It asks before: for a production you type the name of its database. Admins only.') }}">{{ _("Restore") }}</button>
       <button type="button" id="restore-cancel" title="{{ _('Closes without restoring anything. An upload that is going is interrupted and leaves no file.') }}">{{ _("Cancel") }}</button>
@@ -47,7 +49,8 @@
   const progress = document.getElementById("restore-progress");
   const go = document.getElementById("restore-go");
   const what = document.getElementById("restore-what");
-  let target = null, key = "", sending = null;
+  // closed: the dialog was closed (Cancel, its X or Esc) after it opened; a restore that was on its way stops
+  let target = null, key = "", sending = null, closed = false;
   const T = {
     title: {{ _("Restore into {key}") | tojson }}, choose: {{ _("Choose a zip, or one of the backups.") | tojson }},
     chooseBackup: {{ _("Choose one of the backups.") | tojson }},
@@ -59,7 +62,9 @@
     sqlText: {{ _("A plain SQL dump (pg_dump --format=plain) replaces only the database: the filestore stays as it is.") | tojson }},
     type: {{ _("Type {database} to go on.") | tojson }},
     drop: {{ _("Drop the database of {key} and load {backup} into it?") | tojson }},
-    error: {{ _("Error {status}") | tojson }},
+    reading: {{ _("Reading the backups of {key}…") | tojson }},
+    none: {{ _("{key} has no backup yet: make one with Back up now, then restore it from here") | tojson }},
+    noneUpload: {{ _("{key} has no backup yet: choose a zip from this computer, or make one with Back up now") | tojson }},
   };
   const isDump = (name) => !name.toLowerCase().endsWith(".zip");
   // one way to write a size in the instance's page (base.html)
@@ -67,8 +72,14 @@
 
   async function load() {
     list.replaceChildren();
+    const said = document.getElementById("restore-backups-said");
+    said.textContent = T.reading.replace("{key}", key);
     const resp = await fetch(target.backups, {headers: {Accept: "application/json"}}).catch(() => null);
-    const files = resp && resp.ok ? await resp.json() : [];
+    const data = await omniaJson(resp);
+    const files = resp && resp.ok && Array.isArray(data) ? data : [];
+    said.textContent = !resp || !resp.ok ? "" : files.length ? "" : (target.upload ? T.noneUpload : T.none).replace("{key}", key);
+    // a list that cannot be read is an error of the dialog, said at once, not at Restore
+    if (!resp || !resp.ok) errorBox.textContent = omniaFailText(resp, data);
     for (const f of files) {
       const label = document.createElement("label");
       label.style.display = "block";
@@ -91,7 +102,9 @@
                                                      progress: (p) => { progress.value = p; }});
     return (await sending).file;
   }
-  document.getElementById("restore-cancel").onclick = () => { if (sending) sending.abort(); dialog.close(); };
+  document.getElementById("restore-cancel").onclick = () => dialog.close();
+  // Cancel, the X and Esc all close the dialog: an upload going is interrupted, and no restore starts after it (BKP-01)
+  dialog.addEventListener("close", () => { closed = true; if (sending) sending.abort(); });
   // the dialog for target (a button's data-restore-file) of the instance key; pick: the backup chosen at
   // its opening (Deploys: the backup of then, _deploys.html)
   window.omniaRestoreOpen = (chosen, instanceKey, pick) => {
@@ -111,7 +124,7 @@
       // starts unticked there (a customer restoring their own Odoo would stop its crons)
       const neutral = document.querySelector('[data-restore-option="neutralize"]');
       if (neutral && /\/production\//.test(String(target.url || ""))) neutral.checked = false;
-      errorBox.textContent = ""; progress.hidden = true; go.disabled = false;
+      errorBox.textContent = ""; progress.hidden = true; go.disabled = false; closed = false;
       dialog.showModal();
       load().then(() => {
         const radio = pick ? [...list.querySelectorAll("input[name=restore-source]")].find((r) => r.value === pick) : null;
@@ -143,15 +156,16 @@
         progress.hidden = false; progress.value = 0;
         backup = await upload(file);
       }
+      if (closed) return;
       const resp = await fetch(target.url, {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...body, backup}),
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || data.detail || T.error.replace("{status}", resp.status));
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       location.href = "{{ prefix }}/jobs/" + data.job;
     } catch (e) {
-      errorBox.textContent = e.message; go.disabled = false; progress.hidden = true;
-      await load();
+      errorBox.textContent = omniaErrorText(e); go.disabled = false; progress.hidden = true;
+      if (!closed) await load();
     } finally { sending = null; }
   });
 })();

@@ -244,7 +244,7 @@ async def test_log_in_as_row_by_row(workspaces, client, env, monkeypatch):  # no
     assert re.findall(r'data-menu="(\w+)"', section)[:2] == ["login_as", "logs"]
     # the Instances list: the cell of the two actions, hidden on a phone, the dialog there
     page = (await client.get("/instances", headers={"Authorization": AUTH})).text
-    assert 'id="login-as-dialog"' in page and "function actionsCell" in page and 'class="hide-sm"></th>' in page
+    assert 'id="login-as-dialog"' in page and "function actionsCell" in page and 'class="hide-sm"><span class="visually-hidden">Actions</span></th>' in page
 
 
 @pytest.mark.usefixtures("local_remotes")

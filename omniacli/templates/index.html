@@ -1,5 +1,7 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {% extends "base.html" %}
+{# the tab says which machine, as the heading does: two machines open are told apart (SHL-11) #}
+{% block title %}{% set tab_name = prefix.rsplit("/", 1)[1] if prefix.startswith("/links/") else "" %}{{ tab_name or (_("This machine") if machine else _("Instances")) }} · {{ brand.name }}{% endblock %}
 {% block content %}
 {% from "_icons.html" import icon, runner %}
 {% from "_load.html" import machine_row with context %}
@@ -45,7 +47,7 @@
   </div>
   <div class="actions">
     {% if linked_name and is_admin %}<button type="button" id="link-rename" data-name="{{ linked_name }}"
-      title="{{ _('The name this server has here: in its address, in the list of servers, in the copies made from it') }}">{{ _("Rename") }}</button>{% endif %}
+      title="{{ _('The name this server has here: in its address, in the list of servers, in the copies made from it') }}">{{ _("Rename…") }}</button>{% endif %}
     {# OmniaCLI's own update (README, Update OmniaCLI): shown once the machine says a newer version is published,
        or a version before is kept #}
     {% if machine and is_admin %}<button type="button" id="omniacli-update-open" hidden
@@ -73,12 +75,13 @@
   // the name is this OmniaCLI's (its links), not the server's: asked of the root, not through the link
   document.getElementById("link-rename").addEventListener("click", async (event) => {
     const button = event.currentTarget, name = button.dataset.name;
-    const given = await omniaWrite({{ _("The new name of {name} (letters, digits and . _ -):") | tojson }}.replace("{name}", name), name, button.textContent.trim());
+    const given = await omniaWrite({{ _("The new name of {name} (letters, digits and . _ -):") | tojson }}.replace("{name}", name), name, button.textContent.trim().replace(/…$/, ""));
     if (!given || given.trim() === name) return;
     const resp = await fetch("/api/links/rename", {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
-                                                 body: JSON.stringify({name, new_name: given.trim()})});
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { omniaSay(data.error || data.detail || resp.status); return; }
+                                                 body: JSON.stringify({name, new_name: given.trim()})}).catch(() => null);
+    const data = await omniaJson(resp);
+    // a sentence with its remedy, not a bare «409» (SRV-08)
+    if (!resp || !resp.ok) { omniaSay(omniaFailText(resp, data)); return; }
     // its SSH tunnel opens again under the new name: a few seconds
     const next = `/links/${encodeURIComponent(data.name)}/`;
     for (let i = 0; i < 20; i++) {
@@ -186,7 +189,7 @@
     <h3 class="chart-title">{{ _("Network, per second") }} <span class="muted" style="font-weight: var(--fw-regular)"><span class="key s1"></span>{{ _("received") }}<span class="key s2"></span>{{ _("sent") }}</span></h3>
     <div class="chart-box"><svg class="chart" data-chart="net" role="img" aria-label="{{ _("Network traffic of this machine over the last hour") }}"></svg><div class="chart-tip" hidden></div></div>
     <h3 class="chart-title">{{ _("Disks, free space") }}</h3>
-    <div class="disk-list"><span class="muted">{{ _("Loading…") }}</span></div>
+    <div class="disk-list"><span class="muted" data-skeleton="2">{{ _("Reading the disks…") }}</span></div>
     </div>
     <div class="history-view" hidden>
     <div class="tiles tiles-4">
@@ -232,7 +235,7 @@
     <h3 class="chart-title">{{ _("Network, per second") }} <span class="muted" style="font-weight: var(--fw-regular)"><span class="key s1"></span>{{ _("received") }}<span class="key s2"></span>{{ _("sent") }}</span></h3>
     <div class="chart-box"><svg class="chart" data-chart="net" role="img" aria-label="{{ _("Network traffic of workspace {name} over the last hour", name=name) }}"></svg><div class="chart-tip" hidden></div></div>
     <h3 class="chart-title">{{ _("Disk") }}</h3>
-    <div class="ws-disk"><span class="muted">{{ _("Loading…") }}</span></div>
+    <div class="ws-disk"><span class="muted" data-skeleton="1">{{ _("Reading the disk…") }}</span></div>
   </section>
   {% endfor %}
 </div>
@@ -469,7 +472,8 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
     close.onclick = () => box.remove();
     box.append(body, close);
     document.getElementById("toasts").appendChild(box);
-    setTimeout(() => { box.classList.add("toast-out"); setTimeout(() => box.remove(), 600); }, ok ? 10000 : 30000);
+    // a failure stays until its X is pressed: the job of a linked machine has no row here to tell it later (SRV-02)
+    if (ok) setTimeout(() => { box.classList.add("toast-out"); setTimeout(() => box.remove(), 600); }, 10000);
   }
 
   async function check(link) {

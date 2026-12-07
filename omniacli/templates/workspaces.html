@@ -1,7 +1,8 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {% from "_icons.html" import dialog_x, icon with context %}
 {% extends "base.html" %}
-{% block title %}{{ _("Workspaces") }} · {{ brand.name }}{% endblock %}
+{% set editing = request.query_params.get("edit", "") if form and request else "" %}
+{% block title %}{% if form %}{{ _("Limits and disk · {name}", name=editing) if editing else _("New workspace") }}{% else %}{{ _("Workspaces") }}{% endif %} · {{ brand.name }}{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
 {% if form %}{{ crumbs([(_("Workspaces"), "/workspaces"), (_("Limits and disk"), None)]) }}{% endif %}
 {% endblock %}
@@ -13,10 +14,10 @@
 {# the form of the machine for one workspace (?edit=<name>) or a new one (?new): its limits, disk, domain,
    servers and users; the machine's admins only #}
 <div class="page-head">
-  <div><h1>{{ _("Workspaces") }}</h1>
+  <div><h1>{{ _("Limits and disk · {name}", name=editing) if editing else _("New workspace") }}</h1>
     <p>{{ _("The customers' closed parts of this machine: their servers, their users, their limits and disk.") }}</p></div>
 </div>
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 {% if storage_error %}<div class="banner">{{ _("No workspace can be used: {error}, in {file} (root's); then, as root, {command}.", error=tr(storage_error), file=system_config, command="dpkg-reconfigure omniacli") }}</div>{% endif %}
 <div id="edit-view">
   <p><a href="{{ prefix }}/workspaces" title="{{ _('Back to the list of the workspaces: what was changed here and not saved is lost') }}">{{ icon("arrow-left") }} {{ _("All workspaces") }}</a></p>
@@ -26,16 +27,17 @@
 {% set limit_labels = {"disk_gb": _("Disk, GB"), "cpus": _("CPUs"), "memory_gb": _("Memory, GB"), "instances": _("Instances")} %}
 <template id="ws-template">
   <fieldset class="group-box">
-    <legend><input type="text" class="name mono" placeholder="{{ _('name: a-z 0-9 -') }}" aria-label="{{ _('Workspace name') }}"></legend>
     <div class="form-grid">
-      <label>{{ _("Label") }}</label>
-      <input type="text" class="label" placeholder="ACME S.p.A." aria-label="{{ _('Label') }}">
-      <label>{{ _("Domain") }}</label>
-      <input type="text" class="domain mono" placeholder="{{ _('acme.example.com (test: test.acme.example.com)') }}" aria-label="{{ _('Domain') }}">
-      <label>{{ _("Storage") }}</label>
+      <label for="ws-name">{{ _("Name") }}</label>
+      <input type="text" id="ws-name" class="name mono" placeholder="{{ _('name: a-z 0-9 -') }}">
+      <label for="ws-label">{{ _("Label") }}</label>
+      <input type="text" id="ws-label" class="label" placeholder="ACME S.p.A.">
+      <label for="ws-domain">{{ _("Domain") }}</label>
+      <input type="text" id="ws-domain" class="domain mono" placeholder="{{ _('acme.example.com (test: test.acme.example.com)') }}">
+      <label for="ws-storage">{{ _("Storage") }}</label>
       <div>
-      {% if storage_roots %}<select class="storage" aria-label="{{ _('Storage') }}">{% for r, folder in storage_roots.items() %}<option value="{{ r }}">{{ r }} ({{ folder }})</option>{% endfor %}</select>
-      {% else %}<input type="text" class="storage mono" placeholder="{{ _('no workspaces.storage in the main configuration') }}" disabled aria-label="{{ _('Storage') }}">{% endif %}
+      {% if storage_roots %}<select id="ws-storage" class="storage">{% for r, folder in storage_roots.items() %}<option value="{{ r }}">{{ r }} ({{ folder }})</option>{% endfor %}</select>
+      {% else %}<input type="text" id="ws-storage" class="storage mono" placeholder="{{ _('no workspaces.storage in the main configuration') }}" disabled>{% endif %}
       <details class="muted" style="margin-top: 4px"><summary title="{{ _('The steps to do as root to offer another disk here, or to move a storage to a new disk') }}">{{ _("Add a storage (another real disk)") }}</summary>
         <ol style="margin: 4px 0; padding-left: 20px">
           <li>{{ _("As root, make on the disk a folder of root's that nobody else may write (letters, digits and . _ -, no symbolic link). The folders above it may be anyone's: OmniaCLI binds it on a path of root's and checks at every boot that it is still the same folder:") }}
@@ -50,22 +52,22 @@
         </ol>
       </details>
       </div>
-      {% for key in limits %}<label>{{ limit_labels.get(key, key) }}</label>
-      <input type="number" min="0" step="any" class="limit mono" data-limit="{{ key }}" placeholder="{{ _('no limit') }}" aria-label="{{ limit_labels.get(key, key) }}">{% endfor %}
-      <label>{{ _("Room on the real disk") }}</label>
+      {% for key in limits %}<label for="ws-limit-{{ key }}">{{ limit_labels.get(key, key) }}</label>
+      <input type="number" min="0" step="any" id="ws-limit-{{ key }}" class="limit mono" data-limit="{{ key }}" placeholder="{{ _('no limit') }}">{% endfor %}
+      <span class="form-label">{{ _("Room on the real disk") }}</span>
       <div><div class="real-disk"></div><span class="space muted">{{ _("reading the room of the disks…") }}</span><br>
         <label><input type="checkbox" class="force-disk"> {{ _("force: promise more than the disk has room for (the disk must still fit in what is free now)") }}</label></div>
-      <label>{{ _("Servers, one per line") }}</label>
-      <textarea class="servers mono" rows="3" aria-label="{{ _('Servers') }}"></textarea>
-      <label>{{ _("Users, one per line: name role") }}</label>
-      <textarea class="members mono" rows="3" placeholder="mario admin" aria-label="{{ _('Users') }}"></textarea>
-      <label>{{ _("Bounds of the Odoo parameters, one per line: name min max (empty: the template's)") }}</label>
-      <textarea class="bounds mono" rows="2" placeholder="workers 0 16" aria-label="{{ _('Bounds of the Odoo parameters') }}"></textarea>
+      <span class="form-label" id="ws-servers-label">{{ _("Servers") }}</span>
+      <div class="servers" role="group" aria-labelledby="ws-servers-label"></div>
+      <span class="form-label">{{ _("Users") }}</span>
+      <p class="muted users-said" style="margin: 0">{{ _("The users of a workspace and their roles are managed on its page, tab Users.") }}</p>
+      <label for="ws-bounds">{{ _("Bounds of the Odoo parameters, one per line: name min max (empty: the template's)") }}</label>
+      <textarea id="ws-bounds" class="bounds mono" rows="2" placeholder="workers 0 16"></textarea>
     </div>
     <div class="actions" style="margin: 8px 0 0">
       <button type="button" class="save primary" title="{{ _('Saves the workspace as the form holds it and goes back to the list. A changed domain, CPU or memory limit is applied to its instances by a job. A disk larger than the room left is refused unless forced.') }}">{{ _("Save") }}</button>
       <a class="button users-link" title="{{ _('Opens the page of this workspace, where its users and their roles are managed. What was changed here and not saved is lost.') }}">{{ _("Users of the workspace") }}</a>
-      <button type="button" class="danger remove" title="{{ _('Deletes this workspace: its servers stay, its users of role workspace no longer see them. Its disk goes too when it is empty and no instance of its own is left. It asks before.') }}">{{ _("Delete") }}</button>
+      <button type="button" class="danger remove" title="{{ _('Deletes this workspace: its servers stay, its users of role workspace no longer see them. Its disk goes too when it is empty and no instance of its own is left. It asks its name before.') }}">{{ _("Delete…") }}</button>
     </div>
   </fieldset>
 </template>
@@ -73,15 +75,13 @@
 (function () {
   const list = document.getElementById("workspaces"), template = document.getElementById("ws-template");
   const errorBox = document.getElementById("error");
-  const errorText = (status) => {{ _("Error {status}") | tojson }}.replace("{status}", status);
   async function post(url, body) {
     errorBox.hidden = true;
     const resp = await fetch("{{ prefix }}/api/workspaces/" + url, {method: "POST",
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      errorBox.textContent = data.error || data.detail || errorText(resp.status);
-      errorBox.hidden = false;
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).catch(() => null);
+    const data = await omniaJson(resp);
+    if (!resp || !resp.ok) {
+      omniaFailShow(errorBox, resp, data);
       window.scrollTo(0, 0);
       return null;
     }
@@ -91,8 +91,8 @@
   const gb = (bytes) => (bytes / 1073741824).toFixed(1) + " GB";
   const space = fetch("{{ prefix }}/api/workspaces/space").then(async (resp) => {
     const data = await resp.json().catch(() => ({}));
-    return resp.ok ? data : {error: data.error || data.detail || errorText(resp.status)};
-  }).catch((e) => ({error: String(e)}));
+    return resp.ok ? data : {error: omniaFailText(resp, data)};
+  }).catch((e) => ({error: omniaErrorText(e)}));
   async function showSpace(box, name) {
     const out = box.querySelector(".space"), storage = box.querySelector(".storage");
     const disk = box.querySelector('.limit[data-limit="disk_gb"]');
@@ -138,19 +138,23 @@
       box.insertBefore(warn, box.querySelector(".form-grid"));
     }
     for (const input of box.querySelectorAll(".limit")) input.value = (ws.limits || {})[input.dataset.limit] ?? "";
-    field("servers").value = (ws.servers || []).join("\n");
-    field("members").value = Object.entries(ws.members || {}).map(([n, r]) => `${n} ${r}`).join("\n");
+    // the servers of this machine, and those of the workspace placed elsewhere (AD-014), as boxes
+    for (const name of [...new Set([...SERVERS, ...(ws.servers || [])])].sort()) {
+      const label = document.createElement("label"), box = document.createElement("input");
+      label.style.display = "flex";
+      box.type = "checkbox"; box.value = name; box.checked = (ws.servers || []).includes(name);
+      label.append(box, " ", name);
+      field("servers").append(label);
+    }
+    if (!field("servers").children.length) field("servers").textContent = {{ _("No server on this machine yet") | tojson }};
     field("bounds").value = Object.entries(ws.parameter_bounds || {}).map(([n, [a, b]]) => `${n} ${a} ${b}`).join("\n");
     if (isNew) field("users-link").remove(); else field("users-link").href = "{{ prefix }}/workspaces/" + encodeURIComponent(ws.name);
     field("storage").addEventListener("change", refresh);
     box.querySelector('.limit[data-limit="disk_gb"]').addEventListener("input", refresh);
     refresh();
     field("save").onclick = async () => {
-      const members = {};
-      for (const line of field("members").value.split("\n").map((l) => l.trim()).filter(Boolean)) {
-        const [name, role] = line.split(/\s+/);
-        members[name] = role || "user";
-      }
+      // the users are the workspace page's: sent as they are
+      const members = {...(ws.members || {})};
       const limits = {};
       for (const input of box.querySelectorAll(".limit")) if (input.value !== "") limits[input.dataset.limit] = input.value;
       const parameter_bounds = {};
@@ -162,20 +166,25 @@
       const body = {name: field("name").value.trim(), new: isNew, label: field("label").value.trim(),
                     domain: field("domain").value.trim(), storage, limits, members, parameter_bounds,
                     force_disk: field("force-disk").checked,
-                    servers: field("servers").value.split("\n").map((l) => l.trim()).filter(Boolean)};
+                    servers: [...field("servers").querySelectorAll("input:checked")].map((b) => b.value)};
       if (await post("save", body)) location.href = "{{ prefix }}/workspaces";
     };
     // on a new workspace nothing is there to delete: the button only leaves the form
-    if (isNew) field("remove").title = {{ _("Leaves this form and goes back to the list: no workspace is created.") | tojson }};
+    if (isNew) {
+      field("remove").title = {{ _("Leaves this form and goes back to the list: no workspace is created.") | tojson }};
+      field("remove").textContent = {{ _("Cancel") | tojson }};
+      field("remove").classList.remove("danger");
+    }
     field("remove").onclick = async () => {
       if (isNew) { location.href = "{{ prefix }}/workspaces"; return; }
-      if (!await omniaAsk({{ _("Delete workspace {name}? Its servers stay; its users no longer see them.") | tojson }}.replace("{name}", ws.name), {{ _("Delete") | tojson }}, {danger: true})) return;
+      if (!await omniaTypeName({{ _("Delete workspace {name}? Its servers stay; its users no longer see them. Type its name to confirm.") | tojson }}.replace("{name}", ws.name),
+                               ws.name, {{ _("Delete") | tojson }}, field("remove").title)) return;
       if (await post("delete", {name: ws.name})) location.href = "{{ prefix }}/workspaces";
     };
     list.appendChild(box);
     return box;
   }
-  const all = {{ workspaces | tojson }};
+  const all = {{ workspaces | tojson }}, SERVERS = {{ (servers or []) | tojson }};
   const params = new URLSearchParams(location.search);
   const editing = all.find((w) => w.name === params.get("edit"));
   if (editing) addWorkspace(editing, false);
@@ -411,7 +420,7 @@
     whereTitle: {{ _("Makes the new workspace on {name}") | tojson }},
     loginAs: {{ _("Log in as…") | tojson }}, openOdoo: {{ _("Open") | tojson }},
     openOdooTitle: {{ _("Opens {url} in a new tab") | tojson }},
-    error: {{ _("Error {status}") | tojson }}, noAnswer: {{ _("No answer.") | tojson }},
+    noAnswer: {{ _("No answer.") | tojson }},
   };
   const el = (tag, attrs, ...children) => {
     const node = document.createElement(tag);
@@ -588,7 +597,7 @@
     try {
       const resp = await fetch(`${base}/api/workspaces/${encodeURIComponent(ws.name)}/load?since=${since}&disk=${first ? 1 : 0}`, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || data.detail || fill(T.error, {status: resp.status}));
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       const p = (data.points || []).slice(-1)[0];
       const lim = data.limits || {};
       const parts = [];
@@ -847,7 +856,7 @@
     try {
       const resp = await fetch(url, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || data.detail || fill(T.error, {status: resp.status}));
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       found[m.key] = m.link ? data : {...data};
       return true;
     } catch (e) {
@@ -873,7 +882,6 @@
 {% if storage_roots %}
 <script>
 (function () {
-  const errorText = (status) => {{ _("Error {status}") | tojson }}.replace("{status}", status);
   const table = document.getElementById("templates");
   // what the templates' buttons refuse is said beside them: the banner is out of sight, above
   const templatesError = document.getElementById("templates-error");
@@ -881,7 +889,7 @@
     templatesError.textContent = "";
     const resp = await fetch("{{ prefix }}/api/templates/available", {headers: {Accept: "application/json"}});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { templatesError.textContent = data.error || data.detail || errorText(resp.status); return; }
+    if (!resp.ok) { templatesError.textContent = omniaFailText(resp, data); return; }
     for (const t of data.templates) {
       let row = table.querySelector(`tr[data-template="${CSS.escape(t.name)}"]`);
       if (!row) {
@@ -905,7 +913,7 @@
           templatesError.textContent = "";
           const r = await fetch(`{{ prefix }}/api/templates/${encodeURIComponent(t.name)}/install`, {method: "POST", headers: {Accept: "application/json"}});
           const d = await r.json().catch(() => ({}));
-          if (!r.ok) { templatesError.textContent = d.error || d.detail || errorText(r.status); return; }
+          if (!r.ok) { templatesError.textContent = omniaFailText(r, d); return; }
           location.href = "{{ prefix }}/jobs/" + d.job;
         };
         cell.appendChild(button);

@@ -35,7 +35,7 @@
 <div class="note-box warn" id="no-default">{{ _("No default destination: the backups of the {count} productions of this server that choose none stay here only. If the server stops, they stop with it.", count=productions.following if productions is defined else 0) }}
   {% if not rows | selectattr("workspace", "equalto", "") | list %}<a href="#" id="dest-new-link" title="{{ _('Opens the form of a new destination of this machine: nothing is created until you save there') }}">+ {{ _("New destination") }}</a>{% endif %}</div>
 {% endif %}
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 <div id="key-box" class="banner info" hidden>
   <p style="margin-top: 0"><strong>{{ _("The key of") }} <span id="key-name"></span>.</strong>
     {{ _("Keep it somewhere else too (a password manager): without it, the copies cannot be read back on another machine.") }}</p>
@@ -81,7 +81,7 @@
     <details id="d-key-row" style="margin-top: 8px"><summary title="{{ _('For a folder that already holds copies made by another OmniaCLI: type its key here to read them again') }}">{{ _("A key of before") }}</summary>
       <p class="muted" style="font-size: var(--fs-14); line-height: var(--lh-20);">{{ _("To read again the copies another OmniaCLI made there, give its key; empty: a new one.") }}</p>
       <input type="text" id="d-key" class="mono" placeholder="opk1-…"></details>
-    <p class="error" id="d-error"></p>
+    <p class="error" id="d-error" role="alert"></p>
     <div class="actions" style="justify-content: flex-end">
       <button type="button" id="d-cancel" title="{{ _('Closes without changing anything') }}">{{ _("Cancel") }}</button>
       <button type="submit" class="primary" id="d-save" title="{{ _('Saves the destination. A new one gets its own key, shown right after: keep it somewhere else too. No backup goes there until an instance chooses it in its automatic backups.') }}">{{ _("Save") }}</button>
@@ -102,7 +102,7 @@
       <pre class="copyable key-box mono" id="df-key-text" hidden></pre>
       <label><input type="checkbox" id="df-saved" disabled> {{ _("I saved the key out of here") }}</label>
     </div>
-    <p class="error" id="df-error"></p>
+    <p class="error" id="df-error" role="alert"></p>
     <div class="actions" style="justify-content: flex-end">
       <button type="button" id="df-cancel" title="{{ _('Closes without changing anything') }}">{{ _("Cancel") }}</button>
       <button type="submit" class="primary" id="df-go" title="{{ _('From the next backup the productions that follow the default copy to this destination') }}">{{ _("Make it the default") }}</button>

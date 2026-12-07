@@ -21,7 +21,7 @@
       <button type="button" role="tab" data-kind="portal" aria-selected="false" title="{{ _('The users of the portal: customers and suppliers who see their documents') }}"></button>
     </div>
     <div id="login-as-users" class="scroll" style="max-height: 45vh; overflow-y: auto; margin: 8px 0"></div>
-    <p id="login-as-error" class="error"></p>
+    <p id="login-as-error" class="error" role="alert"></p>
     <div id="login-as-nginx" class="actions" hidden style="justify-content: flex-start">
       <button type="button" class="primary" id="login-as-nginx-add" title="{{ _('Adds one line to the nginx site of the name of this instance, so that Log in as reaches OmniaCLI, then checks nginx and reloads it: a job. It asks before, and the file of before is kept.') }}">{{ _("Let nginx pass it") }}</button>
       <span class="muted" style="font-size: var(--fs-14); line-height: var(--lh-20);">{{ _("One line in the site of that name (the file before kept), nginx -t, a reload; undone with workspace-helper login-path remove.") }}</span>

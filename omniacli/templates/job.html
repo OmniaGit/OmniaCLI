@@ -92,6 +92,10 @@
     </svg>
     <span class="job-state-text">{{ texts.get(job.status, texts.failed) if job.status in ("interrupted", "stopped") else texts.failed }}</span>
   </div>
+  {# the state cannot be read (BKP-03): said while it lasts, so the page does not look as if it still followed the job #}
+  <p class="warn-line" id="job-unreachable" hidden></p>
+  {# the step the job is on, said when it changes: the figures of the steps are not read aloud every second (BKP-04) #}
+  <p class="visually-hidden" id="job-step-said"></p>
 </div>
 {# the steps of a job that has them (result.progress: a copy from a link, a backup for
    a puller),
@@ -137,7 +141,7 @@
   @keyframes step-flow-down { from { background-position: 0 0; } to { background-position: 0 12px; } }
 }
 </style>
-<div class="steps" id="steps" hidden aria-live="polite"></div>
+<div class="steps" id="steps" hidden></div>
 <section class="panel">
   <dl>
     <dt>{{ _("Status") }}</dt><dd class="status {{ job.outcome }}" id="status">{{ states.get(job.outcome, job.status) }}</dd>
@@ -159,15 +163,26 @@
   document.getElementById("finished").textContent = whenText({{ (job.finished or "") | tojson }});
   const SHIFT = window.clockShift({{ job.created | tojson }});
   const log = OmniaConsole.log(document.querySelector("#log .console-box"), OmniaConsole.jobLines(), 0);
-  let next = 0;
+  let next = 0, failures = 0, failingSince = null;
+  // after two failed reads in a row the page says since when it gets no news, and that it keeps asking (BKP-03)
+  function unreachable(failed) {
+    const line = document.getElementById("job-unreachable");
+    if (!failed) { failures = 0; failingSince = null; line.hidden = true; return; }
+    failingSince = failingSince || new Date();
+    if (++failures < 2) return;
+    line.textContent = {{ _("I cannot read the state of the job since {time}: I try again every 5 seconds") | tojson }}
+      .replace("{time}", failingSince.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}));
+    line.hidden = false;
+  }
   async function poll() {
     let data;
     try {
       const resp = await fetch("{{ prefix }}/api/jobs/{{ job.id }}?said=1&since=" + next);
-      if (resp.status === 403 || resp.status === 404) { unreadable(resp.status); return; }
+      if (resp.status === 403 || resp.status === 404) { unreachable(false); unreadable(resp.status); return; }
       if (!resp.ok) throw new Error(resp.status);
       data = await resp.json();
-    } catch (e) { setTimeout(poll, 5000); return; }
+    } catch (e) { unreachable(true); setTimeout(poll, 5000); return; }
+    unreachable(false);
     // each line's time is of this server's clock: said by the reader's, moved as it was the day the job started
     log.add(data.lines.map((line) => line.replace(/^\d{2}:\d{2}:\d{2}(?= )/, (t) => window.shiftedTime(t, SHIFT))));
     next = data.next;
@@ -234,6 +249,9 @@
         card.innerHTML = '<div class="step-head"><span class="step-mark"></span><span class="step-label"></span></div>'
           + '<div class="step-where muted"></div><div class="step-bar"><div></div></div><div class="step-figures"></div>';
         card.querySelector(".step-label").textContent = s.label;
+        const bar = card.querySelector(".step-bar");
+        bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-label", s.label);
+        bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
         card.querySelector(".step-where").textContent = s.where || "";
         box.appendChild(card);
       });
@@ -245,6 +263,9 @@
     // a new step: the runner and the step's marks move again for 5 s (D3: the motion says that something changed)
     if (box.dataset.step !== String(current)) {
       box.dataset.step = String(current);
+      const step = progress.steps[current];
+      if (step && !ended) document.getElementById("job-step-said").textContent =
+        {{ _("Step {n} of {count}: {step}") | tojson }}.replace("{n}", current + 1).replace("{count}", ids.length).replace("{step}", step.label);
       requestAnimationFrame(() => { window.omniaReplay(box); window.omniaReplay(document.getElementById("job-state")); });
     }
     const now = Date.now();
@@ -267,21 +288,23 @@
         lastBytes = {done, t: now};
         bar.className = "step-bar" + (state === "active" ? (total ? " moving" : " unknown") : "");
         if (total) fill.style.width = Math.min(100, done / total * 100).toFixed(1) + "%";
+        if (total) bar.setAttribute("aria-valuenow", String(Math.floor(Math.min(100, done / total * 100))));
+        else bar.removeAttribute("aria-valuenow");
         const left = total && speed > 0 ? " · " + {{ _("{time} left") | tojson }}.replace("{time}", clock((total - done) / speed)) : "";
         figures.textContent = total
           ? `${sizeText(done)} / ${sizeText(total)} · ${Math.floor(done / total * 100)}% · ${sizeText(speed)}/s${left}`
           : `${sizeText(done)} · ${sizeText(speed)}/s`;
       } else if (state === "active") {
-        bar.className = "step-bar unknown";
+        bar.className = "step-bar unknown"; bar.removeAttribute("aria-valuenow");
         figures.textContent = clock(elapsed);
       } else if (state === "done") {
-        bar.className = "step-bar";
+        bar.className = "step-bar"; bar.setAttribute("aria-valuenow", "100");
         if (card.dataset.bytes && progress.total) figures.textContent = sizeText(progress.total);
         else if (stepSince[card.dataset.id] && !card.dataset.took) {
           card.dataset.took = "1"; figures.textContent = clock(elapsed);
         }
       } else if (state !== "failed") {
-        bar.className = "step-bar"; fill.style.width = "0";
+        bar.className = "step-bar"; fill.style.width = "0"; bar.setAttribute("aria-valuenow", "0");
       }
     });
     wires.forEach((wire, i) => {

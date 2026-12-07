@@ -14,7 +14,7 @@
     <p class="muted" id="pull-sub" style="margin-top: 0">{{ _("Ticked: the repositories with new commits.") }}</p>
     <div id="pull-rows"></div>
     <p class="muted" id="pull-note" hidden style="white-space: pre-line"></p>
-    <p class="error" id="pull-error"></p>
+    <p class="error" id="pull-error" role="alert"></p>
     <div class="actions">
       <button type="submit" name="chosen" value="1" id="pull-selected" title="{{ _('Does what the title says on the ticked repositories only, as a job: the others stay on the commit they have. Not available with none ticked.') }}">{{ icon("github") }}{{ _("Pull selected") }}</button>
       <button type="submit" id="pull-every" title="{{ _('Does what the title says on every repository of the instance and on its package, ticked or not, as a job.') }}">{{ icon("github") }}{{ _("Pull all") }}</button>

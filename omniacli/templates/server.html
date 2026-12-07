@@ -302,10 +302,10 @@ dialog.sd { --dialog-w: 560px; }
         <div class="more-title danger-title">{{ _("Replace the database") if from_link[inst.key] or restore_file[inst.key] else _("Danger") }}</div>
         {% if server_wide %}{% for group, found in server_buttons.items() %}{% for b in found %}{{ action_button(b, "disabled" if busy.values() | select | list else "", "danger") }}{% endfor %}{% endfor %}{% endif %}
         {% if from_link[inst.key] and from_link[inst.key].disabled %}
-        <span title="{{ tr(from_link[inst.key].disabled) }}"><button type="button" class="danger" disabled>{{ icon("download") }}{{ _("Copy from link") }}</button></span>
+        <span title="{{ tr(from_link[inst.key].disabled) }}"><button type="button" class="danger" disabled>{{ icon("download") }}{{ _("Copy from link…") }}</button></span>
         {% elif from_link[inst.key] %}
         <button type="button" class="danger" {{ off }} data-from-link='{{ from_link[inst.key] | tojson }}' data-key="{{ inst.key }}"
-                title="{{ _('Back up {label}, download it and restore it into {key}', label=from_link[inst.key].label, key=inst.key) }}">{{ icon("download") }}{{ _("Copy from link") }}</button>
+                title="{{ _('Back up {label}, download it and restore it into {key}', label=from_link[inst.key].label, key=inst.key) }}">{{ icon("download") }}{{ _("Copy from link…") }}</button>
         {% endif %}
         {% if restore_file[inst.key] and restore_file[inst.key].disabled %}
         {{ refused("restore", icon("backup") ~ _("Restore a backup…"), "danger") }}
@@ -629,10 +629,10 @@ dialog.sd { --dialog-w: 560px; }
     </form>
   </details>
   {% endif %}
-  <div class="backup-list"><p class="muted" data-skeleton="3">{{ _("Loading…") }}</p></div>
+  <div class="backup-list"><p class="muted" data-skeleton="3">{{ _("Reading the backups…") }}</p></div>
   <details class="remote-list" hidden>
     <summary title="{{ _('The copies of the backups kept in the destination: one can be brought back among the backups of this machine') }}">{{ _("Copies in") }} <span class="rl-name"></span> <span class="rl-count"></span></summary>
-    <div class="rl-body muted">{{ _("Loading…") }}</div>
+    <div class="rl-body muted">{{ _("Reading the copies…") }}</div>
   </details>
   {% if inst.role == "production" and stagings and stagings.workspace and inst.restart.type == "compose" and not is_staging %}
   {# the database as it was at a minute, in a new staging (UX-006: no words of PostgreSQL on the screen) #}
@@ -904,13 +904,14 @@ dialog.sd { --dialog-w: 560px; }
   <div class="scroll">
   <table class="addons-table">
     <tr><th scope="col">{{ _("Type") }}</th><th scope="col">{{ _("Repository") }}</th><th scope="col">{{ _("Branch") }}</th><th scope="col" class="hide-sm">{{ _("Last commit") }}</th>
-      <th scope="col" title="{{ _('Whether the branch has commits not brought here yet, asked of its remote when this tab opens: it only informs, a production is still updated by hand') }}">{{ _("State") }}</th><th scope="col"></th></tr>
+      <th scope="col" title="{{ _('Whether the branch has commits not brought here yet, asked of its remote when this tab opens: it only informs, a production is still updated by hand') }}">{{ _("State") }}</th><th scope="col"><span class="visually-hidden">{{ _("Actions") }}</span></th></tr>
     {% for repo in inst.repositories %}
     {% set rs = repo_status[inst.key][loop.index0] %}
     <tr data-repo="{{ repo.name }}">
       <td>Git</td>
       <td><span class="mono">{{ repo_urls.get(repo.name) or repo.name }}</span>
-        {% if repo_urls.get(repo.name, "").startswith("https://") %}<a href="{{ repo_urls[repo.name] }}" target="_blank" rel="noopener" title="{{ _('Opens the repository in a new tab') }}" aria-label="{{ _('Opens the repository in a new tab') }}">{{ icon("external-link") }}</a>{% endif %}</td>
+        {% if repo_urls.get(repo.name, "").startswith("https://") %}<a href="{{ repo_urls[repo.name] }}" target="_blank" rel="noopener" title="{{ _('Opens the repository in a new tab') }}" aria-label="{{ _('Opens the repository in a new tab') }}">{{ icon("external-link") }}</a>{% endif %}
+        {% if rs.error %}<br><span class="error show-sm">{{ tr(rs.error) }}</span>{% endif %}</td>
       {% set off_branch = not rs.error and rs.branch and rs.branch != repo.branch %}
       <td class="mono {{ 'error' if off_branch }}" {% if off_branch %}title="{{ _('expected {branch}', branch=repo.branch) }}"{% endif %}>{{ rs.branch if off_branch else repo.branch }}</td>
       <td class="hide-sm">{% if rs.error %}<span class="error">{{ tr(rs.error) }}</span>{% else %}<span class="mono">{{ rs.sha }}</span> <span class="muted">{{ rs.date }}</span>{% if rs.subject %}<br><span title="{{ rs.subject }}">{{ rs.subject | truncate(80, true, "…") }}</span>{% endif %}{% endif %}</td>
@@ -947,8 +948,8 @@ dialog.sd { --dialog-w: 560px; }
                                  {headers: {Accept: "application/json"}});
         const data = await resp.json().catch(() => ({}));
         if (resp.ok) rows = data.rows || [];
-        else why = data.error || data.detail || R.error.replace("{status}", resp.status);
-      } catch (e) { why = String(e && e.message || e); }
+        else why = omniaFailText(resp, data);
+      } catch (e) { why = omniaErrorText(e); }
       for (const cell of cells) {
         const row = rows && rows.find((r) => r.name === cell.dataset.repoState);
         const said = document.createElement("span"), when = document.createElement("span");
@@ -1142,7 +1143,7 @@ dialog.sd { --dialog-w: 560px; }
         <p class="muted" style="font-size: var(--fs-14); margin: 6px 0 0; line-height: var(--lh-20);">{{ _("The address and the secret go in the repository's webhook: GitHub, Settings › Webhooks, content type JSON; GitLab, Settings › Webhooks, Push events. A push on the branch of one of the instance's repositories then pulls it, updates the changed modules (a backup first when the instance asks it) and restarts.") }}</p>
         <p class="muted" style="font-size: var(--fs-14); margin: 6px 0 0; line-height: var(--lh-20);">{{ _("With a GitHub token in the git credentials (Webhooks: Read and write), OmniaCLI makes the webhook on GitHub itself when the CI is switched on, and takes it away when it is switched off: nothing to paste.") }}</p></details>
     </div>
-    <p class="error" id="dh-error"></p>
+    <p class="error" id="dh-error" role="alert"></p>
   </div>
   {% endif %}
   {% if can_act and inst.repositories and inst.restart.type == "compose" %}
@@ -1151,7 +1152,7 @@ dialog.sd { --dialog-w: 560px; }
     <label id="zd-label" title="{{ _('On: an update (Git pull and restart, a push, the auto update, Back to this deploy) starts a second Odoo on the new code and updates its changed modules while this one keeps serving, then sends nginx to it and stops this one once its requests end. When the update changes what the old code reads (a field, a model, a migration script), the normal update runs, and its job says why.') }}">
       <input type="checkbox" id="zd-enabled" style="width: auto"> <strong>{{ _("Update without stopping") }}</strong></label>
     <span class="muted" id="zd-state" style="margin-left: 8px"></span>
-    <p class="error" id="zd-error"></p>
+    <p class="error" id="zd-error" role="alert"></p>
   </div>
   {% endif %}
 </section>
@@ -2126,8 +2127,8 @@ dialog.sd { --dialog-w: 560px; }
         note.textContent = M.older; note.hidden = false;
         return;
       }
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || data.detail || resp.status);
+      const data = await omniaJson(resp);
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       drawVerdict(data);
       drawTiles(data);
       drawLoad(data);
@@ -2139,7 +2140,7 @@ dialog.sd { --dialog-w: 560px; }
       note.hidden = !note.textContent;
     } catch (e) {
       if (asked.signal.aborted) return;
-      note.textContent = fill(M.failed, {error: e.message}); note.hidden = false;
+      note.textContent = fill(M.failed, {error: omniaErrorText(e)}); note.hidden = false;
     } finally {
       if (busy !== asked) return;  // a newer read keeps the timer
       busy = null;
@@ -2267,13 +2268,13 @@ dialog.sd { --dialog-w: 560px; }
       const resp = await fetch(`${box.dataset.api}?period=${period}&path=${encodeURIComponent(path)}`,
                                {headers: {Accept: "application/json"}, signal: mine.signal});
       if (resp.status === 404) { line.textContent = P.older; body.hidden = true; return; }
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || data.detail || resp.status);
+      const data = await omniaJson(resp);
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       if (current !== path) return;
       draw(data);
     } catch (e) {
       if (mine.signal.aborted) return;
-      line.textContent = fill(P.failed, {error: e.message});
+      line.textContent = fill(P.failed, {error: omniaErrorText(e)});
     }
     if (after) after(again);
   }
@@ -2348,10 +2349,10 @@ dialog.sd { --dialog-w: 560px; }
     try {
       const resp = await fetch(`${box.dataset.profiling}?path=${encodeURIComponent(path)}`, {headers: {Accept: "application/json"}});
       if (resp.status === 404) { state.textContent = P.older; actions.hidden = closeB.hidden = true; list.replaceChildren(); return; }
-      d = await resp.json();
-      if (!resp.ok) throw new Error(d.error || d.detail || resp.status);
+      d = await omniaJson(resp);
+      if (!resp.ok) throw new Error(omniaFailText(resp, d));
     } catch (e) {
-      state.textContent = fill(P.profUnreadable, {why: e.message}); actions.hidden = closeB.hidden = true; list.replaceChildren();
+      state.textContent = fill(P.profUnreadable, {why: omniaErrorText(e)}); actions.hidden = closeB.hidden = true; list.replaceChildren();
       return;
     }
     if (current !== path) return;
@@ -2382,8 +2383,8 @@ dialog.sd { --dialog-w: 560px; }
   }
   async function post(what, payload) {
     const resp = await fetch(`${box.dataset.profiling}/${what}`, {method: "POST", body: JSON.stringify(payload || {}),
-      headers: {"Content-Type": "application/json", Accept: "application/json"}}).catch((e) => ({ok: false, json: async () => ({detail: e.message})}));
-    if (!resp.ok) { const d = await resp.json().catch(() => ({})); state.textContent = fill(P.profFailed, {error: d.detail || d.error || resp.status}); }
+      headers: {"Content-Type": "application/json", Accept: "application/json"}}).catch(() => ({ok: false, json: async () => ({})}));
+    if (!resp.ok) { const d = await resp.json().catch(() => ({})); state.textContent = fill(P.profFailed, {error: omniaFailText(resp.status ? resp : null, d)}); }
     loadProfiling();
   }
   openB.addEventListener("click", async () => {
@@ -2466,7 +2467,7 @@ dialog.sd { --dialog-w: 560px; }
     abNoRight: {{ _("An admin changes them.") | tojson }},
     abUnread: {{ _("The automatic backups cannot be read now: open this tab again in a moment.") | tojson }},
     abZone: {{ _("by your clock") | tojson }},
-    loading: {{ _("Loading…") | tojson }},
+    loading: {{ _("Reading the copies…") | tojson }},
     offDefault: {{ _("Server's default: {name}") | tojson }}, offDefaultHidden: {{ _("Server's default") | tojson }},
     offNone: {{ _("No destination") | tojson }}, offWorkspace: {{ _("of the workspace: {name}") | tojson }},
     offServer: {{ _("A destination of the server") | tojson }}, offNext: {{ _("From the next backup.") | tojson }},
@@ -2552,9 +2553,9 @@ dialog.sd { --dialog-w: 560px; }
     let data;
     try {
       const resp = await fetch(box.dataset.url, {headers: {Accept: "application/json"}});
-      data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || data.detail || resp.status);
-    } catch (e) { state.textContent = OC.failed.replace("{error}", e.message); ocLoaded = false; return; }
+      data = await omniaJson(resp);
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
+    } catch (e) { state.textContent = OC.failed.replace("{error}", omniaErrorText(e)); ocLoaded = false; return; }
     ocData = data;
     state.hidden = true;
     box.querySelector(".oc-file").textContent = data.file + (data.version ? " · Odoo " + data.version : "");
@@ -2604,6 +2605,9 @@ dialog.sd { --dialog-w: 560px; }
       if (locked) { input.disabled = true; input.title = OC.locked; }
       else if (!canEdit) input.disabled = true;
       input.dataset.secret = secret ? "1" : "";
+      // its name and its help are in the cell beside it: said to a screen reader too (SRV-05)
+      input.setAttribute("aria-label", o.name);
+      if (o.help) { help.id = "oc-help-" + o.name; input.setAttribute("aria-describedby", help.id); }
       input.addEventListener("input", () => markOdooConfig(box));
       input.addEventListener("change", () => markOdooConfig(box));
       right.append(input);
@@ -3080,11 +3084,11 @@ dialog.sd { --dialog-w: 560px; }
     let data;
     try {
       const resp = await fetch(box.dataset.api, {headers: {Accept: "application/json"}});
-      data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || data.detail || resp.status);
+      data = await omniaJson(resp);
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
     } catch (e) {
       verdict.className = "db-verdict"; word.textContent = DB.unreadable;
-      facts.textContent = DB.failed.replace("{error}", e.message);
+      facts.textContent = DB.failed.replace("{error}", omniaErrorText(e));
       causes.hidden = true; box.querySelector(".db-body").hidden = true;
       return;
     }
@@ -3235,7 +3239,7 @@ dialog.sd { --dialog-w: 560px; }
       const resp = await fetch(box.dataset.api, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                                  body: JSON.stringify(body)}).catch(() => null);
       const data = resp ? await resp.json().catch(() => ({})) : {};
-      if (!resp || !resp.ok) { $("dh-error").textContent = data.error || data.detail || (resp ? resp.status : ""); return; }
+      if (!resp || !resp.ok) { omniaFailShow($("dh-error"), resp, data); return; }
       draw(data);
       document.dispatchEvent(new CustomEvent("omnia-ci", {detail: data}));
     }
@@ -3318,10 +3322,10 @@ dialog.sd { --dialog-w: 560px; }
     let data;
     try {
       const resp = await fetch(box.dataset.summary, {headers: {Accept: "application/json"}});
-      data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || data.detail || resp.status);
+      data = await omniaJson(resp);
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
     } catch (e) {
-      field("version").textContent = S.failed.replace("{error}", e.message);
+      field("version").textContent = S.failed.replace("{error}", omniaErrorText(e));
       return;
     }
     const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text !== undefined) x.textContent = text; return x; };
@@ -3446,9 +3450,9 @@ dialog.sd { --dialog-w: 560px; }
       const resp = await fetch(`${box.dataset.ws}/parameters/options`, {method: "POST",
         headers: {"Content-Type": "application/json", Accept: "application/json"},
         body: JSON.stringify({server: {{ server.name | tojson }}, role: {{ param_role | tojson }}})});
-      data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || data.detail || resp.status);
-    } catch (e) { state.textContent = OP.failed.replace("{error}", e.message); return; }
+      data = await omniaJson(resp);
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
+    } catch (e) { state.textContent = OP.failed.replace("{error}", omniaErrorText(e)); return; }
     opExt = data;
     state.textContent = "";
     if (data.version) document.getElementById("op-version").textContent = "Odoo " + data.version;
@@ -3853,8 +3857,10 @@ dialog.sd { --dialog-w: 560px; }
     if (!destination) return;
     const body = wrap.querySelector(".rl-body");
     body.textContent = T.loading;
+    body.setAttribute("aria-busy", "true");
     const resp = await fetch(`${box.dataset.api}/remote-backups`).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
+    body.removeAttribute("aria-busy");
     if (!resp || !resp.ok) { body.textContent = data.error || data.detail || T.refused; body.className = "rl-body error"; return; }
     wrap.querySelector(".rl-name").textContent = data.destination.name ? `${data.destination.label} ${data.destination.name}` : T.offOfServer;
     wrap.querySelector(".rl-count").textContent = `(${data.files.length})`;
@@ -4336,8 +4342,8 @@ dialog.sd { --dialog-w: 560px; }
     try {
       const resp = await fetch(mailBox.dataset.api + (query.toString() ? "?" + query : ""), {headers: {Accept: "application/json"}});
       data = await resp.json().catch(() => ({}));
-      if (!resp.ok) { error = data.error || data.detail || String(resp.status); data = null; }
-    } catch (e) { error = e.message; }
+      if (!resp.ok) { error = omniaFailText(resp, data); data = null; }
+    } catch (e) { error = omniaErrorText(e); }
     // another round started meanwhile (a click on Read again): that one draws
     if (round !== mailRound) return;
     if (data) drawMail(data); else state.textContent = M.unread.replace("{error}", error);
@@ -4410,9 +4416,9 @@ dialog.sd { --dialog-w: 560px; }
     try {
       const resp = await fetch(inboxBox.dataset.api, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) { state.textContent = M.inboxUnread.replace("{error}", data.error || data.detail || resp.status); return; }
+      if (!resp.ok) { state.textContent = M.inboxUnread.replace("{error}", omniaFailText(resp, data)); return; }
       drawInbox(data);
-    } catch (e) { state.textContent = M.inboxUnread.replace("{error}", e.message); }
+    } catch (e) { state.textContent = M.inboxUnread.replace("{error}", omniaErrorText(e)); }
   }
   async function actInbox(fetchNow) {
     const state = inboxBox.querySelector(".mail-inbox-state");
@@ -4424,7 +4430,7 @@ dialog.sd { --dialog-w: 560px; }
       resp = await fetch(inboxBox.dataset.api, {method: "POST",
         headers: {Accept: "application/json", "Content-Type": "application/json"}, body: JSON.stringify({fetch: fetchNow})});
       data = await resp.json().catch(() => ({}));
-    } catch (e) { data = {error: e.message}; }
+    } catch (e) { data = {error: omniaErrorText(e)}; }
     buttons.forEach((b) => { b.disabled = false; });
     if (!resp || !resp.ok) { state.textContent = M.inboxUnread.replace("{error}", data.error || data.detail || T.refused); return; }
     drawInbox(data);
@@ -4481,7 +4487,7 @@ dialog.sd { --dialog-w: 560px; }
       resp = await fetch(`${mailBox.dataset.api}/send`, {method: "POST",
         headers: {Accept: "application/json", "Content-Type": "application/json"}, body: JSON.stringify(message)});
       data = await resp.json().catch(() => ({}));
-    } catch (e) { data = {error: e.message}; }
+    } catch (e) { data = {error: omniaErrorText(e)}; }
     $("mw-send").disabled = false;
     if (!resp || !resp.ok) { $("mw-error").textContent = data.error || data.detail || T.refused; return; }
     writeDialog.close();
@@ -4500,7 +4506,7 @@ dialog.sd { --dialog-w: 560px; }
       const resp = await fetch(`${mailBox.dataset.api}/${encodeURIComponent(id)}`, {headers: {Accept: "application/json"}});
       m = await resp.json().catch(() => ({}));
       if (!resp.ok) { $("#mm-error").textContent = m.error || m.detail || T.refused; m = null; }
-    } catch (e) { $("#mm-error").textContent = M.unread.replace("{error}", e.message); }
+    } catch (e) { $("#mm-error").textContent = M.unread.replace("{error}", omniaErrorText(e)); }
     $("#mm-reading").hidden = true;
     mailOpen = m;
     const reply = $("#mm-reply");

@@ -42,7 +42,7 @@
 </style>
 <div class="page-head">
   <div><h1>{{ _("Instances") }}</h1>
-    <p class="inst-counts" id="inst-counts" role="status">{{ _("Loading…") }}</p></div>
+    <p class="inst-counts" id="inst-counts" role="status" data-skeleton="1">{{ _("Reading the instances…") }}</p></div>
   <div class="actions" id="inst-actions">
     {% if quick_instance %}<button type="button" class="primary" data-new-instance
       title="{{ _('Makes a new Odoo instance on the server you choose, from its version only: a workspace of its own, a production and a test; with a domain, the production answers there and the test on test.<domain>. It is a job.') }}">{{ icon("plus") }}{{ _("New instance") }}</button>{% endif %}
@@ -60,10 +60,12 @@
   </div>
   <div class="scroll">
   <table class="inst-rows">
-    <thead><tr><th scope="col">{{ _("Instance") }}</th>{% if links %}<th scope="col">{{ _("Server") }}</th>{% endif %}<th scope="col">{{ _("State") }}</th><th scope="col">{{ _("Backup") }}</th><th scope="col" class="hide-sm"></th></tr></thead>
+    <thead><tr><th scope="col">{{ _("Instance") }}</th>{% if links %}<th scope="col">{{ _("Server") }}</th>{% endif %}<th scope="col">{{ _("State") }}</th><th scope="col">{{ _("Backup") }}</th><th scope="col" class="hide-sm"><span class="visually-hidden">{{ _("Actions") }}</span></th></tr></thead>
     <tbody id="inst-rows"></tbody>
   </table>
   </div>
+  <p class="muted list-empty" id="inst-none" role="status" hidden><span data-text="{{ _('No instance matches “{query}”.') }}"></span>
+    <button type="button" class="small" id="inst-none-clear" title="{{ _('Empties the search box: every row again') }}">{{ _("Clear the search") }}</button></p>
   <p class="muted" id="inst-empty" hidden>{{ _("No instance on any machine.") }}{% if quick_instance %} {{ _("+ New instance makes one from the Odoo version only.") }}{% endif %}</p>
   <div class="inst-pager" id="inst-pager" hidden>
     <button type="button" class="small" id="inst-prev" title="{{ _('Shows the 50 rows before these') }}">‹ {{ _("Previous") }}</button>
@@ -250,6 +252,10 @@
     const slice = shown.slice(page * PAGE, page * PAGE + PAGE);
     body.replaceChildren(...slice.map(instanceRow), ...extra);
     document.getElementById("inst-empty").hidden = !!(all.length || extra.length) || words.length > 0;
+    // a search that finds nothing says so, with the way back (SRV-09)
+    const none = document.getElementById("inst-none"), noneText = none.querySelector("[data-text]");
+    none.hidden = !(words.length && all.length && !shown.length);
+    noneText.textContent = none.hidden ? "" : noneText.dataset.text.replace("{query}", search.value.trim());
     const pager = document.getElementById("inst-pager");
     pager.hidden = shown.length <= PAGE;
     document.getElementById("inst-page").textContent = T.page.replace("{from}", shown.length ? page * PAGE + 1 : 0)
@@ -258,6 +264,7 @@
     document.getElementById("inst-next").disabled = page >= pages - 1;
   }
   search.addEventListener("input", () => { page = 0; draw(); });
+  document.getElementById("inst-none-clear").addEventListener("click", () => { search.value = ""; page = 0; draw(); search.focus(); });
   document.getElementById("inst-prev").addEventListener("click", () => { page -= 1; draw(); });
   document.getElementById("inst-next").addEventListener("click", () => { page += 1; draw(); });
   draw();

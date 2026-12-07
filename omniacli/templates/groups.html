@@ -17,7 +17,7 @@
   <div><h1>{{ _("Groups") }}</h1>
     <p>{{ _("The headings the Dashboard shows the instances under, in this order.") }}</p></div>
 </div>
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 {% for list, title in (("servers", _("Instances of this machine")), ("links", _("Linked instances"))) %}
 <section class="panel group-list" id="{{ list }}" data-list-name="{{ list }}" style="margin-bottom: 16px">
   <h2 style="margin-top: 0">{{ title }}</h2>

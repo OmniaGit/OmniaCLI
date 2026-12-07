@@ -69,11 +69,12 @@
 </style>
 <div class="page-head">
   <div><h1>{{ _("Backups") }}</h1>
-    <p class="bk-counts" id="bk-counts" role="status">{{ _("Loading…") }}</p></div>
+    <p class="bk-counts" id="bk-counts" role="status">{{ _("Reading the backups…") }}</p></div>
   {% if upload_here or upload_links %}
   <div><button type="button" id="bk-upload" title="{{ _('Sends an Odoo backup or a plain SQL dump from this computer to a server (POST …/imports/upload, in parts that resume): it stays there 30 days, with an encrypted copy in its default destination. From its row you make a staging or an instance.') }}">{{ _("Upload a backup…") }}</button></div>
   {% endif %}
 </div>
+<div id="bk-error" class="banner" role="alert" hidden></div>
 <section class="panel">
   <div class="bk-search" id="bk-search-box" hidden>
     <input type="search" id="bk-search" placeholder="{{ _('Search instance, server, file…') }}" aria-label="{{ _('Search instance, server, file…') }}">
@@ -85,6 +86,8 @@
     <tbody id="bk-rows"><tr aria-hidden="true"><td colspan="7"><span class="skeleton-line w-80"></span><span class="skeleton-line w-60"></span><span class="skeleton-line w-80"></span><span class="skeleton-line w-40"></span></td></tr></tbody>
   </table>
   </div>
+  <p class="muted list-empty" id="bk-none" role="status" hidden><span data-text="{{ _('No backup matches “{query}”.') }}"></span>
+    <button type="button" class="small" id="bk-none-clear" title="{{ _('Empties the search box: every row again') }}">{{ _("Clear the search") }}</button></p>
   <p class="muted" id="bk-empty" hidden>{{ _("No backup on any machine. The automatic backups are switched on in the Backups tab of each instance.") }}</p>
   <div class="bk-pager" id="bk-pager" hidden>
     <button type="button" class="small" id="bk-prev" title="{{ _('Shows the 50 backups newer than these') }}">‹ {{ _("Previous") }}</button>
@@ -135,9 +138,9 @@
     <div class="fb-plan" id="fb-plan" role="status" hidden></div>
     <p class="error" id="fb-error" role="alert"></p>
     <div class="actions">
-      <button type="button" id="fb-cancel" title="{{ _('Closes without changing anything') }}">{{ _("Cancel") }}</button>
       <span title="{{ _('Makes a new staging beside the production, from the same template, and restores this file into it neutralized. It is a job.') }}" id="fb-why"><button type="submit" class="primary" id="fb-create"
         title="{{ _('Makes a new staging beside the production, from the same template, and restores this file into it neutralized. It is a job.') }}">{{ _("Create the staging from this backup") }}</button></span>
+      <button type="button" id="fb-cancel" title="{{ _('Closes without changing anything') }}">{{ _("Cancel") }}</button>
     </div>
   </form>
 {{ dialog_x() }}
@@ -164,10 +167,10 @@
     <div class="up-done" id="up-done" role="status" hidden></div>
     <p class="error" id="up-error" role="alert"></p>
     <div class="actions">
-      <button type="button" id="up-cancel" title="{{ _('Closes this window; an upload going on stops, and what was sent waits two days to be resumed') }}">{{ _("Close") }}</button>
-      <button type="button" id="up-stop" hidden title="{{ _('Stops sending: what was sent waits two days on the machine, and choosing the same file again goes on from there') }}">{{ _("Stop the upload") }}</button>
       <button type="submit" class="primary" id="up-send" disabled title="{{ _('Sends the file in parts to the import area of the workspace chosen (POST …/imports/upload); then it is checked: Odoo version, database, attachments. Not available until a file is chosen.') }}">{{ _("Upload") }}</button>
       <button type="button" class="primary" id="up-next" hidden title="{{ _('Opens the uploaded file\'s Restore into a new instance: a staging of a production of the workspace, or a new instance') }}">{{ _("Make a staging or an instance…") }}</button>
+      <button type="button" id="up-stop" hidden title="{{ _('Stops sending: what was sent waits two days on the machine, and choosing the same file again goes on from there') }}">{{ _("Stop the upload") }}</button>
+      <button type="button" id="up-cancel" title="{{ _('Closes this window; an upload going on stops, and what was sent waits two days to be resumed') }}">{{ _("Close") }}</button>
     </div>
   </form>
 {{ dialog_x() }}
@@ -557,6 +560,10 @@
     const slice = shown.slice(page * PAGE, page * PAGE + PAGE);
     body.replaceChildren(...slice.map(backupRow), ...extra);
     document.getElementById("bk-empty").hidden = !!(all.length || extra.length) || words.length > 0;
+    // a search that finds nothing says so, with the way back (BKP-08)
+    const none = document.getElementById("bk-none"), noneText = none.querySelector("[data-text]");
+    none.hidden = !(words.length && all.length && !shown.length);
+    noneText.textContent = none.hidden ? "" : noneText.dataset.text.replace("{query}", search.value.trim());
     document.getElementById("bk-pager").hidden = shown.length <= PAGE;
     document.getElementById("bk-page").textContent = T.page.replace("{from}", shown.length ? page * PAGE + 1 : 0)
       .replace("{to}", page * PAGE + slice.length).replace("{all}", shown.length);
@@ -572,13 +579,15 @@
     try {
       const resp = await fetch(url, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => ({}));
-      found[machine.name] = resp.ok ? data : {error: data.error || data.detail || String(resp.status)};
-    } catch (e) { found[machine.name] = {error: String(e && e.message || e)}; }
+      // a sentence for the case, not «502» nor «Failed to fetch» (BKP-11)
+      found[machine.name] = resp.ok ? data : {error: omniaFailText(resp, data)};
+    } catch (e) { found[machine.name] = {error: omniaErrorText(e)}; }
     draw();
     // the rows first; the copies off site once the machine has read its destinations (at most 5 s more)
     if (!wait && found[machine.name] && found[machine.name].places_pending) load(machine, true);
   }
   search.addEventListener("input", () => { page = 0; draw(); });
+  document.getElementById("bk-none-clear").addEventListener("click", () => { search.value = ""; page = 0; draw(); search.focus(); });
   document.getElementById("bk-prev").addEventListener("click", () => { page -= 1; draw(); });
   document.getElementById("bk-next").addEventListener("click", () => { page += 1; draw(); });
   draw();
@@ -609,7 +618,8 @@
     const resp = await fetch(url, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: r.file, ...(offsite ? {offsite: true} : {})})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { counts.textContent = data.error || data.detail || T.refused; return; }
+    if (!resp || !resp.ok) { omniaFailShow(document.getElementById("bk-error"), resp, data); return; }
+    document.getElementById("bk-error").hidden = true;
     // with the copy off site: a job (it says what it deleted, and where it stopped)
     if (data.job) { location.href = `${r.base}/jobs/${encodeURIComponent(data.job)}`; return; }
     load(r.machine);
@@ -1054,7 +1064,9 @@
     }
   });
   upStop.addEventListener("click", () => { if (upAbort) upAbort.abort(); });
-  $("up-cancel").addEventListener("click", () => { if (upAbort) upAbort.abort(); upDialog.close(); });
+  $("up-cancel").addEventListener("click", () => upDialog.close());
+  // Close, the X and Esc all close the dialog, and an upload going stops with it (BKP-02)
+  upDialog.addEventListener("close", () => { if (upAbort) upAbort.abort(); });
   // the uploaded file's row, as the list now has it: its dialog
   upNext.addEventListener("click", async () => {
     const t = upResult.target, m = MACHINES.find((x) => x.link === t.link);

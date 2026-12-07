@@ -73,7 +73,7 @@
       <button type="button" class="primary" id="new-operated" title="{{ operate_help }}" {{ "disabled" if operate_why }}>{{ _("Add an instance to operate") }}</button></span>
   </div>
 </div>
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 <nav class="tabs" role="tablist" aria-label="{{ _('What passes through a relay machine') }}">
   <button type="button" role="tab" data-tab="published" aria-selected="{{ 'true' if first_tab == 'published' else 'false' }}" title="{{ _('The instances of this machine that send their reports to a box of a relay machine') }}">{{ _("Published from here") }} ({{ publications | length }})</button>
   <button type="button" role="tab" data-tab="relayed" aria-selected="{{ 'true' if first_tab == 'relayed' else 'false' }}" title="{{ _('The boxes this machine keeps for other OmniaCLI') }}">{{ _("Relayed from here") }} ({{ pullers | length }})</button>
