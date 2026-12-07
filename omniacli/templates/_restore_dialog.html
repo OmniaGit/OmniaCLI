@@ -15,6 +15,8 @@
     <input type="file" id="restore-file" aria-labelledby="restore-source-label" accept=".zip" style="display: block; margin: 4px 0 8px 24px">
     </div>
     <p class="muted" id="restore-backup-first" hidden style="margin: 6px 0">{{ _("Before the restore a backup of the instance as it is now is made, automatically: it is in the list of its backups, to restore it if needed.") }}</p>
+    {# what the list of the backups is doing: being read, empty, unreadable (BKP-09) #}
+    <p class="muted" id="restore-backups-said" role="status" style="margin: 6px 0"></p>
     <div id="restore-backups" class="scroll" style="max-height: 35vh; margin: 6px 0"></div>
     {% for f in restore_fields %}
     {% if f.kind == "checkbox" %}
@@ -60,6 +62,9 @@
     sqlText: {{ _("A plain SQL dump (pg_dump --format=plain) replaces only the database: the filestore stays as it is.") | tojson }},
     type: {{ _("Type {database} to go on.") | tojson }},
     drop: {{ _("Drop the database of {key} and load {backup} into it?") | tojson }},
+    reading: {{ _("Reading the backups of {key}…") | tojson }},
+    none: {{ _("{key} has no backup yet: make one with Back up now, then restore it from here") | tojson }},
+    noneUpload: {{ _("{key} has no backup yet: choose a zip from this computer, or make one with Back up now") | tojson }},
   };
   const isDump = (name) => !name.toLowerCase().endsWith(".zip");
   // one way to write a size in the instance's page (base.html)
@@ -67,8 +72,14 @@
 
   async function load() {
     list.replaceChildren();
+    const said = document.getElementById("restore-backups-said");
+    said.textContent = T.reading.replace("{key}", key);
     const resp = await fetch(target.backups, {headers: {Accept: "application/json"}}).catch(() => null);
-    const files = resp && resp.ok ? await resp.json() : [];
+    const data = await omniaJson(resp);
+    const files = resp && resp.ok && Array.isArray(data) ? data : [];
+    said.textContent = !resp || !resp.ok ? "" : files.length ? "" : (target.upload ? T.noneUpload : T.none).replace("{key}", key);
+    // a list that cannot be read is an error of the dialog, said at once, not at Restore
+    if (!resp || !resp.ok) errorBox.textContent = omniaFailText(resp, data);
     for (const f of files) {
       const label = document.createElement("label");
       label.style.display = "block";

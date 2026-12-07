@@ -163,3 +163,33 @@ def test_bkp03_bkp04_the_job_page_says_when_it_gets_no_news_and_reads_its_steps_
     # the line and the step said are in #job-state, the page's role=status
     state = text[text.index('<div class="job-state" id="job-state"'):]
     assert state.index('id="job-unreachable"') < state.index('id="job-step-said"') < state.index("{# the steps of a job")
+
+
+# BKP-09: the list of the backups of the restore dialog was empty and mute while read, when empty, when unreadable
+def test_bkp09_the_restore_list_says_what_it_is_doing():
+    text = template("_restore_dialog.html")
+    assert '<p class="muted" id="restore-backups-said" role="status"' in text
+    assert 'said.textContent = T.reading.replace("{key}", key);' in text
+    assert "(target.upload ? T.noneUpload : T.none).replace(\"{key}\", key)" in text
+    assert "if (!resp || !resp.ok) errorBox.textContent = omniaFailText(resp, data);" in text
+
+
+# ACC-02, ACC-03, ACC-04, ACC-14: the form of a workspace
+async def test_acc_the_workspace_form(client):
+    page = (await client.get("/workspaces?new", headers={"Authorization": AUTH})).text
+    # ACC-14: which one, or a new one, in the title and the heading
+    assert "<title>New workspace · " in page and "<h1>New workspace</h1>" in page
+    # ACC-03: the name has a visible label; every label of the form its for, no field named by a placeholder only
+    form = page[page.index('<template id="ws-template">'):page.index("</template>", page.index('<template id="ws-template">'))]
+    assert '<label for="ws-name">Name</label>' in form
+    assert not re.search(r"<label>(?!<input)", form), "a label without for"
+    # ACC-04: the servers boxes, the users no textarea (UX-007 §4.4 E: managed on the workspace's page)
+    assert '<div class="servers" role="group" aria-labelledby="ws-servers-label"></div>' in form
+    assert "<textarea" in form and 'class="members' not in form and 'class="servers mono"' not in form
+    assert 'const all = [], SERVERS = ["srv"];' in page.replace("\n", " ")
+    # ACC-02: Cancel on a new one, Delete… with its name typed on one that exists
+    text = template("workspaces.html")
+    assert 'field("remove").textContent = {{ _("Cancel") | tojson }};\n      field("remove").classList.remove("danger");' in text
+    assert "await omniaTypeName({{ _(\"Delete workspace {name}?" in text
+    edit = (await client.get("/workspaces?edit=acme", headers={"Authorization": AUTH})).text
+    assert "<title>Limits and disk · acme · " in edit
