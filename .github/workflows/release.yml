@@ -30,8 +30,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    # the suite takes about 18-20 minutes on a runner (1940 tests, 24/11/2026): a test that hangs ends the job
-    timeout-minutes: 45
+    # the suite took 35 minutes on a runner for 2973 tests (07/12/2026), and more than 45 on a slow one:
+    # a test that hangs still ends the job, each test also has faulthandler_timeout
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
         with:
