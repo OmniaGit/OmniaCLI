@@ -229,3 +229,44 @@ async def test_acc10_the_servers_of_a_token_are_boxes(client):
     base = template("base.html")
     assert 'window.omniaServerBoxes = (group) => {' in base
     assert 'get: () => (all.checked ? "" : boxes().filter((b) => b.checked).map((b) => b.value).join(", ")),' in base
+
+
+# SHL-05: no way past the bar; SHL-07: the places of the bar under 44 px at the touch; SHL-09: a press not seen;
+# SHL-14: .addon outside the canon's mono
+async def test_shl_the_shell(client):
+    page = (await client.get("/", headers={"Authorization": AUTH})).text
+    assert page.index('<a class="skip-link" href="#main">') < page.index('class="side')
+    assert '<main id="main" tabindex="-1">' in page
+    base = template("base.html")
+    assert ".nav-link { display: flex; align-items: center; min-height: var(--control-h);" in base
+    assert "min-height: var(--control-h); color: var(--side-text); text-decoration: none; }" in base
+    assert "@media (pointer: coarse) { summary { min-height: var(--control-h-sm); } }" in base
+    assert 'button:active:not(:disabled), .button:active:not([aria-disabled="true"]) { filter: brightness(.92); }' in base
+    assert ".addon { display: block; padding: 2px 0; font-family: var(--mono);" in base
+
+
+# SHL-08: the bell's level only in an icon's shape, «new» only in a dot and the bold, the critical not in its name
+# SHL-12: a bell that could not be read said nothing
+def test_shl08_shl12_the_bell():
+    base = template("base.html")
+    assert 'triangle-alert", 16, mark.title));' in base
+    assert 'word.textContent = B.fresh + ": "' in base
+    assert "fill(B.withCritical, {text: said})" in base
+    assert 'if (!resp.ok) throw new Error(String(resp.status));' in base
+    assert 'if (!data) foot.replaceChildren(B.unread + " · ", map);' in base
+
+
+# SRV-02 / SHL-06: a failed job's notice went by itself after 30 s; SHL-11: the tab of the Dashboard said only the brand
+def test_srv02_shl11_the_dashboard():
+    text = template("index.html")
+    assert "ok ? 10000 : 30000" not in text
+    assert 'if (ok) setTimeout(() => { box.classList.add("toast-out");' in text
+    assert "{% block title %}" in text
+
+
+# SHL-15: a refused connection and an untrusted certificate shown as Python's raw text
+def test_shl15_the_link_error_says_the_cause():
+    text = template("link_error.html")
+    assert '{% set refused = "Errno 111" in raw or "onnection refused" in raw %}' in text
+    assert "Nothing answers at {url}" in text and "The certificate of {url} is not trusted" in text
+    assert '<details class="muted"><summary>{{ _("Technical details") }}</summary><pre class="mono">{{ raw }}</pre></details>' in text

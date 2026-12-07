@@ -8,5 +8,17 @@
   <div class="actions"><a class="button primary" href="{{ prefix }}/" title="{{ _('Leaves this link and goes back to the servers of this machine') }}">{{ _("Back to the servers") }}</a>
     {% if is_admin %}<a class="button" href="{{ prefix }}/links" title="{{ _('Opens the page of the links, where the address and the token of this one are tested and changed') }}">{{ _("Links") }}</a>{% endif %}</div>
 </div>
+{# a refused connection and a certificate not trusted: said with their remedy, the raw text in Technical details
+   (SHL-15); any other cause as it comes #}
+{% set raw = message | string %}
+{% set refused = "Errno 111" in raw or "onnection refused" in raw %}
+{% set untrusted = not refused and ("CERTIFICATE" in raw or "certificate" in raw or "SSL" in raw) %}
+{% if refused %}
+<div class="banner">{{ _("Nothing answers at {url}: the OmniaCLI there is stopped, or the address or its port is wrong. Start it there, or correct the address on the page of the links.", url=link.url) }}</div>
+{% elif untrusted %}
+<div class="banner">{{ _("The certificate of {url} is not trusted: it is expired, self-signed or of another name. Renew it there, or give the link the CA that signed it on the page of the links.", url=link.url) }}</div>
+{% else %}
 <div class="banner">{{ _("The linked instance at {url} did not answer: {message}.", url=link.url, message=tr(message)) }}</div>
+{% endif %}
+{% if refused or untrusted %}<details class="muted"><summary>{{ _("Technical details") }}</summary><pre class="mono">{{ raw }}</pre></details>{% endif %}
 {% endblock %}

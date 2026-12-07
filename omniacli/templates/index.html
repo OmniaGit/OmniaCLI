@@ -1,5 +1,7 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {% extends "base.html" %}
+{# the tab says which machine, as the heading does: two machines open are told apart (SHL-11) #}
+{% block title %}{% set tab_name = prefix.rsplit("/", 1)[1] if prefix.startswith("/links/") else "" %}{{ tab_name or (_("This machine") if machine else _("Instances")) }} · {{ brand.name }}{% endblock %}
 {% block content %}
 {% from "_icons.html" import icon, runner %}
 {% from "_load.html" import machine_row with context %}
@@ -470,7 +472,8 @@ const dashFill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in 
     close.onclick = () => box.remove();
     box.append(body, close);
     document.getElementById("toasts").appendChild(box);
-    setTimeout(() => { box.classList.add("toast-out"); setTimeout(() => box.remove(), 600); }, ok ? 10000 : 30000);
+    // a failure stays until its X is pressed: the job of a linked machine has no row here to tell it later (SRV-02)
+    if (ok) setTimeout(() => { box.classList.add("toast-out"); setTimeout(() => box.remove(), 600); }, 10000);
   }
 
   async function check(link) {

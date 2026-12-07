@@ -86,7 +86,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .topnav { display: none; position: absolute; top: 56px; left: 0; right: 0; flex-direction: column; gap: 0;
   padding: var(--sp-6) var(--sp-12) var(--sp-10); background: var(--side-bg); box-shadow: var(--shadow-lg); }
 .topnav.open { display: flex; }
-.nav-link { padding: var(--sp-10) var(--sp-12); border-radius: var(--r); color: var(--side-text); text-decoration: none;
+.nav-link { display: flex; align-items: center; min-height: var(--control-h); padding: var(--sp-10) var(--sp-12); border-radius: var(--r); color: var(--side-text); text-decoration: none;
   font-size: var(--fs-14); line-height: var(--lh-20); font-weight: var(--fw-regular); white-space: nowrap; }
 .nav-link:hover { background: var(--side-hover); color: var(--side-current); text-decoration: none; }
 .nav-link[aria-current="page"] { color: var(--side-current); font-weight: var(--fw-semibold); box-shadow: inset 3px 0 0 var(--brand-top); }
@@ -100,7 +100,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .topnav-more .logout button:hover { background: var(--side-hover); color: var(--side-current); }
 .top-end { margin-left: auto; display: flex; align-items: center; gap: var(--sp-10); flex: none; }
 .top-end .side-account, .top-end .lang-switch, .top-end .logout { display: none; }
-.side-account { display: flex; align-items: center; gap: var(--sp-8); color: var(--side-text); text-decoration: none; }
+.side-account { display: flex; align-items: center; gap: var(--sp-8); min-height: var(--control-h); color: var(--side-text); text-decoration: none; }
 .side-account:hover { color: var(--side-current); text-decoration: none; }
 .top-end .side-account span:not(.avatar) { display: none; }
 .avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--brand-top); color: var(--side-bg); display: grid;
@@ -219,6 +219,8 @@ button.danger:hover:not(:disabled), .button.danger:hover { background: var(--err
 /* the confirm of what deletes or stops is primary and danger at once: white on red, not red on red; red in every brand */
 button.primary.danger, button.primary.danger:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
 button.primary.danger:hover:not(:disabled) { background: var(--danger-hover); border-color: var(--danger-hover); }
+/* pressed: a darker ground, at the touch too (SHL-09) */
+button:active:not(:disabled), .button:active:not([aria-disabled="true"]) { filter: brightness(.92); }
 button:disabled, .button[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 /* a button that is an icon: square, tertiary; its aria-label the short name, its title the help */
 .icon-btn, button.icon-btn { width: var(--icon-btn); height: var(--icon-btn); min-height: var(--icon-btn); padding: 0;
@@ -238,6 +240,8 @@ details[open] > summary .i:has(use[href="#i-chevron-down"]) { transform: rotate(
 .row-menu-items .button:not(.danger):hover { background: var(--panel-2); }
 /* a summary is a target too: 24 px at least */
 summary { min-height: 24px; }
+/* at the touch the summaries of the groups reach the touch target (SHL-07, UX-017 D6) */
+@media (pointer: coarse) { summary { min-height: var(--control-h-sm); } }
 /* what is being read (UX-017 §5.12): grey lines in its place, a soft pulse for at most 5 s; the words «Reading…»
    for a screen reader at once, for the eyes after 5 s */
 .skeleton-line { display: block; height: var(--lh-20); margin: var(--sp-6) 0; border-radius: var(--r-sm); background: var(--panel-2);
@@ -247,6 +251,11 @@ summary { min-height: 24px; }
   animation: skeleton-pulse var(--dur-400) var(--ease-in-out) 12 alternate; }
 @keyframes skeleton-pulse { from { opacity: 1; } to { opacity: .6; } }
 /* words for a screen reader only (the name of a column of buttons, a «new» the dot shows) */
+/* the link past the bar: hidden until Tab reaches it (SHL-05) */
+.skip-link { position: absolute; left: var(--sp-8); top: -100px; z-index: 100; padding: var(--sp-8) var(--sp-12); background: var(--panel);
+  color: var(--text); border: var(--bw) solid var(--border-strong); border-radius: var(--r); }
+.skip-link:focus { top: var(--sp-8); }
+main:focus { outline: none; }
 .visually-hidden, .reading-quiet:not(.reading-slow) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .status { font-weight: var(--fw-semibold); }
 .status.success { color: var(--ok); } .status.failed, .status.interrupted, .status.stopped, .error { color: var(--err); }
@@ -386,7 +395,7 @@ dialog .form-actions > span > button, dialog .actions > span > button { justify-
   border-radius: var(--r); padding: 6px 10px; margin-bottom: 10px; }
 .addon-group { font-weight: var(--fw-semibold); color: var(--muted); margin: 8px 0 4px; font-size: var(--fs-12);
   text-transform: uppercase; letter-spacing: .04em; line-height: var(--lh-18);}
-.addon { display: block; padding: 2px 0; font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: var(--fs-12); line-height: var(--lh-18);}
+.addon { display: block; padding: 2px 0; font-family: var(--mono); font-size: var(--fs-12); line-height: var(--lh-18);}
 .addon-version { white-space: pre; } .addon.addon-newer, .addon.addon-newer .addon-version { color: var(--err); }
 .instance-grid { display: grid; gap: 16px; grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr)); }
 /* a button of a row or beside a heading */
@@ -646,6 +655,8 @@ summary { cursor: pointer; color: var(--muted); }
 {% if brand.css %}<style id="brand-style">{{ brand.css | safe }}</style>{% endif -%}
 </head>
 <body>
+{# the first stop of Tab: past the bar, to the page's own content (SHL-05) #}
+<a class="skip-link" href="#main">{{ _("Skip to the content") }}</a>
 {% include "_sprite.html" %}
 {% from "_icons.html" import dialog_x, icon with context %}
 {% set here = request.url.path if request else "" %}
@@ -1475,7 +1486,8 @@ window.omniaMarked = (name, text, className = "") => {
              stillOne: {{ _("1 thing already read is still to look at") | tojson }},
              stillMany: {{ _("{n} things already read are still to look at") | tojson }},
              critical: {{ _("critical") | tojson }}, warning: {{ _("to look at") | tojson }},
-             open: {{ _("Opens the page where this is fixed") | tojson }}, unread: {{ _("The bell cannot be read now") | tojson }}};
+             open: {{ _("Opens the page where this is fixed") | tojson }}, unread: {{ _("The bell cannot be read now") | tojson }},
+             fresh: {{ _("new") | tojson }}, withCritical: {{ _("{text}, something critical among them") | tojson }}};
   const fill = (text, values) => text.replace(/\{(\w+)\}/g, (m, k) => (k in values ? values[k] : m));
   let data = null;
   function draw() {
@@ -1483,7 +1495,8 @@ window.omniaMarked = (name, text, className = "") => {
     count.hidden = !data.count;
     count.textContent = data.count > 99 ? "99+" : String(data.count);
     count.classList.toggle("critical", fresh.some((i) => i.level === "critical"));
-    button.setAttribute("aria-label", data.count ? (data.count === 1 ? B.newOne : fill(B.newMany, {n: data.count})) : button.title);
+    const said = data.count ? (data.count === 1 ? B.newOne : fill(B.newMany, {n: data.count})) : button.title;
+    button.setAttribute("aria-label", fresh.some((i) => i.level === "critical") ? fill(B.withCritical, {text: said}) : said);
     even.hidden = data.count > 0;
     read.hidden = !data.count;
     list.replaceChildren(...items.map((i) => {
@@ -1495,7 +1508,9 @@ window.omniaMarked = (name, text, className = "") => {
       const mark = document.createElement("span");
       mark.className = "mark " + i.level;
       mark.title = i.level === "critical" ? B.critical : B.warning;
-      mark.append(window.omniaIcon(i.level === "critical" ? "octagon-alert" : "triangle-alert"));
+      // the icon is the level's only bearer: it says it (SHL-08); a new one says so too, the dot and the bold do not
+      mark.append(window.omniaIcon(i.level === "critical" ? "octagon-alert" : "triangle-alert", 16, mark.title));
+      if (i.new) { const word = document.createElement("span"); word.className = "visually-hidden"; word.textContent = B.fresh + ": "; mark.append(word); }
       const body = document.createElement(i.page ? "a" : "span");
       if (i.page) { body.href = i.page; body.title = B.open; }
       body.textContent = i.text;
@@ -1518,10 +1533,13 @@ window.omniaMarked = (name, text, className = "") => {
   async function load() {
     try {
       const resp = await fetch("/api/bell", {headers: {Accept: "application/json"}});
-      if (!resp.ok) return;
+      if (!resp.ok) throw new Error(String(resp.status));
       data = await resp.json();
       draw();
-    } catch (e) { /* the next minute asks again */ }
+    } catch (e) {
+      // said in the foot, as Mark as read says it (SHL-12); the next minute asks again
+      if (!data) foot.replaceChildren(B.unread + " · ", map);
+    }
   }
   const show = (open) => { panel.hidden = !open; button.setAttribute("aria-expanded", String(open)); };
   button.addEventListener("click", (event) => { event.stopPropagation(); show(panel.hidden); if (!panel.hidden && !data) load(); });
@@ -1539,7 +1557,7 @@ window.omniaMarked = (name, text, className = "") => {
   setInterval(() => { if (!document.hidden) load(); }, 60000);
 })();
 </script>{% endif %}
-<main>
+<main id="main" tabindex="-1">
 {# a machine in agent mode (AD-017 §17.3): its own pages are its reserve, said to the people of the machine who log in
    here; never on a page drawn by a central panel, never to a customer #}
 {% if managed_from and not drawn_here %}<div class="banner info" id="managed-from" role="status">{{ _("This machine is managed from {central}: these pages are its reserve, for when that panel cannot be reached.", central=managed_from if managed_from != "-" else _("a central panel")) }}</div>{% endif %}

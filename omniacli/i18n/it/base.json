@@ -71,6 +71,7 @@
  "Servers and links": "Server e collegamenti",
  "Servers by hand": "Server a mano",
  "Settings": "Impostazioni",
+ "Skip to the content": "Vai al contenuto",
  "Switch off": "Spegni",
  "System": "Sistema",
  "The Odoo instances of this machine, with their stagings": "Le istanze Odoo di questa macchina, con le loro staging",
@@ -105,11 +106,13 @@
  "free software under the": "software libero con licenza",
  "its pages, acting with its link": "le sue pagine, usando il suo collegamento",
  "neutralized: no outgoing mail, no scheduled actions.": "neutralizzata: niente posta in uscita né azioni pianificate.",
+ "new": "nuovo",
  "server {name}": "server {name}",
  "{count} stagings": "{count} staging",
  "{n} days ago": "{n} giorni fa",
  "{n} hours ago": "{n} ore fa",
  "{n} min ago": "{n} min fa",
  "{n} months ago": "{n} mesi fa",
- "{n} years ago": "{n} anni fa"
+ "{n} years ago": "{n} anni fa",
+ "{text}, something critical among them": "{text}, tra cui qualcosa di critico"
 }

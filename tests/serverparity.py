@@ -54,9 +54,11 @@ def secret_keys(value, page: str = "") -> list[str]:
 def main_of(html: str) -> str:
     """What a page shows in its <main>, the controls and their scripts with it; a part of a page (the Dashboard's
     table of instances), all of it."""
-    if "<main>" not in html:
+    # the main of base.html is the skip link's target (SHL-05): <main id="main" tabindex="-1">
+    start = html.find("<main>") if "<main>" in html else html.find("<main ")
+    if start < 0:
         return html
-    return html[html.index("<main>"):html.index("</main>")]
+    return html[start:html.index("</main>")]
 
 
 class Twice:
