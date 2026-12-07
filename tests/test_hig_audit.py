@@ -20,3 +20,10 @@ def test_bkp01_closing_the_restore_dialog_stops_the_restore():
     assert upload < check < post
     # every opening starts not closed
     assert "closed = false;\n      dialog.showModal();" in text
+
+
+# ACC-01 / SHL-01: a destructive question with no name to type started with the focus on its red button
+def test_acc01_a_destructive_question_starts_on_cancel():
+    text = template("base.html")
+    assert "(name ? input : labels.danger && labels.cancel ? cancel : go).focus();" in text
+    assert "(name ? input : go).focus();" not in text

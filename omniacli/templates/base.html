@@ -1253,7 +1253,9 @@ window.omniaMarked = (name, text, className = "") => {
     cancel.title = {{ _("Closes without changing anything") | tojson }};
     done = resolve;
     dialog.showModal();
-    if (writing) { input.focus(); input.select(); } else (name ? input : go).focus();
+    // what deletes or stops, with no name to type, starts on Cancel: a key held or pressed twice never confirms it
+    // unread (ACC-01); the order of the buttons stays the contract's (UX-017 §5.5)
+    if (writing) { input.focus(); input.select(); } else (name ? input : labels.danger && labels.cancel ? cancel : go).focus();
   });
   // a message (what alert did): resolves when it is closed
   window.omniaSay = (message) => open(String(message), {go: {{ _("Close") | tojson }}, goTitle: {{ _("Closes this message") | tojson }}});
