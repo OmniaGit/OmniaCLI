@@ -48,7 +48,12 @@ systemctl is-enabled --quiet omniacli || fail "service not enabled"
 [ "$(stat -c '%U:%G %a' /etc/omniacli/omniacli.yaml)" = "root:omniacli 640" ] || fail "config permissions"
 [ "$(stat -c '%U %a' /etc/omniacli/initial-admin-password)" = "root 600" ] || fail "password file permissions"
 visudo -cf /etc/sudoers.d/omniacli >/dev/null || fail "sudoers file invalid"
-# the shell sandboxes: their helper and the login shell of the group's users, nothing else
+# the shell sandboxes: off by default (Carlo, 07/12/2026), no sudoers file for them
+[ -e /etc/sudoers.d/omniacli-sandbox ] && fail "sandbox sudoers file installed without OMNIACLI_SANDBOXES=1"
+grep -q 'the shell sandboxes are off' /tmp/install.log || fail "install did not say the shell sandboxes are off"
+# switched on: their helper and the login shell of the group's users, nothing else
+echo 'OMNIACLI_SANDBOXES=1' >> /etc/default/omniacli
+dpkg-reconfigure omniacli > /tmp/sandboxes-on.log 2>&1 || { tail -20 /tmp/sandboxes-on.log; fail "dpkg-reconfigure with OMNIACLI_SANDBOXES=1"; }
 visudo -cf /etc/sudoers.d/omniacli-sandbox >/dev/null || fail "sandbox sudoers file invalid"
 grep -qx 'omniacli ALL=(root) NOPASSWD: /opt/omniacli/venv/bin/omniacli sandbox-helper \*' /etc/sudoers.d/omniacli-sandbox \
     || fail "sandbox helper not allowed"
@@ -56,6 +61,13 @@ grep -qx 'omniacli ALL=(%omniacli-sandbox) NOPASSWD: /bin/bash --login' /etc/sud
     || fail "sandbox shells not allowed"
 getent group omniacli-sandbox >/dev/null || fail "group omniacli-sandbox missing"
 [ "$(stat -c '%U %a' /var/lib/omniacli-sandbox)" = "root 711" ] || fail "sandbox folder permissions"
+# switched off again: the sudoers file goes
+sed -i '/^OMNIACLI_SANDBOXES=1$/d' /etc/default/omniacli
+dpkg-reconfigure omniacli > /tmp/sandboxes-off.log 2>&1 || { tail -20 /tmp/sandboxes-off.log; fail "dpkg-reconfigure without OMNIACLI_SANDBOXES"; }
+[ -e /etc/sudoers.d/omniacli-sandbox ] && fail "sandbox sudoers file kept after switching the sandboxes off"
+# dpkg-reconfigure restarted the service: it answers again before the next checks
+for i in $(seq 30); do curl -s -o /dev/null localhost:8090 && break; sleep 1; done
+systemctl is-active --quiet omniacli || fail "service not active after dpkg-reconfigure"
 PW="$(cat /etc/omniacli/initial-admin-password)"
 [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:8090/)" = 401 ] || fail "no 401 without login"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Origin: http://localhost:8090" -d "username=admin&password=wrong" localhost:8090/login)" = 401 ] \
@@ -419,9 +431,16 @@ wait_up || fail "service not up as omniacli again"
 [ "$(service_user)" = omniacli ] || fail "service runs as $(service_user), not omniacli again"
 [ "$(owners)" = omniacli:omniacli ] || fail "data owned by $(owners), not omniacli again"
 [ ! -e "$DROPIN" ] || fail "drop-in left without OMNIACLI_USER"
-# without it, a server: the shell page is the user's sandbox, Claude is refused, also to an admin
+# without it, a server; the shell sandboxes off (the default): no shell at all, also to an admin
 login admin "$PW"
 curl -s -b /tmp/cookies-admin localhost:8090/options | has 'id="machine">server<' || fail "without OMNIACLI_USER not a server"
+curl -s -b /tmp/cookies-admin localhost:8090/servers/demo/production/shell | has 'sandbox of admin' \
+    && fail "a sandbox shell with the shell sandboxes off"
+# switched on (OMNIACLI_SANDBOXES=1): the shell page is the user's sandbox, Claude is refused, also to an admin
+echo 'OMNIACLI_SANDBOXES=1' >> /etc/default/omniacli
+dpkg-reconfigure omniacli > /tmp/reconf.log 2>&1 || { tail -20 /tmp/reconf.log; fail "dpkg-reconfigure with OMNIACLI_SANDBOXES=1"; }
+wait_up || fail "service not up with the shell sandboxes on"
+login admin "$PW"
 curl -s -b /tmp/cookies-admin localhost:8090/servers/demo/production/shell | has 'sandbox of admin' \
     || fail "the shell page of a server is not the sandbox's"
 chown -R omniacli:omniacli /srv/odoo /srv/remote.git
@@ -464,6 +483,11 @@ getent passwd "$SB_USER" >/dev/null && fail "sandbox user left"
 findmnt -n "$SB_HOME" >/dev/null && fail "sandbox disk left mounted"
 [ ! -e /var/lib/omniacli-sandbox/disks/1.img ] || fail "sandbox image left"
 echo "sandbox: made, its shell as omniacli opens it, grown, disabled, enabled, deleted"
+sed -i '/^OMNIACLI_SANDBOXES=1$/d' /etc/default/omniacli
+dpkg-reconfigure omniacli > /tmp/reconf.log 2>&1 || { tail -20 /tmp/reconf.log; fail "dpkg-reconfigure without OMNIACLI_SANDBOXES"; }
+wait_up || fail "service not up with the shell sandboxes off again"
+[ -e /etc/sudoers.d/omniacli-sandbox ] && fail "sandbox sudoers file kept after switching the sandboxes off"
+login admin "$PW"
 
 step "OMNIACLI_WORKSPACES: the storages bound on root's paths, their sudoers lines, the room of their disks"
 WS_DEFAULT=/srv/omniacli/default_workspace
