@@ -75,9 +75,10 @@ code, which you report to the user before restoring with dry_run=false
 (template=<name> makes it from another template of the same Odoo series).
 Test instances for other agents (admin token; a workspace's token in its
 workspace): create_instance makes an instance from a template (first
-dry_run=true), and delete_instance deletes a neutralized copy only (first
-dry_run=true, which lists what goes and what is kept, then confirm=<server
-name>): a production or a test is never deleted here.
+dry_run=true), and delete_instance deletes only a neutralized copy that
+restore_new_instance made new (first dry_run=true, which lists what goes and
+what is kept, then confirm=<server name>): a production, restored
+neutralized or not, or a test is never deleted here.
 To load it again into an instance that exists: restore_into_production
 (admin token, confirm=<server name>, neutralize said: true makes a
 production a neutralized copy). Then, with a developer
@@ -2320,12 +2321,13 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                               wait_seconds: int = 0, idempotency_key: str = "") -> dict:
         """(admin token; a workspace's token for its workspace's copies; a
         token of neutralized copies only too) Delete a NEUTRALIZED COPY of a
-        workspace (restore_new_instance's, marked so in its instance.json),
-        as the workspace's Remove does: its containers, networks, volumes,
-        database and folder, then its server. A production, a test, a staging
-        or any instance without the mark is refused, whatever the token, and
-        so is a marked one that other servers follow (its test servers, its
-        stagings: a production restored neutralized). Never a CI's token.
+        workspace that restore_new_instance made new from a backup (marked so
+        in its instance.json), as the workspace's Remove does: its containers,
+        networks, volumes, database and folder, then its server. A production
+        (restored neutralized too: still the customer's), a test, a staging,
+        a copy made before this release or any instance without the mark is
+        refused, whatever the token, and so is a copy other servers follow:
+        a person deletes those with Remove on the page. Never a CI's token.
         FIRST with dry_run=true (the default): what would be deleted, and what
         is kept (its backups: the page's Remove keeps them). Then, once the
         user agreed, dry_run=false with confirm=<server name>: the answer is

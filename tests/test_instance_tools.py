@@ -4,8 +4,9 @@
 the REST API alike: create_instance (POST /api/v1/workspaces/{workspace}/instances) makes one from a template with
 the page's New instance; restore_new_instance (POST /api/v1/workspaces/{workspace}/instances/restore) takes a
 template of the dump's series instead of the one of its version; delete_instance (POST
-/api/v1/instances/{server}/delete) deletes a neutralized copy only, by the mark of its instance.json, with the page's
-Remove: a dry run first, then confirm = its name; every call in the access log."""
+/api/v1/instances/{server}/delete) deletes only a neutralized copy restore_new_instance made new, by the mark of its
+instance.json, never a production restored neutralized, with the page's Remove: a dry run first, then confirm = its
+name; every call in the access log."""
 
 import json
 from pathlib import Path
@@ -14,14 +15,16 @@ import pytest
 
 pytest.importorskip("mcp")  # the SDK needs Python 3.10
 
-from omniacli import stacktemplates, stagings, workspaceops  # noqa: E402
+from omniacli import plugin_api, stacktemplates, stagings, workspacehelper, workspaceops  # noqa: E402
 from omniacli.config import Workspace, parse_servers  # noqa: E402
-from omniacli.workspacehelper import COPY_META, INSTANCE_FILE  # noqa: E402
+from omniacli.docker import DockerPlugin  # noqa: E402
+from omniacli.workspacehelper import COPY_META, INSTANCE_FILE, RESTORED_META  # noqa: E402
 
 from .test_api_v1 import V1, error_of, token  # noqa: E402
 from .test_app import POST, client  # noqa: E402,F401
 from .test_mcp import HEADERS, call, rpc  # noqa: E402
-from .test_mcp_restore import restoring  # noqa: E402,F401 - the restoring fixture
+from .test_mcp_restore import backup_zip, restoring  # noqa: E402,F401 - the restoring fixture
+from .test_stacktemplates import root  # noqa: E402,F401 - the root fixture
 from .test_neutralized_copies import COPY, admin_token, copying, stagings_file  # noqa: E402,F401
 
 TEMPLATES = Path(__file__).parent.parent / "templates"
@@ -329,3 +332,80 @@ async def test_review_of_07_12(tools, client, env):
     developer = {**HEADERS, **await token(client, "dev-bot", "developer")}
     await call(client, "delete_instance", headers=developer, server_name=copy)
     assert any(d.startswith("refused: delete_instance: delete_instance needs") for d in entries(client))
+
+
+async def test_a_production_restored_neutralized_is_never_deleted(tools, client, env, monkeypatch):
+    """Carlo, 07/12/2026: «eliminare un'istanza neutralizzata, mai una produzione». A production restored neutralized
+    (restore_into_production, its instance.json marked by copy-mark) is still the customer's production: refused,
+    even with nothing following it; a copy restore_new_instance made new is deleted."""
+    settings = env["settings"]
+    boss = await admin_token(client)
+    await call(client, "create_instance", headers=boss, workspace="acme", instance="real", template="odoo-20",
+               dry_run=False, wait_seconds=30)
+    meta_file = Path(settings.servers["acme-real"].production.restart.service).parent / INSTANCE_FILE
+
+    async def helper_(job, *args, **kwargs):
+        # the helper's own action (workspacehelper.copy_mark) on the test's folder: COPY_META, nothing else
+        assert args[0] == "copy-mark", args
+        meta_file.write_text(json.dumps({**json.loads(meta_file.read_text()), COPY_META: True}))
+        return {COPY_META: True}
+    monkeypatch.setattr(workspaceops, "_helper", helper_)
+
+    async def backup(self, job, instance, dest_dir, options=None):
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        return backup_zip(dest_dir / "real_20261207_100000.zip", {"base": "installed"})
+    monkeypatch.setattr(DockerPlugin, "backup", backup)
+    answer = await call(client, "restore_into_production", headers=boss, server_name="acme-real", file="acme.zip",
+                        confirm="acme-real", neutralize=True, wait_seconds=30)
+    assert answer["status"] == "success", (answer.get("error"), answer.get("lines"))
+    production = settings.servers["acme-real"].production
+    assert plugin_api.neutralized_copy(production) and not plugin_api.restored_copy(production)
+    assert not settings.children("acme-real")
+    assert not any(i.get("parent") == "acme-real" for i in stagings.load(stagings_file(env)).values())
+    neutral = await admin_token(client, "copies-bot", neutralized_only=True)
+    for headers in (boss, neutral):
+        for dry_run in (True, False):
+            refused = await call(client, "delete_instance", headers=headers, server_name="acme-real",
+                                 dry_run=dry_run, confirm="acme-real")
+            assert "not_a_neutralized_copy" in refused.get("error", ""), refused
+            assert "still the customer's production" in refused["error"] and "Remove" in refused["error"], refused
+    error_of(await client.post(f"{V1}/instances/acme-real/delete", headers=rest(boss),
+                               json={"dry_run": False, "confirm": "acme-real"}), 403, "not_a_neutralized_copy")
+    assert tools["removed"] == [] and "acme-real" in settings.servers
+    # the copy restore_new_instance makes carries the mark of its own, and is deleted
+    copy = await a_copy(client, boss)
+    assert json.loads((Path(settings.servers[copy].production.restart.service).parent
+                       / INSTANCE_FILE).read_text())[RESTORED_META] is True
+    done = await call(client, "delete_instance", headers=neutral, server_name=copy, dry_run=False, confirm=copy,
+                      wait_seconds=30)
+    assert done["job"]["status"] == "success", done
+    assert tools["removed"] == [("acme", "acme-prod")] and "acme-real" in settings.servers
+
+
+async def test_a_copy_made_before_the_mark_is_refused(tools, client, env):
+    """A copy marked before this release (COPY_META alone) cannot be told from a production restored neutralized:
+    refused, the page's Remove named as the way to delete it."""
+    settings = env["settings"]
+    boss = await admin_token(client)
+    copy = await a_copy(client, boss)
+    meta_file = Path(settings.servers[copy].production.restart.service).parent / INSTANCE_FILE
+    meta = json.loads(meta_file.read_text())
+    del meta[RESTORED_META]
+    meta_file.write_text(json.dumps(meta))
+    refused = await call(client, "delete_instance", headers=boss, server_name=copy)
+    assert "made before this release" in refused.get("error", "") and "Remove" in refused["error"], refused
+    assert tools["removed"] == []
+
+
+def test_the_helper_writes_the_mark_of_a_restored_copy_only_with_a_copy(root):  # noqa: F811
+    storage = root["storage"]
+    workspacehelper.disk("acme", str(storage), "2")
+    workspacehelper.limits("acme", "0", "0")
+    for instance, given in (("cp", {workspacehelper.COPY_KEY: True, workspacehelper.RESTORED_KEY: True}),
+                            ("lone", {workspacehelper.RESTORED_KEY: True}), ("old", {workspacehelper.COPY_KEY: True})):
+        workspacehelper.create("acme", str(storage), instance, "odooplm-20",
+                               json.dumps({"_roles": ["production"], **given}))
+    meta = {i: json.loads((storage / "acme" / i / INSTANCE_FILE).read_text()) for i in ("cp", "lone", "old")}
+    assert meta["cp"][COPY_META] is True and meta["cp"][RESTORED_META] is True
+    assert COPY_META not in meta["lone"] and RESTORED_META not in meta["lone"]
+    assert meta["old"][COPY_META] is True and RESTORED_META not in meta["old"]

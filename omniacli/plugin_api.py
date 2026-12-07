@@ -658,6 +658,8 @@ INSTANCE_FILE = "instance.json"
 MAIL_CAPTURE = "mail_capture"
 # its key that says a neutralized copy (UX-019; workspacehelper.COPY_META)
 COPY_META = "neutralized_copy"
+# its key that says a copy made new from a backup by restore_new_instance (workspacehelper.RESTORED_META)
+RESTORED_META = "restored_copy"
 
 
 def _instance_meta(instance: Instance) -> dict:
@@ -683,6 +685,14 @@ def neutralized_copy(instance: Instance) -> bool:
     neutralized, no production; its database is neutralized whatever a
     restore was asked, so the mark and what it says stay true."""
     return _instance_meta(instance).get(COPY_META) is True
+
+
+def restored_copy(instance: Instance) -> bool:
+    """The instance is a neutralized copy made as a new instance from a
+    backup (restore_new_instance): never a production restored neutralized,
+    whose instance.json has COPY_META only."""
+    meta = _instance_meta(instance)
+    return meta.get(COPY_META) is True and meta.get(RESTORED_META) is True
 
 
 def _instance_meta(instance: Instance) -> dict:

@@ -50,7 +50,9 @@ def copying(restoring, env, monkeypatch, tmp_path):
         (folder / "production" / "addons").mkdir(parents=True)
         meta = {"template": tpl.name,
                 **({workspacehelper.MAIL_META: True} if values.get(workspacehelper.MAIL_KEY) else {}),
-                **({workspacehelper.COPY_META: True} if values.get(workspacehelper.COPY_KEY) else {})}
+                **({workspacehelper.COPY_META: True} if values.get(workspacehelper.COPY_KEY) else {}),
+                **({workspacehelper.RESTORED_META: True}
+                   if values.get(workspacehelper.COPY_KEY) and values.get(workspacehelper.RESTORED_KEY) else {})}
         (folder / INSTANCE_FILE).write_text(json.dumps(meta))
         restoring["made"].append(instance)
         restoring["values"][instance] = dict(values)

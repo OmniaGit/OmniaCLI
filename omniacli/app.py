@@ -165,7 +165,8 @@ from .config import (
 from . import odoohelper, odooservers
 from .jobs import FINISHED, INTERRUPTED, STARTED as JOBS_STARTED, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, copy_params, instance_off,
-                         needs_vector, neutralized_copy, restore_fetched, vector_refusal)
+                         needs_vector, neutralized_copy, restore_fetched, restored_copy,
+                         vector_refusal)
 from .pullcrypto import PullerCryptoError, new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .monitor import FILE as MONITOR_FILE, Monitor
@@ -8370,6 +8371,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # what the helper is given to make a neutralized copy (UX-019 D1, D4): marked in its instance.json, its mail
     # caught as a staging's
     COPY_VALUES = {workspacehelper.MAIL_KEY: True, workspacehelper.COPY_KEY: True}
+    # a copy made new by restore_new_instance: the one kind delete_instance deletes (never a production restored
+    # neutralized, which copy-mark marks with COPY_KEY's meta only)
+    RESTORED_VALUES = {**COPY_VALUES, workspacehelper.RESTORED_KEY: True}
 
     async def record_copy(server: str, backup: str) -> None:
         """server recorded a neutralized copy of backup, made now."""
@@ -23228,7 +23232,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             try:
                 # neutralized: marked a copy in its instance.json and its mail caught (UX-019 D1, D4)
                 made = await make_instance(job, settings.workspaces[ws.name], instance, template,
-                                           {**template.values({}), **(COPY_VALUES if neutralize else {})})
+                                           {**template.values({}), **(RESTORED_VALUES if neutralize else {})})
                 await load(job, settings.servers[server].production)
                 if neutralize:
                     await record_copy(server, file)
@@ -36610,9 +36614,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return None
 
     def copy_of(server: str):
-        """(workspace, instance) of a neutralized copy of a workspace (its production's instance.json marked so,
-        plugin_api.neutralized_copy), or the ApiError that refuses its deletion: a production, a test or develop
-        server, a staging or anything else without the mark is never deleted here, whatever the token."""
+        """(workspace, instance) of a copy restore_new_instance made new from a backup (its production's
+        instance.json marked so, plugin_api.restored_copy), or the ApiError that refuses its deletion: a production
+        (restored neutralized too: still the customer's production), a test or develop server, a staging, a copy
+        made before the mark existed or anything else without it is never deleted here, whatever the token."""
         srv = settings.servers.get(server)
         found = workspace_of(server)
         if srv is None or found is None:
@@ -36623,8 +36628,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                             f"{server} is not a neutralized copy (its instance.json has no mark of one; it is a "
                             f"{kind}): delete_instance deletes neutralized copies only. A production, a test or a "
                             "staging is deleted by a person from its workspace's page")
-        # a production restored neutralized carries the mark too (restore_into_production): one that other servers
-        # follow (its test or develop servers, its stagings) is no throwaway copy, and a person deletes it
+        if not restored_copy(srv.production):
+            # a production restored neutralized has COPY_META alone (copy-mark), and so has a copy made before
+            # RESTORED_META: nothing else this panel keeps tells the two apart for sure (a stagings.json row is
+            # lost or rewritten with the panel's state, a server's stage says nothing of it), so both are refused
+            return ApiError(403, "not_a_neutralized_copy",
+                            f"{server} is marked a neutralized copy, but not one restore_new_instance made new from a "
+                            "backup: a production restored neutralized is still the customer's production, and a copy "
+                            "made before this release has no mark that tells it from one. A person deletes it with "
+                            "Remove on its workspace's page")
+        # belt and braces: one that other servers follow (its test or develop servers, its stagings) is no
+        # throwaway copy, and a person deletes it
         followers = sorted({c.name for c in settings.children(server)}
                            | {n for n, info in stagings.load(stagings_file).items() if info.get("parent") == server})
         if followers:

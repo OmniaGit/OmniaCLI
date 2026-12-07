@@ -472,7 +472,8 @@ class InstanceDeleted(BaseModel):
     dry_run: bool = Field(description="true: nothing was deleted")
     server: str = Field(description="The copy's server")
     workspace: str = Field(description="Its workspace")
-    kind: Optional[str] = Field(None, description="neutralized_copy: the only kind deleted here")
+    kind: Optional[str] = Field(None, description="neutralized_copy: the only kind deleted here (one "
+                                                     "restore_new_instance made new)")
     removes: Optional[Dict[str, Any]] = Field(None, description="What the deletion removes: compose_projects, "
                                                                 "containers, networks, volumes, databases, folder, "
                                                                 "records")
