@@ -43,9 +43,9 @@ document.getElementById("password-form").onsubmit = async (event) => {
   }
   const resp = await fetch("{{ prefix }}/api/account/password", {method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({current: document.getElementById("current").value, password})});
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) { errorBox.textContent = data.error || data.detail || ({{ _("Error") | tojson }} + " " + resp.status); errorBox.hidden = false; return; }
+    body: JSON.stringify({current: document.getElementById("current").value, password})}).catch(() => null);
+  const data = await omniaJson(resp);
+  if (!resp || !resp.ok) { omniaFailShow(errorBox, resp, data); return; }
   document.getElementById("password-form").hidden = true;
   document.getElementById("done").hidden = false;
 };
@@ -104,7 +104,7 @@ document.getElementById("password-form").onsubmit = async (event) => {
       headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
     if (resp && resp.ok) { box.hidden = true; return data; }
-    box.textContent = data.error || data.detail || (resp ? {{ _("Error") | tojson }} + " " + resp.status : {{ _("OmniaCLI cannot be reached") | tojson }});
+    box.textContent = omniaFailText(resp, data);
     return null;
   };
   const start = $("ts-start"), dialog = $("ts-dialog"), codes = $("recovery-dialog");
@@ -178,7 +178,7 @@ document.getElementById("password-form").onsubmit = async (event) => {
     const resp = await fetch("{{ prefix }}/api/account/" + path, {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body || {})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) throw new Error(data.error || data.detail || (resp ? {{ _("Error") | tojson }} + " " + resp.status : {{ _("OmniaCLI cannot be reached") | tojson }}));
+    if (!resp || !resp.ok) throw new Error(omniaFailText(resp, data));
     return data;
   };
   const add = $("pk-add"), dialog = $("pk-dialog");
@@ -234,7 +234,7 @@ document.getElementById("password-form").onsubmit = async (event) => {
       body: JSON.stringify(body)}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
     if (resp && resp.ok) { location.reload(); return; }
-    box.textContent = data.error || data.detail || (resp ? {{ _("Error") | tojson }} + " " + resp.status : {{ _("OmniaCLI cannot be reached") | tojson }});
+    box.textContent = omniaFailText(resp, data);
     box.hidden = false;
   };
   for (const button of document.querySelectorAll("[data-ss-end]")) {

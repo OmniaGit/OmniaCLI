@@ -130,8 +130,6 @@ const ROLES = ["production", "test"];
 // placeholders, choices and buttons) and the roles, in the page's language
 const TEXTS = {{ plugin_texts.d | tojson }};
 const tx = (text) => (text && TEXTS[text]) || text;
-const ERROR = (status) => {{ _("Error {status}") | tojson }}.replace("{status}", status);
-const UNREACHABLE = {{ _("OmniaCLI cannot be reached") | tojson }};
 // the core's settings of an instance; the plugin's come from its fields
 const DEFAULTS = {
   log_file: "", run_as: "", domain: "", claude_dir: "", from_link: {link: "", server: "", role: "production"},
@@ -199,7 +197,7 @@ async function readBranches(tr, button) {
   }).catch(() => null);
   button.disabled = false;
   const data = resp ? await resp.json().catch(() => ({})) : {};
-  if (!resp || !resp.ok) { omniaSay(data.error || (resp ? ERROR(resp.status) : UNREACHABLE)); return; }
+  if (!resp || !resp.ok) { omniaSay(omniaFailText(resp, data)); return; }
   const old = tr.querySelector('[data-r="branch"]');
   const chosen = old.value.trim() || data.current;
   const select = document.createElement("select");
@@ -383,9 +381,11 @@ function processFields(box) {
   box.querySelector('[data-k="run_as"]').placeholder = process ? {{ _("not with restart type process") | tojson }} : {{ _("empty: the user running OmniaCLI") | tojson }};
 }
 
-function showError(text) {
+// the error at the top of the form, its HTTP status in its title
+function showError(text, resp) {
   const errorBox = document.getElementById("error");
   errorBox.textContent = text;
+  errorBox.title = resp && resp.status ? "HTTP " + resp.status : "";
   errorBox.hidden = false;
   window.scrollTo(0, 0);
 }
@@ -410,7 +410,7 @@ async function formButton(box, role, spec, button) {
   const line = (text, cls) => { const p = document.createElement("p"); p.textContent = text; if (cls) p.className = cls; notes.appendChild(p); };
   if (!resp || !resp.ok) {
     if (tab) tab.close();
-    const text = data.error || data.detail || (resp ? ERROR(resp.status) : {{ _("The server does not answer") | tojson }});
+    const text = omniaFailText(resp, data);
     // a button that fills shows its error under the fields, one that starts a job at the top
     if (!spec.confirm) { notes.hidden = false; notes.replaceChildren(); line(text, "error"); }
     else showError(text);
@@ -486,13 +486,6 @@ function formServer() {
   return server;
 }
 
-function showError(text) {
-  const box = document.getElementById("error");
-  box.textContent = text;
-  box.hidden = false;
-  window.scrollTo(0, 0);
-}
-
 document.getElementById("check").addEventListener("click", async (ev) => {
   const button = ev.currentTarget;
   button.disabled = true;
@@ -508,7 +501,7 @@ document.getElementById("check").addEventListener("click", async (ev) => {
       data.ok ? {{ _("All checks passed. Nothing was saved.") | tojson }} : {{ _("Some checks failed. Nothing was saved.") | tojson }}, data.ok);
     return;
   }
-  showError(data.error || (resp ? ERROR(resp.status) : UNREACHABLE));
+  showError(omniaFailText(resp, data), resp);
 });
 
 document.getElementById("form").addEventListener("submit", async (ev) => {
@@ -520,8 +513,10 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
   const resp = await fetch("{{ prefix }}/api/servers/save", {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({original: MODEL.original, name: document.getElementById("name").value.trim(), server, activate}),
-  });
+  }).catch(() => null);
+  // the buttons come back whatever happened, the network's fall too (SRV-03)
   for (const b of document.querySelectorAll("button[type=submit]")) b.disabled = false;
+  if (!resp) { showError(omniaFailText(null)); return; }
   const data = await resp.json().catch(() => ({}));
   if (resp.ok && !data.checks) { location.href = "{{ prefix }}/config"; return; }
   if (data.checks) {
@@ -532,7 +527,7 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
     OmniaChecks.show({{ _("Checks") | tojson }}, data.checks, summary, ok, () => { if (resp.ok) location.href = "{{ prefix }}/config"; });
     return;
   }
-  showError(data.error || ERROR(resp.status));
+  showError(omniaFailText(resp, data), resp);
 });
 </script>
 {% endblock %}

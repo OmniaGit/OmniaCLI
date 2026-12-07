@@ -76,9 +76,10 @@
     const given = await omniaWrite({{ _("The new name of {name} (letters, digits and . _ -):") | tojson }}.replace("{name}", name), name, button.textContent.trim());
     if (!given || given.trim() === name) return;
     const resp = await fetch("/api/links/rename", {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
-                                                 body: JSON.stringify({name, new_name: given.trim()})});
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { omniaSay(data.error || data.detail || resp.status); return; }
+                                                 body: JSON.stringify({name, new_name: given.trim()})}).catch(() => null);
+    const data = await omniaJson(resp);
+    // a sentence with its remedy, not a bare «409» (SRV-08)
+    if (!resp || !resp.ok) { omniaSay(omniaFailText(resp, data)); return; }
     // its SSH tunnel opens again under the new name: a few seconds
     const next = `/links/${encodeURIComponent(data.name)}/`;
     for (let i = 0; i < 20; i++) {

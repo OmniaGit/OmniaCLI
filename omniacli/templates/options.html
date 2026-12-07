@@ -360,7 +360,7 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
   // the name and the colour hold on the next page: this one is drawn again with them
   if (resp && resp.ok && window.brandChanged && window.brandChanged()) { location.replace(location.pathname + "?saved=1#whitelabel"); return; }
   if (resp && resp.ok) { saved.hidden = false; return; }
-  box.textContent = data.error || (resp ? {{ _("Error") | tojson }} + " " + resp.status : {{ _("OmniaCLI cannot be reached") | tojson }});
+  box.textContent = omniaFailText(resp, data);
   box.hidden = false;
   // Save is at the bottom of a long page and the error at its top: the focus goes there, so it is seen and heard (SHL-03)
   box.focus();

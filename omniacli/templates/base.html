@@ -1201,6 +1201,38 @@ window.omniaMarked = (name, text, className = "") => {
   span.append(window.omniaIcon(name), " ", text);
   return span;
 };
+// what a request that failed says to whom made it (SRV-08, BKP-11, ACC-11, SHL-04): the server's own words when it
+// sent some, else a sentence for the case with its remedy, never a bare «500» or «Failed to fetch». resp: the
+// fetch's answer, null when there was none (the network); data: its JSON, {} when it was none (a proxy's HTML page).
+// omniaFailShow puts the sentence in a box and the status in its title; omniaJson reads a body that may be no JSON
+(function () {
+  const F = {network: {{ _("OmniaCLI cannot be reached: check the connection, then try again") | tojson }},
+             login: {{ _("Your session has ended: log in again, then try again") | tojson }},
+             role: {{ _("Your role does not allow this: ask an administrator of this machine") | tojson }},
+             gone: {{ _("Not found: it may have been removed meanwhile. Reload the page") | tojson }},
+             busy: {{ _("Something else is being done on it now: try again when it ends") | tojson }},
+             big: {{ _("The file is too big for this server") | tojson }},
+             server: {{ _("The server did not answer as it should: try again in a minute; if it happens again, look at the log of OmniaCLI") | tojson }},
+             refused: {{ _("The request was refused (HTTP {status}): reload the page and try again") | tojson }}};
+  window.omniaFailText = (resp, data) => {
+    const said = data && (data.error || (typeof data.detail === "string" ? data.detail : ""));
+    if (said) return String(said);
+    const status = resp && typeof resp.status === "number" ? resp.status : 0;
+    if (!status) return F.network;
+    return {401: F.login, 403: F.role, 404: F.gone, 409: F.busy, 413: F.big}[status]
+      || (status >= 500 ? F.server : F.refused.replace("{status}", status));
+  };
+  window.omniaFailShow = (box, resp, data) => {
+    box.textContent = window.omniaFailText(resp, data);
+    box.title = resp && resp.status ? "HTTP " + resp.status : "";
+    box.hidden = false;
+    return box;
+  };
+  window.omniaJson = (resp) => (resp ? resp.json().catch(() => ({})) : Promise.resolve({}));
+  // the words of an error caught around a fetch: the network's fall said as above, not as the browser says it
+  window.omniaErrorText = (e) => (e && e.name === "TypeError" && /fetch|network|load failed/i.test(e.message || "")
+    ? F.network : String((e && e.message) || e));
+})();
 // the page's own dialogs instead of the browser's (alert, confirm, prompt): a
 // message, a question, a text to write, and the name typed to confirm what
 // cannot be undone (its button stays off until the name is written as it

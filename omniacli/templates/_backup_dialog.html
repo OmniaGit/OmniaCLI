@@ -151,9 +151,9 @@
     try {
       const resp = await fetch(url, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => null);
-      if (!resp.ok) return {error: (data && (data.error || data.detail)) || "HTTP " + resp.status};
+      if (!resp.ok) return {error: omniaFailText(resp, data || {})};
       return data || {error: T.noAnswer};
-    } catch (e) { return {error: e.message}; }
+    } catch (e) { return {error: omniaErrorText(e)}; }
   }
   for (const button of document.querySelectorAll("[data-backup]")) {
     button.onclick = async () => {

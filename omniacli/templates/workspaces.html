@@ -73,15 +73,13 @@
 (function () {
   const list = document.getElementById("workspaces"), template = document.getElementById("ws-template");
   const errorBox = document.getElementById("error");
-  const errorText = (status) => {{ _("Error {status}") | tojson }}.replace("{status}", status);
   async function post(url, body) {
     errorBox.hidden = true;
     const resp = await fetch("{{ prefix }}/api/workspaces/" + url, {method: "POST",
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      errorBox.textContent = data.error || data.detail || errorText(resp.status);
-      errorBox.hidden = false;
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).catch(() => null);
+    const data = await omniaJson(resp);
+    if (!resp || !resp.ok) {
+      omniaFailShow(errorBox, resp, data);
       window.scrollTo(0, 0);
       return null;
     }
@@ -91,8 +89,8 @@
   const gb = (bytes) => (bytes / 1073741824).toFixed(1) + " GB";
   const space = fetch("{{ prefix }}/api/workspaces/space").then(async (resp) => {
     const data = await resp.json().catch(() => ({}));
-    return resp.ok ? data : {error: data.error || data.detail || errorText(resp.status)};
-  }).catch((e) => ({error: String(e)}));
+    return resp.ok ? data : {error: omniaFailText(resp, data)};
+  }).catch((e) => ({error: omniaErrorText(e)}));
   async function showSpace(box, name) {
     const out = box.querySelector(".space"), storage = box.querySelector(".storage");
     const disk = box.querySelector('.limit[data-limit="disk_gb"]');
@@ -411,7 +409,7 @@
     whereTitle: {{ _("Makes the new workspace on {name}") | tojson }},
     loginAs: {{ _("Log in as…") | tojson }}, openOdoo: {{ _("Open") | tojson }},
     openOdooTitle: {{ _("Opens {url} in a new tab") | tojson }},
-    error: {{ _("Error {status}") | tojson }}, noAnswer: {{ _("No answer.") | tojson }},
+    noAnswer: {{ _("No answer.") | tojson }},
   };
   const el = (tag, attrs, ...children) => {
     const node = document.createElement(tag);
@@ -588,7 +586,7 @@
     try {
       const resp = await fetch(`${base}/api/workspaces/${encodeURIComponent(ws.name)}/load?since=${since}&disk=${first ? 1 : 0}`, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || data.detail || fill(T.error, {status: resp.status}));
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       const p = (data.points || []).slice(-1)[0];
       const lim = data.limits || {};
       const parts = [];
@@ -847,7 +845,7 @@
     try {
       const resp = await fetch(url, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || data.detail || fill(T.error, {status: resp.status}));
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       found[m.key] = m.link ? data : {...data};
       return true;
     } catch (e) {
@@ -873,7 +871,6 @@
 {% if storage_roots %}
 <script>
 (function () {
-  const errorText = (status) => {{ _("Error {status}") | tojson }}.replace("{status}", status);
   const table = document.getElementById("templates");
   // what the templates' buttons refuse is said beside them: the banner is out of sight, above
   const templatesError = document.getElementById("templates-error");
@@ -881,7 +878,7 @@
     templatesError.textContent = "";
     const resp = await fetch("{{ prefix }}/api/templates/available", {headers: {Accept: "application/json"}});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { templatesError.textContent = data.error || data.detail || errorText(resp.status); return; }
+    if (!resp.ok) { templatesError.textContent = omniaFailText(resp, data); return; }
     for (const t of data.templates) {
       let row = table.querySelector(`tr[data-template="${CSS.escape(t.name)}"]`);
       if (!row) {
@@ -905,7 +902,7 @@
           templatesError.textContent = "";
           const r = await fetch(`{{ prefix }}/api/templates/${encodeURIComponent(t.name)}/install`, {method: "POST", headers: {Accept: "application/json"}});
           const d = await r.json().catch(() => ({}));
-          if (!r.ok) { templatesError.textContent = d.error || d.detail || errorText(r.status); return; }
+          if (!r.ok) { templatesError.textContent = omniaFailText(r, d); return; }
           location.href = "{{ prefix }}/jobs/" + d.job;
         };
         cell.appendChild(button);

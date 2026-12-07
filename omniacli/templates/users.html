@@ -252,7 +252,7 @@
   };
   const T = {save: {{ _("Save") | tojson }}, ownRole: {{ _("You cannot change your own role") | tojson }},
              atLeast: {{ _("at least {count} characters") | tojson }}, keep: {{ _("empty: it stays the one of now") | tojson }},
-             error: {{ _("Error") | tojson }}, here: {{ _("This machine") | tojson }}, loading: {{ _("Loading…") | tojson }},
+             here: {{ _("This machine") | tojson }}, loading: {{ _("Loading…") | tojson }},
              choose: {{ _("Choose the workspace") | tojson }}, noWorkspace: {{ _("no workspace") | tojson }},
              customer: {{ _("It is made on the machine of the workspace, and sees only its instances.") | tojson }},
              revokeQ: {{ _("Revoke the invitation of {name}? The link works no more and the user, who never got in, is deleted.") | tojson }}};
@@ -262,7 +262,7 @@
     const resp = await fetch("{{ prefix }}/api/access/" + url, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body)}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { where.textContent = data.error || data.detail || (T.error + " " + (resp ? resp.status : "")); where.hidden = false; return null; }
+    if (!resp || !resp.ok) { where.textContent = omniaFailText(resp, data); where.hidden = false; return null; }
     return data;
   }
 
@@ -445,7 +445,7 @@
         body: JSON.stringify({user: name, required})}).catch(() => null);
       const data = resp ? await resp.json().catch(() => ({})) : {};
       if (resp && resp.ok) { location.reload(); return; }
-      errorBox.textContent = data.error || (T.error + " " + (resp ? resp.status : "")); errorBox.hidden = false;
+      errorBox.textContent = omniaFailText(resp, data); errorBox.hidden = false;
     };
   }
   // a user's sessions: listed in their dialog, ended one by one or all
@@ -462,7 +462,7 @@
     const resp = await fetch("{{ prefix }}/api/access/users/sessions?name=" + encodeURIComponent(sessionsOf),
       {headers: {Accept: "application/json"}}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { box.textContent = data.error || data.detail || (T.error + " " + (resp ? resp.status : "")); return; }
+    if (!resp || !resp.ok) { box.textContent = omniaFailText(resp, data); return; }
     table.replaceChildren();
     const head = table.insertRow();
     for (const t of [S.device, S.address, S.began, S.seen, S.how, ""]) { const th = document.createElement("th"); th.textContent = t; head.append(th); }

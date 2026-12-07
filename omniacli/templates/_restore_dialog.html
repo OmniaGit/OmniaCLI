@@ -60,7 +60,6 @@
     sqlText: {{ _("A plain SQL dump (pg_dump --format=plain) replaces only the database: the filestore stays as it is.") | tojson }},
     type: {{ _("Type {database} to go on.") | tojson }},
     drop: {{ _("Drop the database of {key} and load {backup} into it?") | tojson }},
-    error: {{ _("Error {status}") | tojson }},
   };
   const isDump = (name) => !name.toLowerCase().endsWith(".zip");
   // one way to write a size in the instance's page (base.html)
@@ -151,7 +150,7 @@
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...body, backup}),
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || data.detail || T.error.replace("{status}", resp.status));
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       location.href = "{{ prefix }}/jobs/" + data.job;
     } catch (e) {
       errorBox.textContent = e.message; go.disabled = false; progress.hidden = true;

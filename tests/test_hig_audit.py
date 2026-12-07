@@ -102,3 +102,64 @@ def test_bkp13_the_file_to_restore_is_named():
 async def test_shl02_the_link_home_has_a_name(client):
     page = (await client.get("/", headers={"Authorization": AUTH})).text
     assert re.search(r'<a class="brand" href="/" aria-label="[^"]+"><img', page)
+
+
+# SRV-08, BKP-11, ACC-11, SHL-04: a failed request said «409», «Errore 500», «HTTP 502» or «Failed to fetch». One helper
+# of base.html says a sentence for each case, with its remedy; the server's own words first
+def test_the_failure_sentences_are_one_helper_of_base():
+    text = template("base.html")
+    for name in ("window.omniaFailText = (resp, data) =>", "window.omniaFailShow = (box, resp, data) =>",
+                 "window.omniaJson = (resp) =>", "window.omniaErrorText = (e) =>"):
+        assert name in text
+    assert "{401: F.login, 403: F.role, 404: F.gone, 409: F.busy, 413: F.big}[status]" in text
+    assert "(status >= 500 ? F.server : F.refused" in text
+
+
+BARE_STATUS = re.compile(r'(?:T\.error \+ " "|_\("Error"\) \| tojson \}\} \+ " " \+ resp\.status|errorText\(|'
+                         r'T\.error\.replace\("\{status\}"|\|\| "HTTP " \+ resp\.status|\|\| resp\.status\)|String\(resp\.status\))')
+
+
+def test_srv08_bkp11_acc11_shl04_no_bare_status_where_the_audit_found_it():
+    for name in ("index.html", "backups.html", "_backup_dialog.html", "_restore_dialog.html", "_upload.html", "links.html",
+                 "users.html", "account.html", "workspaces.html", "options.html", "server_form.html", "server.html"):
+        found = BARE_STATUS.findall(template(name))
+        assert not found, (name, found)
+    assert "if (!resp || !resp.ok) { omniaSay(omniaFailText(resp, data)); return; }" in template("index.html")
+
+
+# SRV-07: an HTML answer (a proxy's 502) broke resp.json() and the page said «Unexpected token '<'»
+def test_srv07_the_instance_tabs_read_a_body_that_is_no_json():
+    text = template("server.html")
+    assert not re.search(r"= await resp\.json\(\);\n\s*if \(!resp\.ok\) throw", text)
+    assert text.count("= await omniaJson(resp);\n") >= 7
+    for raw in ('"{error}", e.message', "{error: e.message}", "{why: e.message}", "{detail: e.message}"):
+        assert raw not in text, raw
+
+
+# SRV-03: the save of the server form had no catch: a network's fall left its buttons off and said nothing
+def test_srv03_the_save_comes_back_from_a_network_fall():
+    text = template("server_form.html")
+    save = text[text.index('fetch("{{ prefix }}/api/servers/save"'):]
+    assert save.index("}).catch(() => null);") < save.index('b.disabled = false;') < save.index("if (!resp) { showError(omniaFailText(null)); return; }")
+
+
+# BKP-10: post() of the panel's own backup had no catch: the buttons stayed off and #cb-error empty
+def test_bkp10_the_panel_backup_says_a_panel_that_does_not_answer():
+    text = template("central_backup.html")
+    assert "body: JSON.stringify(body || {})}).catch(() => null);" in text
+    assert "if (!resp || !resp.ok) omniaFailShow(error, resp, data);" in text and "return {ok: !!resp && resp.ok, data};" in text
+
+
+# BKP-03: a job page whose /api/jobs did not answer stayed on «Running…» in silence; BKP-04: the steps read aloud every
+# 1.5 s, the bar no progressbar
+def test_bkp03_bkp04_the_job_page_says_when_it_gets_no_news_and_reads_its_steps_once():
+    text = template("job.html")
+    assert '<p class="warn-line" id="job-unreachable" hidden></p>' in text
+    assert "} catch (e) { unreachable(true); setTimeout(poll, 5000); return; }\n    unreachable(false);" in text
+    assert "if (++failures < 2) return;" in text
+    assert '<div class="steps" id="steps" hidden></div>' in text
+    assert 'bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-label", s.label);' in text
+    assert 'document.getElementById("job-step-said").textContent' in text
+    # the line and the step said are in #job-state, the page's role=status
+    state = text[text.index('<div class="job-state" id="job-state"'):]
+    assert state.index('id="job-unreachable"') < state.index('id="job-step-said"') < state.index("{# the steps of a job")

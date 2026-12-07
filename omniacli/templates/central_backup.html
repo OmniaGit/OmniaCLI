@@ -108,18 +108,18 @@
 <script>
 (function () {
   const API = {{ (prefix ~ "/api/central-backup") | tojson }};
-  const T = {refused: {{ _("Refused") | tojson }},
-             replaceQ: {{ _("Replace the key of this panel's backup? The backups made with it open only with its passphrase: keep that one too. The new key's backups do not run until you confirm its passphrase.") | tojson }},
+  const T = {replaceQ: {{ _("Replace the key of this panel's backup? The backups made with it open only with its passphrase: keep that one too. The new key's backups do not run until you confirm its passphrase.") | tojson }},
              replaceGo: {{ _("Replace the key") | tojson }}};
   const $ = (id) => document.getElementById(id), error = $("cb-error");
   $("cb-time").value = window.toYourTime($("cb-time").dataset.serverValue);
+  // a panel that does not answer is said too, and the buttons that wait for it come back on (BKP-10)
   async function post(path, body) {
     const resp = await fetch(API + path, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
-                                          body: JSON.stringify(body || {})});
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { error.textContent = data.error || data.detail || T.refused; error.hidden = false; }
+                                          body: JSON.stringify(body || {})}).catch(() => null);
+    const data = await omniaJson(resp);
+    if (!resp || !resp.ok) omniaFailShow(error, resp, data);
     else error.hidden = true;
-    return {ok: resp.ok, data};
+    return {ok: !!resp && resp.ok, data};
   }
   $("cb-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -146,9 +146,9 @@
   $("cb-confirm-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const resp = await fetch(API + "/key/confirm", {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
-                                                    body: JSON.stringify({passphrase: $("cb-confirm-input").value})});
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { $("cb-confirm-error").textContent = data.error || data.detail || T.refused; return; }
+                                                    body: JSON.stringify({passphrase: $("cb-confirm-input").value})}).catch(() => null);
+    const data = await omniaJson(resp);
+    if (!resp || !resp.ok) { omniaFailShow($("cb-confirm-error"), resp, data); return; }
     $("cb-pass").textContent = "";
     location.reload();
   });

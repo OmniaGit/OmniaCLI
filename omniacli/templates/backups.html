@@ -572,8 +572,9 @@
     try {
       const resp = await fetch(url, {headers: {Accept: "application/json"}});
       const data = await resp.json().catch(() => ({}));
-      found[machine.name] = resp.ok ? data : {error: data.error || data.detail || String(resp.status)};
-    } catch (e) { found[machine.name] = {error: String(e && e.message || e)}; }
+      // a sentence for the case, not «502» nor «Failed to fetch» (BKP-11)
+      found[machine.name] = resp.ok ? data : {error: omniaFailText(resp, data)};
+    } catch (e) { found[machine.name] = {error: omniaErrorText(e)}; }
     draw();
     // the rows first; the copies off site once the machine has read its destinations (at most 5 s more)
     if (!wait && found[machine.name] && found[machine.name].places_pending) load(machine, true);

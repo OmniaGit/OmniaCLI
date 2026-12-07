@@ -198,7 +198,6 @@
     offsiteOnQ: {{ _("Keep here the backup destinations of {name}, with their passwords and keys? They are read through the link now and when they change, and travel in this panel's encrypted backup. Type the name of the link to confirm.") | tojson }},
     offsiteOffQ: {{ _("Stop keeping the destinations of {name}? Their copy on this panel is deleted; the machine and its copies off site are not touched. Type the name of the link to confirm.") | tojson }},
     offsiteOn: {{ _("Keep them here") | tojson }}, offsiteOff: {{ _("Delete the copy") | tojson }},
-    error: {{ _("Error {status}") | tojson }},
   };
   const errorBox = document.getElementById("error"), dialog = document.getElementById("link-dialog");
   const $ = (id) => document.getElementById(id);
@@ -210,7 +209,7 @@
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body || {})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
     if (!resp || !resp.ok) {
-      where.textContent = data.error || data.detail || T.error.replace("{status}", resp ? resp.status : "–");
+      where.textContent = omniaFailText(resp, data);
       where.hidden = false; return null;
     }
     return data;
@@ -231,7 +230,7 @@
     const starting = data.tunnel === "starting";
     dot.className = "link-dot " + (starting ? "starting" : "down"); dot.textContent = starting ? T.starting : T.down;
     detail.className = "link-detail" + (starting ? "" : " error");
-    detail.textContent = data.error || data.detail || T.error.replace("{status}", resp ? resp.status : "–");
+    detail.textContent = omniaFailText(resp, data);
   }
   const rows = [...document.querySelectorAll("tr[data-link]")];
   for (const row of rows) {
@@ -247,7 +246,7 @@
       const data = resp ? await resp.json().catch(() => ({})) : {};
       offsite.disabled = false;
       if (!resp || !resp.ok) {
-        errorBox.textContent = data.error || data.detail || T.error.replace("{status}", resp ? resp.status : "–");
+        errorBox.textContent = omniaFailText(resp, data);
         errorBox.hidden = false; return;
       }
       location.reload();
