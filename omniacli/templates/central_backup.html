@@ -68,7 +68,7 @@
         <label for="cb-confirm-input">{{ _("Type it back") }}</label>
         <div><input type="text" id="cb-confirm-input" class="mono" required spellcheck="false" autocapitalize="off" aria-describedby="cb-confirm-hint"><small class="hint" id="cb-confirm-hint">{{ _('To show it was kept: the backups run only after this') }}</small></div>
       </div>
-      <p class="error" id="cb-confirm-error"></p>
+      <p class="error" id="cb-confirm-error" role="alert"></p>
       <div class="actions"><button type="submit" id="cb-confirm" title="{{ _('Checks that the passphrase typed opens the new key, then forgets it. From then the backup runs at its time.') }}">{{ _("Confirm the passphrase") }}</button></div>
     </form>
   </div>

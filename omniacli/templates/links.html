@@ -31,7 +31,7 @@
   <div class="actions"><button type="button" class="primary" id="link-new"
     title="{{ _('Adds another OmniaCLI to operate from here: its address and a token made on its Users page are needed. Its instances then show on the Dashboard.') }}">{{ _("New link") }}</button></div>
 </div>
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 <section class="panel">
   <div {{ "hidden" if links | length <= 8 }}>{{ list_search("links", _("Search link, address, SSH host…"), request.query_params.get("q", "")) }}</div>
   <div class="scroll">

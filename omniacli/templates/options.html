@@ -56,7 +56,7 @@
       <p id="passkey-said" class="muted" style="font-size: var(--fs-14); margin: 6px 0 0; line-height: var(--lh-20);" aria-live="polite"></p>
     </div>
   </div>
-  <div id="portal-error" class="banner" hidden style="margin-top: 10px"></div>
+  <div id="portal-error" class="banner" role="alert" hidden style="margin-top: 10px"></div>
   {% endif %}
 </section>
 <section class="panel" id="os-updates">
@@ -80,9 +80,9 @@
   <details id="osu-lines-box" hidden style="margin-top: 6px"><summary title="{{ _('Shows the last lines unattended-upgrades wrote in its log') }}">{{ _("Its last lines") }}</summary>
     <pre class="mono" id="osu-lines" style="white-space: pre-wrap; font-size: var(--fs-12); line-height: var(--lh-18);"></pre></details>
   <p id="osu-said" class="muted" style="font-size: var(--fs-14); margin: 6px 0 0; line-height: var(--lh-20);" aria-live="polite"></p>
-  <div id="osu-error" class="banner" hidden style="margin-top: 10px"></div>
+  <div id="osu-error" class="banner" role="alert" hidden style="margin-top: 10px"></div>
 </section>
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" tabindex="-1" hidden></div>
 <form id="form" autocomplete="off">
   <section class="panel">
     <h2 style="margin-bottom: 12px">{{ _("Consoles (logs, shells, Claude, psql)") }} {{ toggletip("tt-consoles", _("Consoles (logs, shells, Claude, psql)"), _('The A− and A+ buttons of a console change the size in that browser, for that kind of console.')) }}</h2>
@@ -264,7 +264,7 @@
   <div class="actions">
     <button type="submit" class="primary" title="{{ _('Saves the options of this page for every user of this OmniaCLI: they hold from now. A password left empty keeps the saved one. The page stays open.') }}">{{ _("Save") }}</button>
     <a class="button" href="{{ prefix }}/settings" title="{{ _('Goes back to Settings: what was changed here and not saved is lost.') }}">{{ _("Cancel") }}</a>
-    <span id="saved" class="status success" {% if not (request and request.query_params.get("saved")) %}hidden{% endif %}>{{ _("Saved.") }}</span>
+    <span id="saved" class="status success" role="status" {% if not (request and request.query_params.get("saved")) %}hidden{% endif %}>{{ _("Saved.") }}</span>
   </div>
 </form>
 </div>
@@ -362,6 +362,8 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
   if (resp && resp.ok) { saved.hidden = false; return; }
   box.textContent = data.error || (resp ? {{ _("Error") | tojson }} + " " + resp.status : {{ _("OmniaCLI cannot be reached") | tojson }});
   box.hidden = false;
+  // Save is at the bottom of a long page and the error at its top: the focus goes there, so it is seen and heard (SHL-03)
+  box.focus();
 });
 (function () {
   const input = document.getElementById("portal-address");

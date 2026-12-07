@@ -20,7 +20,7 @@
     <tbody id="dp-rows"><tr><td colspan="6" class="muted">{{ _("Reading the deploys…") }}</td></tr></tbody>
   </table>
   </div>
-  <p class="error" id="dp-error"></p>
+  <p class="error" id="dp-error" role="alert"></p>
 </section>
 <dialog id="dp-dialog" class="sd" aria-labelledby="dp-title">
   <form method="dialog" id="dp-form">
@@ -41,7 +41,7 @@
       <p class="sd-help" id="dp-restore-text"></p>
       <button type="button" class="danger" id="dp-restore-go" title="{{ _('Opens Restore with that backup chosen: it replaces the database and the files of the instance with those of then; what was written in Odoo since is lost. It asks before.') }}">{{ _("Restore the backup of then…") }}</button>
     </div>
-    <p class="error" id="dp-dialog-error"></p>
+    <p class="error" id="dp-dialog-error" role="alert"></p>
     <div class="sd-foot">
       <button type="submit" class="primary" id="dp-go" title="{{ _('Starts a job: a backup of the instance as it is now, each repository at the commit of that deploy, the changed modules updated, Odoo restarted.') }}">{{ _("Go back") }}</button>
       <button type="button" id="dp-cancel" title="{{ _('Closes without changing anything') }}">{{ _("Cancel") }}</button>

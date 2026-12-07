@@ -20,7 +20,7 @@
     {{ _("Saved in {file}.", file=schedules_file) }}</p>
 </details>
 {% if load_error %}<div class="banner">{{ _("{error}: OmniaCLI runs no schedule until it is saved again.", error=tr(load_error)) }}</div>{% endif %}
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 
 <section class="panel">
 {{ list_search("schedules", _("Search schedule, instance, step, user…"), request.query_params.get("q", "")) }}

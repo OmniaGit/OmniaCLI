@@ -22,7 +22,7 @@
   <p class="muted">{{ _("The instance the producer of this puller publishes, as its reports tell it: they come through the relay, so what is shown may be some seconds old.") }}
     {{ _("A command waits on the relay until the producer takes it (10 minutes at most), and runs only if the producer exposes it, within its hours.") }}</p>
 </details>
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 <div class="stack">
 <section class="panel">
   <h2 id="title">{{ _("Waiting for the first report…") }}</h2>

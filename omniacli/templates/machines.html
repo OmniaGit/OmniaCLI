@@ -267,7 +267,7 @@
     <h2 id="ua-title">{{ _("Update OmniaCLI on the machines that are older") }}</h2>
     <p class="muted">{{ _("One after the other, as the dialog of each machine does it: only OmniaCLI restarts there, Odoo does not. The first that fails stops the others.") }}</p>
     <div id="ua-list"></div>
-    <p class="error" id="ua-error"></p>
+    <p class="error" id="ua-error" role="alert"></p>
     <div class="actions" style="justify-content: flex-end">
       <button type="button" id="ua-cancel" title="{{ _('Closes this window; an update that runs goes on, the next ones are not started') }}">{{ _("Close") }}</button>
       <button type="submit" class="primary" id="ua-go"></button>

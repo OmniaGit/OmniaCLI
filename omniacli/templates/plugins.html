@@ -16,7 +16,7 @@
     <button type="button" id="restart" {% if not systemd %}disabled title="{{ _('OmniaCLI is not run by systemd here: restart it yourself') }}"{% else %}title="{{ _('Restarts OmniaCLI so that a plugin just installed is loaded: the pages answer again in a few seconds. Refused while a job is running. It asks before.') }}"{% endif %}>{{ _("Restart OmniaCLI") }}</button>
   </div>
 </div>
-<div id="store-error" class="banner" hidden></div>
+<div id="store-error" class="banner" role="alert" hidden></div>
 <div class="stack">
 <section class="panel">
   <h2 style="margin-bottom: 4px">{{ _("Installed") }}</h2>

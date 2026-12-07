@@ -23,8 +23,8 @@
 {% if fixed %}
 <div class="banner info">{{ _("Your user is set in the main configuration file: its password is changed there") }} (<span class="mono">omniacli hash-password</span>).</div>
 {% else %}
-<div id="error" class="banner" hidden></div>
-<div id="done" class="banner ok" hidden>{{ _("Password changed. This browser stays logged in; every other session of your user is closed.") }}</div>
+<div id="error" class="banner" role="alert" hidden></div>
+<div id="done" class="banner ok" role="status" hidden>{{ _("Password changed. This browser stays logged in; every other session of your user is closed.") }}</div>
 <form class="panel" id="password-form">
   <h2 style="margin-bottom: 12px">{{ _("Change password") }}</h2>
   <p><label>{{ _("Current password") }}<br><input type="password" id="current" autocomplete="current-password" required></label></p>
@@ -54,7 +54,7 @@ document.getElementById("password-form").onsubmit = async (event) => {
 {#- two-step verification (README, Two-step verification): the secret and the recovery codes in dialogs of their own, once #}
 <section class="panel" id="two-step">
   <h2 style="margin-bottom: 4px">{{ _("Two-step verification") }}</h2>
-  <div id="ts-error" class="banner" hidden></div>
+  <div id="ts-error" class="banner" role="alert" hidden></div>
   {% if two_step.on %}
   <p style="margin: 0 0 8px"><span class="badge ok">{{ _("switched on") }}</span> {{ _("since {date}: after the password, the login asks a code of your authenticator app.", date=two_step.since) }}
     {{ _("Recovery codes left: {count}.", count=two_step.left) }}</p>
@@ -144,7 +144,7 @@ document.getElementById("password-form").onsubmit = async (event) => {
   {% if not passkeys_available %}<div class="banner info">{{ _("Passkeys need Python 3.10 or newer on this machine (the webauthn library).") }}</div>
   {% elif not passkey_rp %}<div class="banner info">{{ _("Passkeys work on a name of this machine over HTTPS (or localhost), not on an address: open OmniaCLI by its name to make one.") }}</div>
   {% endif %}
-  <div id="pk-error" class="banner" hidden></div>
+  <div id="pk-error" class="banner" role="alert" hidden></div>
   {% if passkeys %}
   <div class="scroll"><table>
     <tr><th scope="col">{{ _("Passkey") }}</th><th scope="col">{{ _("Address") }}</th><th scope="col">{{ _("Made") }}</th><th scope="col">{{ _("Last used") }}</th><th scope="col"></th></tr>
@@ -215,7 +215,7 @@ document.getElementById("password-form").onsubmit = async (event) => {
   <div class="section-head"><h2>{{ _("Sessions") }} ({{ sessions | length }})</h2>
     {% if sessions | length > 1 %}<button type="button" class="small danger" id="ss-others" title="{{ _('Logs you out of every other browser at once: their next click asks the login again. This one stays. It goes in the access log.') }}">{{ _("End all the others…") }}</button>{% endif %}</div>
   <p class="muted" style="margin: 4px 0 10px">{{ _("The browsers where you are logged in now. One you do not know: end it, then change your password.") }}</p>
-  <div id="ss-error" class="banner" hidden></div>
+  <div id="ss-error" class="banner" role="alert" hidden></div>
   <div class="scroll"><table>
     <tr><th scope="col">{{ _("Device") }}</th><th scope="col">{{ _("Address") }}</th><th scope="col">{{ _("Began") }}</th><th scope="col">{{ _("Last activity") }}</th><th scope="col">{{ _("How") }}</th><th scope="col"></th></tr>
     {% for s in sessions %}

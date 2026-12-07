@@ -1142,7 +1142,7 @@ dialog.sd { --dialog-w: 560px; }
         <p class="muted" style="font-size: var(--fs-14); margin: 6px 0 0; line-height: var(--lh-20);">{{ _("The address and the secret go in the repository's webhook: GitHub, Settings › Webhooks, content type JSON; GitLab, Settings › Webhooks, Push events. A push on the branch of one of the instance's repositories then pulls it, updates the changed modules (a backup first when the instance asks it) and restarts.") }}</p>
         <p class="muted" style="font-size: var(--fs-14); margin: 6px 0 0; line-height: var(--lh-20);">{{ _("With a GitHub token in the git credentials (Webhooks: Read and write), OmniaCLI makes the webhook on GitHub itself when the CI is switched on, and takes it away when it is switched off: nothing to paste.") }}</p></details>
     </div>
-    <p class="error" id="dh-error"></p>
+    <p class="error" id="dh-error" role="alert"></p>
   </div>
   {% endif %}
   {% if can_act and inst.repositories and inst.restart.type == "compose" %}
@@ -1151,7 +1151,7 @@ dialog.sd { --dialog-w: 560px; }
     <label id="zd-label" title="{{ _('On: an update (Git pull and restart, a push, the auto update, Back to this deploy) starts a second Odoo on the new code and updates its changed modules while this one keeps serving, then sends nginx to it and stops this one once its requests end. When the update changes what the old code reads (a field, a model, a migration script), the normal update runs, and its job says why.') }}">
       <input type="checkbox" id="zd-enabled" style="width: auto"> <strong>{{ _("Update without stopping") }}</strong></label>
     <span class="muted" id="zd-state" style="margin-left: 8px"></span>
-    <p class="error" id="zd-error"></p>
+    <p class="error" id="zd-error" role="alert"></p>
   </div>
   {% endif %}
 </section>

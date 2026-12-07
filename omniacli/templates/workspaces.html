@@ -16,7 +16,7 @@
   <div><h1>{{ _("Workspaces") }}</h1>
     <p>{{ _("The customers' closed parts of this machine: their servers, their users, their limits and disk.") }}</p></div>
 </div>
-<div id="error" class="banner" hidden></div>
+<div id="error" class="banner" role="alert" hidden></div>
 {% if storage_error %}<div class="banner">{{ _("No workspace can be used: {error}, in {file} (root's); then, as root, {command}.", error=tr(storage_error), file=system_config, command="dpkg-reconfigure omniacli") }}</div>{% endif %}
 <div id="edit-view">
   <p><a href="{{ prefix }}/workspaces" title="{{ _('Back to the list of the workspaces: what was changed here and not saved is lost') }}">{{ icon("arrow-left") }} {{ _("All workspaces") }}</a></p>

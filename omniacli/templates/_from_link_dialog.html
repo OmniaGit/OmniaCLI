@@ -31,7 +31,7 @@
       <label>{{ _("A production database is replaced. To go on, type its name:") }} <strong class="mono" id="from-link-db"></strong>
         <input type="text" id="from-link-typed" autocomplete="off" class="mono" style="display: block; margin-top: 4px"></label>
     </div>
-    <p id="from-link-error" class="error"></p>
+    <p id="from-link-error" class="error" role="alert"></p>
     <div class="actions">
       <button type="submit" class="danger" title="{{ _('Replaces the database and the files of this instance with the backup chosen above; over there nothing changes, at most a new backup is made. It asks before: for a production you type the name of its database, and an admin is needed.') }}">{{ _("Copy here") }}</button>
       <button type="button" id="from-link-cancel" title="{{ _('Closes without changing anything') }}">{{ _("Cancel") }}</button>

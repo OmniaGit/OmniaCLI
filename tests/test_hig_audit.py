@@ -60,3 +60,25 @@ def test_bkp06_the_go_button_comes_before_cancel():
     text = template("backups.html")
     assert text.index('id="fb-create"') < text.index('id="fb-cancel"')
     assert text.index('id="up-send"') < text.index('id="up-next"') < text.index('id="up-stop"') < text.index('id="up-cancel"')
+
+
+# SRV-04, ACC-06, SHL-03 (and BKP-07 in part): the banners of an outcome filled after a fetch said nothing to a screen
+# reader. Every error box of the pages (a .banner or an .error with an id …error) is role=alert, the success ones status
+ERROR_BOX = re.compile(r'<(?:div|p)\b[^>]*\bid="[\w-]*error"[^>]*>')
+
+
+def test_srv04_acc06_every_error_box_is_an_alert():
+    silent = [f"{path.name}: {tag}" for path in sorted(TEMPLATES.glob("*.html"))
+              for tag in ERROR_BOX.findall(path.read_text(encoding="utf-8"))
+              if re.search(r'class="[^"]*\b(?:banner|error)\b', tag) and 'role="alert"' not in tag]
+    assert not silent, "\n".join(silent)
+    for name in ("server_form.html", "users.html", "links.html", "account.html", "workspace.html", "workspaces.html", "options.html"):
+        assert re.search(r'<div id="error" class="banner" role="alert"', template(name)), name
+    assert '<div id="done" class="banner ok" role="status" hidden>' in template("account.html")
+
+
+def test_shl03_the_options_say_their_outcome_where_it_is_seen():
+    text = template("options.html")
+    assert '<span id="saved" class="status success" role="status"' in text
+    assert '<div id="error" class="banner" role="alert" tabindex="-1" hidden></div>' in text
+    assert "  box.hidden = false;\n  // Save is at the bottom" in text and "  box.focus();\n});" in text
