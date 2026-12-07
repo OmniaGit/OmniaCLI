@@ -22199,13 +22199,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                                  "ir_module_module): nothing was compared")
         if core is None:
             report["missing_modules"]["note"] = (
-                f"No instance made from {template.name} answers on this machine: Odoo's own modules are not known, "
-                "so the modules not in the catalog are not_checked; they are checked again once the instance is made, "
-                "before the restore")
+                f"No instance made from {template.name} answers on this machine yet: Odoo's own modules are not known, "
+                "so the modules not in the catalog could not be checked (not_checked), and nothing is known to be "
+                "missing. The job checks them again on the new instance before the restore, and stops there if one "
+                "has no code")
         if free is not None and need > free:
             report["room"]["problem"] = (f"Workspace {ws.name} has {report['room']['free_gb']} GB free, about "
                                          f"{report['room']['needed_gb']} GB are needed: make room (delete a staging)")
-        blocking = [*not_found, *unchecked] if not allow_missing else []
+        # a module not checked yet (no instance of the template answers) is not known to be missing: the job checks
+        # it on the new instance and stops before the restore if it has no code or cannot be read (load)
+        blocking = list(not_found) if not allow_missing else []
         oca_blocking = oca if not (add_repositories_ or allow_missing) else []
         if dry_run:
             parts = [f"{file}: an Odoo {series} database ({report['installed_modules']} modules installed)"]
@@ -22217,6 +22220,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                              + ("..." if len(not_found) > 10 else "") + "): their code must be provided, e.g. the "
                              "customer's private repository or Odoo Enterprise, else allow_missing=true restores "
                              "without them (Odoo logs errors and their data stays unreachable)")
+            if unchecked:
+                parts.append(f"{len(unchecked)} could not be checked yet (no instance made from {template.name} "
+                             "answers on this machine, Odoo's own modules are not known): nothing is known to be "
+                             "missing, the job checks them on the new instance before the restore and stops there if "
+                             "one has no code")
             if not oca and not not_found and not unchecked:
                 parts.append("every installed module is available")
             if vector:
@@ -22225,7 +22233,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             report["message"] = ". ".join(parts) + "."
             report["next"] = ("Nothing was started. Ask the user to confirm, then call restore_new_instance again with "
                               "the same arguments and dry_run=false" + (", add_repositories=true" if oca else "")
-                              + (", allow_missing=true" if not_found or unchecked else "") + ".")
+                              + (", allow_missing=true" if not_found else "") + ".")
             return report
         if "problem" in report["room"]:
             raise ActionRefused(report["room"]["problem"])
@@ -22257,6 +22265,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 target = done.production
             known, why = await known_modules(target, fresh=True)
             still: list[str] = []
+            if known is None and unchecked and not allow_missing:
+                raise JobFailed(f"The modules of {target.key} cannot be read ({why}): {len(unchecked)} modules of "
+                                f"{file} could not be checked, not restored, {target.server} is left empty; try "
+                                "again, or allow_missing=true")
             if known is None:
                 job.log(f"WARNING: the modules of {target.key} cannot be read ({why}): not checked again")
             else:

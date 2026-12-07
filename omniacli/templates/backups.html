@@ -291,8 +291,8 @@
     addReposTitle: {{ _("Clones those OCA repositories into the instance before the restore (add_repositories)") | tojson }},
     notFound: {{ _("{n} modules are nowhere on this machine: their code must be added (the customer's private repository, Odoo Enterprise):") | tojson }},
     notFoundOne: {{ _("1 module is nowhere on this machine: its code must be added (the customer's private repository, Odoo Enterprise):") | tojson }},
-    notChecked: {{ _("{n} modules not checked yet: no instance made from {template} answers on this machine, so Odoo's own modules are not known. The job checks them on the new instance before the restore:") | tojson }},
-    notCheckedOne: {{ _("1 module not checked yet: no instance made from {template} answers on this machine, so Odoo's own modules are not known. The job checks it on the new instance before the restore:") | tojson }},
+    notChecked: {{ _("Nothing is known to be missing. {n} modules could not be checked yet: no instance made from {template} runs on this machine yet, so Odoo's own modules are not known. The job checks them on the new instance before the restore, and stops there if one has no code:") | tojson }},
+    notCheckedOne: {{ _("Nothing is known to be missing. 1 module could not be checked yet: no instance made from {template} runs on this machine yet, so Odoo's own modules are not known. The job checks it on the new instance before the restore, and stops there if it has no code:") | tojson }},
     noTable: {{ _("The dump has no table of modules that can be read: nothing was compared.") | tojson }},
     allowMissing: {{ _("Restore even without their code") | tojson }},
     allowMissingTitle: {{ _("Odoo logs errors at each start and the data of those modules stays unreachable until their code is added (allow_missing)") | tojson }},
@@ -833,7 +833,7 @@
                                     moduleList(notFound));
     if (unchecked.length) lines.push(el("p", {}, fill(unchecked.length === 1 ? T.notCheckedOne : T.notChecked,
                                                       {n: unchecked.length, template: ni.template})), moduleList(unchecked));
-    if (oca.length || notFound.length || unchecked.length) {
+    if (oca.length || notFound.length) {
       allowMissing = el("input", {type: "checkbox"});
       allowMissing.checked = keepAllow;
       allowMissing.addEventListener("change", ready);
@@ -853,7 +853,8 @@
     else if (planned() && !plan) off = T.blockedPlan;
     else if (planned()) {
       const missing = plan.missing_modules || {};
-      const uncovered = (missing.not_found || []).length + (missing.not_checked || []).length
+      // a module not checked yet is not known missing: the job checks it before the restore, no tick needed
+      const uncovered = (missing.not_found || []).length
         + ((missing.in_oca || []).length && addRepos && !addRepos.checked ? 1 : 0);
       const ws = (plan.workspaces || []).find((w) => w.name === wsSelect.value);
       if (instance && plan.name_problem) off = fill(T.blockedName, {why: plan.name_problem});
