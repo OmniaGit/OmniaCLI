@@ -1203,9 +1203,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 if method not in ("GET", "HEAD") and not upload and not v1:
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "A token may only read")
                 limited = settings.token_servers(name)
+                asked = str((request.scope.get("path_params") or {}).get("server") or "")
                 if limited and not v1 and not (
                         template == "/backups/{server}/{role}/{name}"
-                        and (request.scope.get("path_params") or {}).get("server") in limited):
+                        and asked in limited and set(settings.env_partners(asked)) <= set(limited)):
                     # a token of some servers only: the API and MCP, which keep it to them, and their downloads
                     raise HTTPException(status.HTTP_403_FORBIDDEN,
                                         "This token reaches some servers only: use /api/v1 or /mcp")
@@ -1244,13 +1245,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             role, acts_as = link.role, ""
             # bound to a user here who may log in: it acts with at most that
             # user's role too, and opens that user's sandbox; a user gone,
-            # disabled or of workspaces only: the link as before, no sandbox
+            # disabled or of workspaces only: it only reads, no sandbox (merge
+            # of 07/12/2026: disabling a person never gives the link more than
+            # the person had; Delete on the Users page unbinds it, as its
+            # dialog says)
             if (link.user in settings.users and not settings.user_disabled(link.user)
                     and settings.user_role(link.user) in ACCESS_ROLES):
                 acts_as = link.user
                 own = settings.user_role(link.user)
                 if ACCESS_ROLES.index(own) < ACCESS_ROLES.index(role):
                     role = own
+            elif link.user:
+                role = ACCESS_ROLES[0]
             cap = request.headers.get(_ROLE_CAP_HEADER, "")
             if cap in ACCESS_ROLES and ACCESS_ROLES.index(cap) < ACCESS_ROLES.index(role):
                 role = cap
@@ -1570,7 +1576,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # tokens only (api_token), a person's session is refused there as before
             needed = None
         if "server" in params:
-            names = [str(params["server"])]
+            # with the servers it may act on through the aliases (Settings.env_partners): all of them reached,
+            # or none
+            names = [str(params["server"]), *settings.env_partners(str(params["server"]))]
         elif "job_id" in params:
             job = jobs.get(str(params["job_id"]))
             limited = job is not None and user.grant(job.workspace) is not None \
@@ -1991,6 +1999,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     app.state.passkeys, app.state.sso = passkey_store, sso_store
     app.state.live_shells = live_shells
 
+    LINK_ANSWER = re.compile(r"/(?:links/[^/]+|" + re.escape(placement.PLACED_PREFIX.strip("/")) + r"/[^/]+)/.+")
+
     @app.middleware("http")
     async def error_pages(request: Request, call_next):
         """An error a browser opens (a page, a link, a form's button) is a page
@@ -2001,6 +2011,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 or "/api/" in request.url.path
                 # the endpoints of programs (MCP and its OAuth, the deploy hooks): their JSON whatever they accept
                 or request.url.path.startswith(("/mcp", "/oauth/", "/.well-known/", "/hooks/"))
+                # what a linked machine answered through its link (link_proxy) or a placed instance's: its answer
+                # as it gave it, a refusal of its data too; the link's own root stays a page here
+                or LINK_ANSWER.fullmatch(request.url.path)
+                # a token's or a link's call (a bearer, no person's menu): the JSON it reads, as to_login gives it
+                or (request.headers.get("authorization", "").lower().startswith("bearer ")
+                    and _MENU_HEADER not in request.headers)
                 # a script's call (a JSON body, an upload) reads JSON; a form's button or a page does not
                 or (request.method not in ("GET", "HEAD") and not request.headers.get("content-type", "").startswith(
                     ("application/x-www-form-urlencoded", "multipart/form-data")) and request.headers.get("content-length", "0") != "0")
@@ -2018,7 +2034,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 for m in message if isinstance(m, dict))
         if not isinstance(message, str) or not message:
             message = body.decode("utf-8", "replace")[:500] or "No more is known."
-        return error_page(request, response.status_code, message)
+        page = error_page(request, response.status_code, message)
+        # what the answer told the client beyond its body (when to retry, how to log in)
+        for name in ("retry-after", "www-authenticate"):
+            if name in response.headers:
+                page.headers[name] = response.headers[name]
+        return page
 
     def error_page(request: Request, code: int, message: str, title: str = "", more: tuple = ()):
         titles = {400: "Not done", 401: "Login required", 403: "Not allowed", 404: "Not found",
@@ -3957,7 +3978,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "can_delete": bool(me.can("admin") and me.kind == "user" and not me.scoped and odooservers.managed(srv)
                                and odooservers.can_delete(srv) is None),
             # its database, named in Delete server's dialog
-            "delete_database": srv.test.options.database if srv.test is not None else "",
+            "delete_database": getattr(srv.test.options, "database", "") if srv.test is not None else "",
             # a server OmniaCLI made: its repositories changed on its page
             "made_here": odooservers.managed(srv),
             "repo_roles": {role: [{"name": r.name, "branch": r.branch} for r in inst.repositories]
@@ -5587,11 +5608,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # only passing checks make it active
             server_data["status"] = "draft"
             kept = settings.servers.get(original) if original is not None else None
-            if server_data.get("production") and server_data.get("test") and not (
-                    kept is not None and kept.production is not None and kept.test is not None):
-                # one environment per server; a pair of before (a workspace's) is still saved
-                return refuse("A server holds a production or a test, not both: save the test as a server "
-                              "of its own, stage test, its production this one")
+            # a production and a test together are still saved (merge of 07/12/2026): this machine's Clone of a
+            # pair, its workspaces and its API make them; the form offers one environment per new server
             if kept is not None and kept.stage != "production" and not server_data.get("production"):
                 # the form does not show them (yet): a saved test or develop server keeps its stage and
                 # parent (a production's is what its instances say, as for a server of before)
@@ -5845,6 +5863,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"No server {name}", status.HTTP_404_NOT_FOUND)
         if not odooservers.managed(server):
             return refuse(f"{name} was not made by OmniaCLI: change its repositories in its configuration")
+        if settings.workspace_of(name):
+            # a server of the machine only: what is made of it (a test or develop server, a repository) is the
+            # machine's, outside the workspace's git fence (merge of 07/12/2026, review)
+            return refuse(f"{name} is of the workspace {settings.workspace_of(name)}: its servers are made there")
         if server_busy(name):
             return refuse(f"A job is running on {name}: try again when it ends")
         return server
@@ -15165,6 +15187,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     vm_lock = asyncio.Lock()
 
+    def vm_admin(me: Principal = Depends(admin)) -> Principal:
+        """The VirtualBox machines of this machine (their root passwords too): its own admins who log in here only,
+        never a link's, a token's or a delegated one (merge of 07/12/2026, review), as its menu shows them."""
+        if me.kind != "user" or me.scoped or me.remote or me.via:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an admin who logs in here reaches its virtual machines")
+        return me
+
     def vbox_needed() -> None:
         if not vbox.available():
             raise HTTPException(status.HTTP_404_NOT_FOUND,
@@ -15183,7 +15212,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except vbox.VBoxError as exc:
             raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
 
-    @app.get("/vms", dependencies=[Depends(admin)])
+    @app.get("/vms", dependencies=[Depends(vm_admin)])
     async def vms_page(request: Request):
         vbox_needed()
         error, found = "", []
@@ -15204,7 +15233,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "vms": rows, "error": error, "templates": [r for r in rows if r["template"] is not None],
             "passwords_file": settings.vm_passwords_file})
 
-    @app.post("/api/vms/{vm}/start", dependencies=[Depends(admin)])
+    @app.post("/api/vms/{vm}/start", dependencies=[Depends(vm_admin)])
     async def vm_start(vm: str):
         m = await a_vm(vm)
         if not m.stopped:
@@ -15215,12 +15244,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(str(exc))
         return {"ok": True}
 
-    @app.post("/api/vms/{vm}/shutdown", dependencies=[Depends(admin)])
+    @app.post("/api/vms/{vm}/shutdown", dependencies=[Depends(vm_admin)])
     async def vm_shutdown(vm: str):
         """The power button: the guest shuts down by itself."""
         return await vm_stop(vm, "shutdown")
 
-    @app.post("/api/vms/{vm}/poweroff", dependencies=[Depends(admin)])
+    @app.post("/api/vms/{vm}/poweroff", dependencies=[Depends(vm_admin)])
     async def vm_poweroff(vm: str):
         """The plug pulled out."""
         return await vm_stop(vm, "poweroff")
@@ -15235,7 +15264,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(str(exc))
         return {"ok": True}
 
-    @app.post("/api/vms/{vm}/template/set", dependencies=[Depends(admin)])
+    @app.post("/api/vms/{vm}/template/set", dependencies=[Depends(vm_admin)])
     async def vm_template_set(vm: str, payload: dict = Body(...), me: Principal = Depends(admin)):
         """Mark a VM as a template, with root's password in it (guestcontrol
         logs in with it in the VMs made from it)."""
@@ -15264,7 +15293,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(str(exc))
         return {"ok": True}
 
-    @app.post("/api/vms/{vm}/template/unset", dependencies=[Depends(admin)])
+    @app.post("/api/vms/{vm}/template/unset", dependencies=[Depends(vm_admin)])
     async def vm_template_unset(vm: str):
         m = await a_vm(vm)
         async with vm_lock:
@@ -15277,7 +15306,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await asyncio.to_thread(vbox.save_passwords, settings.vm_passwords_file, known)
         return {"ok": True}
 
-    @app.post("/api/vms/{vm}/password", dependencies=[Depends(admin)])
+    @app.post("/api/vms/{vm}/password", dependencies=[Depends(vm_admin)])
     async def vm_password(vm: str):
         """Root's password of a template or of a VM made here: to an admin, on asking."""
         m = await a_vm(vm)
@@ -15287,7 +15316,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"ok": True, "user": known.get("user", vbox.GUEST_USER), "password": known["password"]}
 
     @app.post("/api/vms/create")
-    async def vm_create(payload: dict = Body(...), me: Principal = Depends(admin)):
+    async def vm_create(payload: dict = Body(...), me: Principal = Depends(vm_admin)):
         vbox_needed()
         try:
             spec = vbox.NewMachine(template=str(payload.get("template") or ""), name=str(payload.get("name") or "").strip(),
@@ -21332,7 +21361,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def listed_links(me: Principal) -> list[str]:
         """The links whose lists join this machine's: for a user who logs in
         here and sees the whole machine."""
-        return sorted(settings.link_targets) if me.kind == "user" and visible_servers(me) is None else []
+        # those it may use (may_use, the Links page's users): the lists, the bell and the backups ask no other
+        return sorted(usable_links(me)) if me.kind == "user" and visible_servers(me) is None else []
 
     LINK_LIST_OLDER = "its OmniaCLI is older: it has no such list yet"
 
@@ -35800,10 +35830,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def api_reaches(me: Principal, server: str) -> bool:
         """The token reaches server: of its workspace (if it has one), of its list of servers (if it has one)."""
         limited = settings.token_servers(me.name)
-        if limited and server not in limited:
-            return False
         shown = visible_servers(me)
-        return shown is None or server in shown
+        # and the servers it may act on through the aliases (Settings.env_partners)
+        for name in (server, *settings.env_partners(server)):
+            if (limited and name not in limited) or (shown is not None and name not in shown):
+                return False
+        return True
 
     def api_instance(me: Principal, server: str, role: str) -> Instance:
         inst = settings.instance(server, role) if role in ROLES and api_reaches(me, server) else None

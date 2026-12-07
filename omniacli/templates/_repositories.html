@@ -49,7 +49,7 @@
     for (const button of box.querySelectorAll("[data-remove-repo]")) {
       button.onclick = async () => {
         const name = button.dataset.name;
-        if (!confirm({{ _("Remove {name} from {server}? Its clones are deleted; the modules installed from it stop working.") | tojson }}.replace("{name}", name).replace("{server}", server))) return;
+        if (!await omniaAsk({{ _("Remove {name} from {server}? Its clones are deleted; the modules installed from it stop working.") | tojson }}.replace("{name}", name).replace("{server}", server), button, {danger: true})) return;
         const data = await post(box, base + "/remove", {server, name});
         if (data) location.href = "{{ prefix }}/jobs/" + data.job;
       };

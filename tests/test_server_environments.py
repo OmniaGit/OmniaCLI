@@ -161,8 +161,8 @@ async def test_the_form_makes_one_environment_with_its_stage_and_production(clie
     assert sorted(c.name for c in client.settings.children("acme")) == ["acme-dev", "acme-test"]
     for bad, message in [({**dev, "parent": "nope"}, "no server nope"),
                          ({**dev, "parent": "acme-test"}, "production"),
-                         ({"type": "odoo", "stage": "test", "production": inst(db="p")}, "under 'test'"),
-                         ({"type": "odoo", "production": inst(db="p"), "test": inst(db="q")}, "not both")]:
+                         ({"type": "odoo", "stage": "test", "production": inst(db="p")}, "under 'test'")]:
+        # merge (07/12/2026): a production and a test together are still saved here (see test_app)
         resp = await client.post("/api/servers/save", headers=auth(), json={"original": None, "name": "x",
                                                                            "server": bad})
         assert resp.status_code in (400, 409) and message in resp.json()["error"], (bad, resp.text)

@@ -3,10 +3,11 @@
    drawn once on its page, it opens for the buttons data-new-child="test" or
    "develop". form: child_form of the page (url, names, repositories, copy_problem).
    It posts {stage, name, database, data, branches} and opens the job. -#}
+{% from "_icons.html" import dialog_x with context %}
 {% macro child_dialog(form, server) %}
-<dialog id="child-dialog">
+<dialog id="child-dialog" aria-labelledby="child-title">
   <form id="child-form">
-    <h2 id="child-title" style="margin-bottom: 4px"></h2>
+    <h2 id="child-title" style="margin-bottom: var(--sp-4)"></h2>
     <p class="muted" style="margin-top: 0">{{ _("A server of its own on this machine, made of {server}: its folder, the clones of {server} on the branches below, a venv, its odoo.conf, its database and its service. It shows under {server}, and merges into it.", server=server) }}</p>
     <label>{{ _("Name") }} <input type="text" class="mono" name="name" required size="30"></label>
     <label>{{ _("Database") }} <input type="text" class="mono" name="database" size="30" placeholder="{{ _('as the name') }}"></label>
@@ -14,13 +15,14 @@
       {% for r in form.repositories %}
       <label style="display: block"><span class="mono">{{ r.name }}</span>
         <input type="text" class="mono" data-branch="{{ r.name }}" value="{{ r.branch }}" size="24"
-               title="{{ _('A branch of the remote; production is on {branch}', branch=r.branch) }}"></label>
+               aria-describedby="child-branch-hint-{{ loop.index }}"></label>
+      <small class="hint" id="child-branch-hint-{{ loop.index }}">{{ _('A branch of the remote; production is on {branch}', branch=r.branch) }}</small>
       {% endfor %}
     </fieldset>
     <fieldset style="margin-top: 8px"><legend>{{ _("Data") }}</legend>
       <label style="display: block"><input type="radio" name="data" value="copy" {% if form.copy_problem %}disabled{% else %}checked{% endif %}>
         {{ _("A copy of {server}'s database and files now, neutralized (no scheduled actions, no outgoing mail)", server=server) }}</label>
-      {% if form.copy_problem %}<p class="muted" style="margin: 2px 0 4px 22px">{{ _("Not offered: {why}", why=tr(form.copy_problem)) }}</p>{% endif %}
+      {% if form.copy_problem %}<p class="muted" style="margin: var(--sp-2) 0 var(--sp-4) var(--sp-24)">{{ _("Not offered: {why}", why=tr(form.copy_problem)) }}</p>{% endif %}
       <label style="display: block"><input type="radio" name="data" value="empty" {% if form.copy_problem %}checked{% endif %}>
         {{ _("An empty database (Odoo's base module, user admin, password admin)") }}</label>
     </fieldset>
@@ -30,6 +32,7 @@
       <button type="button" id="child-cancel">{{ _("Cancel") }}</button>
     </div>
   </form>
+{{ dialog_x() }}
 </dialog>
 <script>
 (function () {

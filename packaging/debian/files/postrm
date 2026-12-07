@@ -47,7 +47,9 @@ case "$1" in
         for unit in /etc/systemd/system/*.service /etc/systemd/system/*.timer /etc/systemd/system/*.mount \
                 /etc/systemd/system/*.slice /etc/systemd/system/docker.service.d/omniacli-*.conf; do
             [ -f "$unit" ] || continue
-            head -n 1 "$unit" | grep -q '^# written by omniacli workspace-helper' || continue
+            # the helpers' own, the shell sandboxes' disks too; an Odoo server's unit (odoo-helper) stays, as
+            # the instances do
+            head -n 1 "$unit" | grep -q '^# written by omniacli \(workspace\|sandbox\)-helper' || continue
             case "$unit" in
                 */docker.service.d/*) ;;
                 */omniacli-storage-*.service|*.mount|*.slice)

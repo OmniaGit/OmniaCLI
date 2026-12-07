@@ -214,10 +214,8 @@ async def test_config_clone_rename_delete(client, env):
 
     server = server_to_dict(settings.servers["srv"])
     server["test"]["auto_update"] = {"enabled": True, "interval_minutes": 10, "window": "00:00-00:01"}
-    # a new server holds one environment: a production and a test together are refused
-    resp = await client.post("/api/servers/save", headers=POST,
-                             json={"original": None, "name": "srv2", "server": server})
-    assert resp.status_code == 400 and "not both" in resp.json()["error"]
+    # merge (07/12/2026): upstream refused a new server holding a production and a test; this fork saves it
+    # (Clone of a pair, workspaces, the API), the form offering one environment; the test goes on with one
     server.pop("production")
 
     resp = await client.post("/api/servers/save", headers=POST,

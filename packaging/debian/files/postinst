@@ -300,8 +300,11 @@ apply_sandbox() {
         echo "omniacli: sudo is not installed: no shell sandboxes (the Shell of a server does not open)"
         return 0
     fi
-    getent group omniacli-sandbox >/dev/null || addgroup --quiet --system omniacli-sandbox
-    [ -d "$SANDBOX_ROOT" ] || install -d -o root -g root -m 711 "$SANDBOX_ROOT"
+    # an upgrade never stops half-way here: without the group or the folder, no sandboxes
+    getent group omniacli-sandbox >/dev/null || addgroup --quiet --system omniacli-sandbox || {
+        echo "omniacli: the group omniacli-sandbox could not be made: no shell sandboxes" >&2; return 0; }
+    [ -d "$SANDBOX_ROOT" ] || install -d -o root -g root -m 711 "$SANDBOX_ROOT" || {
+        echo "omniacli: $SANDBOX_ROOT could not be made: no shell sandboxes" >&2; return 0; }
     tmp="$SANDBOX_SUDOERS.tmp"
     {
         echo "# Written by the omniacli package: the shell sandboxes of the users (README, Shell)."
@@ -315,7 +318,9 @@ apply_sandbox() {
         echo "omniacli: the sudoers lines of the shell sandboxes do not check (visudo): nothing written" >&2
         return 0
     fi
-    mv "$tmp" "$SANDBOX_SUDOERS"
+    mv "$tmp" "$SANDBOX_SUDOERS" || { rm -f "$tmp"; return 0; }
+    # said, as every root capability the package gives (merge of 07/12/2026)
+    echo "omniacli: shell sandboxes allowed to $user ($SANDBOX_SUDOERS: its sandbox helper as root, bash as the users of omniacli-sandbox)"
 }
 
 # The Odoo servers OmniaCLI creates (docs/odoo_servers.md): with

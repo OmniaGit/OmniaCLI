@@ -511,7 +511,8 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         token of the machine, also of a draft (to rebuild it locally and to
         back it up: never to act on it). A workspace's token reaches the
         workspace's servers only."""
-        if not sees(ctx, name):
+        if not sees(ctx, name) or not all(sees(ctx, other) for other in settings.env_partners(name)):
+            # with the servers it may act on through the aliases (Settings.env_partners)
             raise ToolError(f"No active server {name} with a {role} instance")
         drafts = drafts_too and ctx is not None and role_of(ctx) == "admin" and not scope_of(ctx)
         found = settings.instance(name, role, drafts)
@@ -810,15 +811,13 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         web form."""
         need(ctx, "add_draft_server")
         machine_only(ctx, "add_draft_server")
-        if production and test:
-            raise ToolError("Give production or test, not both: each server is one environment; "
-                            "add the test as a server of its own, with parent the production")
+        # a production and a test together: a server of both, as before (merge of 07/12/2026)
         data = {role: value for role, value in (("production", production), ("test", test)) if value}
         if not data:
             raise ToolError("Give production or test")
         if production and (stage not in ("", "production") or parent):
             raise ToolError("A production has no parent, and its stage is production")
-        if test:
+        if test and not production:
             data["stage"] = stage or "test"
             if parent:
                 data["parent"] = parent

@@ -161,10 +161,7 @@ async def test_token_roles_choose_the_tools(client, env):
                                            test=test))["error"]
     assert "Give production or test" in (await call(client, "add_draft_server", headers=admin,
                                                     server_name="srv3"))["error"]
-    # one environment per server: a pair is refused, a test names its production
-    both = await call(client, "add_draft_server", headers=admin, server_name="srv3", test=test,
-                      production=dict(srv["production"]))
-    assert "not both" in both["error"]
+    # merge (07/12/2026): a pair is still saved here (upstream refused it); a test names its production
     child = await call(client, "add_draft_server", headers=admin, server_name="srv-dev",
                        test=dict(test, database="DB_dev"), stage="develop", parent="srv2")
     assert "no server srv2" not in str(child) and "production" in child["error"], child

@@ -8,10 +8,12 @@ workspaces' routes, a link reaches them only as the routes of the machine's
 admins it already reaches (Servers' Save, the analog), and every refusal is
 said before anything is made."""
 
+import dataclasses
+
 import pytest
 
 from .test_api_v1 import token
-from .test_app import access, client  # noqa: F401 (client is a fixture)
+from .test_app import AUTH, HOST, access, client  # noqa: F401 (client is a fixture)
 from .test_workspaces import post_as, workspaces  # noqa: F401 (workspaces is a fixture)
 
 # (method, path): the routes added by the merge, with a body that passes no check (nothing is ever made)
@@ -125,3 +127,59 @@ async def test_the_token_of_a_disabled_person_stops_with_it(workspaces, client, 
     finally:
         settings.disabled.discard("mario")
     assert (await client.get("/api/servers", headers=bot)).status_code == 200
+
+
+def child_of_the_machines_production(settings):
+    """srv: a production of the machine (no test); child: acme's test server, its parent srv."""
+    srv = settings.servers["srv"]
+    settings.servers["child"] = dataclasses.replace(
+        srv, name="child", instances={"test": dataclasses.replace(srv.test, server="child")},
+        stage="test", parent="srv")
+    settings.servers["srv"] = dataclasses.replace(srv, instances={"production": srv.production})
+    settings.workspaces["acme"].servers[:] = ["child"]
+
+
+async def test_a_test_server_is_no_way_to_its_parents_production(workspaces, client):  # noqa: F811
+    """child/production is its parent's production (Settings.instance): a person who does not reach the parent
+    reaches neither through the child (review of the merge, B1)."""
+    child_of_the_machines_production(client.app.state.settings)
+    assert (await client.get("/api/servers/srv/production/log", headers=post_as("mario"))).status_code == 403
+    assert (await client.get("/api/servers/child/production/log", headers=post_as("mario"))).status_code == 403
+    for path in ("/servers/child/production/restart", "/servers/child/merge"):
+        assert (await client.post(path, headers=post_as("mario"))).status_code == 403, path
+    # the machine's admin reaches both, as before
+    assert (await client.get("/api/servers/child/production/log", headers={"Authorization": AUTH})).status_code == 200
+
+
+async def test_a_token_of_some_servers_reaches_no_alias_out_of_them(workspaces, client):  # noqa: F811
+    child_of_the_machines_production(client.app.state.settings)
+    resp = await access(client, "tokens/save", {"name": "kid", "role": "developer", "servers": ["child"], "new": True})
+    assert resp.status_code == 200, resp.text
+    headers = {"Authorization": f"Bearer {resp.json()['token']}"}
+    assert (await client.get("/api/v1/instances/child/production", headers=headers)).status_code == 404
+    assert (await client.get("/api/v1/instances/srv/production", headers=headers)).status_code == 404
+
+
+async def test_nothing_is_made_of_a_workspaces_server_here(workspaces, client, monkeypatch):  # noqa: F811
+    """A test or develop server, a repository: made of a server of the machine only, never of a workspace's, whose
+    git credentials stay in its fence (review of the merge, S7)."""
+    from omniacli import odooservers
+    monkeypatch.setattr(odooservers, "managed", lambda server: True)
+    assert client.app.state.settings.workspace_of("srv") == "acme"
+    for path in ("/api/servers/srv/children/create", "/api/servers/srv/repositories/add"):
+        resp = await client.post(path, headers={"Authorization": AUTH, "Origin": f"http://{HOST}"},
+                                 json={"stage": "test", "name": "srv-test", "url": "https://github.com/x/y.git"})
+        assert resp.status_code == 400 and "of the workspace acme" in resp.text, (path, resp.text[:200])
+
+
+async def test_only_an_admin_who_logs_in_here_reaches_the_virtual_machines(client, monkeypatch):  # noqa: F811
+    """A link of role admin (a central's admins, any on_behalf) reads no VM's root password and makes no VM: the
+    menu shows them to the admins who log in here only, and so do their routes (review of the merge, S5)."""
+    from omniacli import vbox
+    monkeypatch.setattr(vbox, "available", lambda: True)
+    data = (await access(client, "links/save", {"name": "central", "role": "admin", "new": True})).json()
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    assert (await client.get("/api/info", headers=headers)).json()["role"] == "admin"
+    for method, path in [("GET", "/vms"), ("POST", "/api/vms/x/password"), ("POST", "/api/vms/create")]:
+        resp = await ask(client, method, path, headers)
+        assert resp.status_code == 403 and "logs in here" in resp.text, (path, resp.status_code, resp.text[:200])

@@ -39,9 +39,10 @@ async def test_a_link_acts_with_at_most_its_users_role(client):
     link = {"Authorization": f"Bearer {data['token']}"}
     assert settings.links["ops"].user == "anna"
     assert (await client.get("/api/info", headers=link)).json()["role"] == "developer"
-    # its user disabled: the link as it was (no sandbox), its own role
+    # its user disabled: no sandbox, and it only reads (merge of 07/12/2026: upstream gave it back its own
+    # role, admin, more than anna had)
     await access(client, "users/save", {"name": "anna", "role": "developer", "disabled": True})
-    assert (await client.get("/api/info", headers=link)).json()["role"] == "admin"
+    assert (await client.get("/api/info", headers=link)).json()["role"] == "user"
     await access(client, "users/save", {"name": "anna", "role": "user", "disabled": False})
     assert (await client.get("/api/info", headers=link)).json()["role"] == "user"
     # unbound: its own role again
@@ -95,9 +96,9 @@ def test_through_its_link_the_sandbox_is_its_users(server, sandbox):  # noqa: F8
             assert resp.status_code == 200, resp.text
             assert closed(ws) == (1000, "the user is disabled")
         assert sandbox["ensure"] == [("anna", 100)]
-        # now it acts for nobody: no Shell
+        # now it acts for nobody: no Shell (merge of 07/12/2026: and it only reads, refused before the sandbox)
         resp = c.get("/servers/srv/test/shell", headers=headers)
-        assert resp.status_code == 403 and "this link acts for none" in resp.text
+        assert resp.status_code == 403 and "The developer role is required" in resp.text
 
 
 def test_new_link_token_names_its_user(capsys):

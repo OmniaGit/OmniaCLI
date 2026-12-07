@@ -55,7 +55,13 @@ def _split_at_start(settings) -> None:
     Carlo, 07/12/2026)."""
     from . import environments
 
-    for one in environments.split(settings):
+    try:
+        found = environments.split(settings) if getattr(settings, "servers_file", None) else []
+    except (ConfigError, OSError) as exc:
+        # only said: a file it cannot read now stops nothing (the web says its own error)
+        print(f"omniacli: the pairs of the servers file were not looked at: {exc}", file=sys.stderr)
+        found = []
+    for one in found:
         print(f"omniacli: {one.server} holds a production and a test: omniacli split-servers --apply would make "
               f"its test the server {one.child}", file=sys.stderr)
 

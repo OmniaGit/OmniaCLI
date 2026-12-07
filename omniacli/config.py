@@ -613,6 +613,19 @@ class Settings:
                 found = parent.instances.get("production")
         return found
 
+    def env_partners(self, server: str) -> list[str]:
+        """The other servers a request naming server may act on through the aliases of instance() and paired():
+        a test or develop server's production, a production's test servers. Who may not reach all of them may
+        not reach server through those (merge of 07/12/2026: a customer of a test server reached the
+        production of its parent, of the machine)."""
+        srv = self.servers.get(server)
+        if srv is None:
+            return []
+        partners = [srv.parent] if srv.parent else []
+        if srv.stage == "production" and srv.test is None:
+            partners += [c.name for c in self.children(server) if c.stage == "test"]
+        return partners
+
     def paired(self, server: str) -> Server | None:
         """The production and the test an action between them works on
         (merge, copy of production into test, their checks): a server of
@@ -1278,8 +1291,10 @@ class LinkTarget:
     users: tuple[str, ...] = field(default=(), compare=False)
 
     def usable_by(self, name: str, admin: bool) -> bool:
-        """An admin uses every link; another user one that lists it."""
-        return admin or name in self.users
+        """An admin uses every link; another user one that lists it, or one that lists nobody: the links of
+        before the list, which every user of the machine used (merge of 07/12/2026: on an upgrade the
+        developers of a central panel kept their machines; a list keeps a link to its users)."""
+        return admin or not self.users or name in self.users
 
     @property
     def address(self) -> str:

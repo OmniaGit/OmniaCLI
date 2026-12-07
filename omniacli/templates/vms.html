@@ -6,6 +6,7 @@
 {% endblock %}
 {% block content %}
 {% from "_list.html" import list_search, item %}
+{% from "_icons.html" import dialog_x with context %}
 {% include "_list.html" %}
 <h1>{{ _("Virtual machines") }}</h1>
 <p class="muted">{{ _("The VirtualBox machines of OmniaCLI's user on this machine. A VM you prepared (OmniaCLI installed in it, Guest Additions, a host-only adapter, a VDI disk with root as its last partition:") }} <span class="mono">docs/vms.md</span>)
@@ -39,7 +40,7 @@
   <div class="scroll">
   {{ list_search("vms", _("Search VM, state, system, template, link…"), request.query_params.get("q", "")) }}
   <table data-list="vms">
-    <thead><tr><th>VM</th><th>{{ _("State") }}</th><th>{{ _("System") }}</th><th>{{ _("CPUs · memory") }}</th><th>{{ _("Role") }}</th><th></th></tr></thead>
+    <thead><tr><th scope="col">VM</th><th scope="col">{{ _("State") }}</th><th scope="col">{{ _("System") }}</th><th scope="col">{{ _("CPUs · memory") }}</th><th scope="col">{{ _("Role") }}</th><th scope="col"></th></tr></thead>
     {% for vm in vms %}
     <tr {{ item(vm.name ~ " " ~ vm.state ~ " " ~ vm.ostype ~ (" template " ~ (vm.template.label or "") if vm.template is not none else "") ~ (" " ~ vm.link if vm.link else "")) }}
         data-vm="{{ vm.uuid }}" data-name="{{ vm.name }}">
@@ -66,7 +67,7 @@
   </div>
 </div>
 
-<dialog id="template-dialog">
+<dialog id="template-dialog" aria-labelledby="template-title">
   <form method="dialog" id="template-form">
     <h2 id="template-title"></h2>
     <p class="muted">{{ _("The new VMs are copies of it: OmniaCLI logs in them as root through the Guest Additions with this password (then gives each its own). Blank, when changing a template: the password saved stays.") }}</p>
@@ -82,6 +83,7 @@
       <button type="button" id="template-cancel">{{ _("Cancel") }}</button>
     </div>
   </form>
+{{ dialog_x() }}
 </dialog>
 
 <script>
@@ -117,7 +119,7 @@
     for (const button of row.querySelectorAll("[data-do]")) {
       button.onclick = async () => {
         const how = button.dataset.do;
-        if (how === "poweroff" && !confirm(T.powerOff.replace("{name}", row.dataset.name))) return;
+        if (how === "poweroff" && !await omniaAsk(T.powerOff.replace("{name}", row.dataset.name), button, {danger: true})) return;
         button.disabled = true;
         if (await post(`${vm}/${how}`)) {
           result.textContent = how === "start" ? T.starting : T.stopping;
@@ -135,7 +137,7 @@
     };
     const unset = row.querySelector("[data-template-unset]");
     if (unset) unset.onclick = async () => {
-      if (!confirm(T.unset.replace("{name}", row.dataset.name))) return;
+      if (!await omniaAsk(T.unset.replace("{name}", row.dataset.name), unset)) return;
       if (await post(`${vm}/template/unset`)) location.reload();
     };
     const password = row.querySelector("[data-password]");

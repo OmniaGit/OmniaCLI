@@ -42,6 +42,7 @@ file is written again from it, and a role it did not make is never removed.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import grp
 import json
@@ -158,14 +159,29 @@ def _odoo_user() -> pwd.struct_passwd:
 
 
 def _folder(path: Path, uid: int, gid: int, mode: int) -> None:
-    """path made, or kept when it is a folder (never a link), then given to uid:gid with mode."""
-    if path.is_symlink():
-        raise HelperError(f"{path} is a symbolic link")
-    path.mkdir(mode=mode & 0o777, exist_ok=True)
-    if not path.is_dir():
-        raise HelperError(f"{path} is not a folder")
-    os.chown(path, uid, gid)
-    os.chmod(path, mode)
+    """path made, or kept when it is a folder (never a link), then given to uid:gid with mode.
+
+    Walked from BASE's parent (root's, checked by _base) one folder at a time, each opened without following a
+    link and the next one found in it: the owner of BASE, who may rename what is in it, cannot swap a folder for a
+    link between the check and the chown (merge of 07/12/2026, review: a link to /etc chowned by root)."""
+    parts = path.relative_to(BASE.parent).parts
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(BASE.parent, flags)
+    try:
+        for i, part in enumerate(parts):
+            if i == len(parts) - 1:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, mode & 0o777, dir_fd=fd)
+            try:
+                inner = os.open(part, flags, dir_fd=fd)
+            except OSError as exc:
+                raise HelperError(f"{path}: {part} is not a folder (a link, or nothing): {exc.strerror}") from None
+            os.close(fd)
+            fd = inner
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
 
 
 def _base(user: pwd.struct_passwd, odoo: pwd.struct_passwd) -> None:

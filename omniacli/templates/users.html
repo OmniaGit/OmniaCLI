@@ -418,7 +418,7 @@
     }
     if (!data) return;
     // what the sandbox's helper could not do, told before the page reloads
-    if (data.warning) window.alert(data.warning);
+    if (data.warning) await window.omniaSay(data.warning);
     // a customer's user is on its workspace's page, maybe on another machine
     const next = data.page ? omniaPath("{{ prefix }}" + data.page) : null;
     if (data.invite_path) { dialog.close(); OmniaInvite.show(name, data, next, email); return; }

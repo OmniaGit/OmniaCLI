@@ -161,7 +161,7 @@ dialog.sd { --dialog-w: 560px; }
   <div>
     <h1>{{ title }}
       {% if env_parent %}<span class="badge test-badge" title="{{ _('A develop server of {name}', name=env_parent.name) if server.stage == 'develop' else _('A test server of {name}', name=env_parent.name) }}">{{ _("Develop") if server.stage == "develop" else _("Test") }}</span>
-      <span class="muted" style="font-size: var(--fs-14); font-weight: normal">{{ _("of") }} <a href="{{ prefix }}/servers/{{ env_parent.name }}">{{ env_parent.name }}</a></span>
+      <span class="muted" style="font-size: var(--fs-14); font-weight: var(--fw-regular)">{{ _("of") }} <a href="{{ prefix }}/servers/{{ env_parent.name }}">{{ env_parent.name }}</a></span>
       {% elif view == "test" %}<span class="badge test-badge" title="{{ _('The test copy of this instance: try the code here, then bring it to production') }}">{{ _("Develop") if server.stage == "develop" else "Test" }}</span>
       {% elif is_copy %}<span class="badge info" title="{{ _('A copy restored from a backup and neutralized: no scheduled actions, its outgoing mail does not leave. It is not a production.') }}">{{ _("Neutralized copy") }}</span>
       {% elif is_staging %}<span class="badge info" title="{{ _('A dated, neutralized copy of a production') if stagings.parent.backup else _('A copy of a production, made outside OmniaCLI') }}">{{ _("Staging") }}</span>
@@ -352,7 +352,7 @@ dialog.sd { --dialog-w: 560px; }
 <div class="job-band" role="status">{{ _("Job running:") }} {% if running_job %}<a href="{{ prefix }}/jobs/{{ running_job.id }}">{{ tr(running_job.title) }}</a>{% endif %} — {{ _("the buttons come back when it ends.") }}</div>
 {% endif %}
 {% if (children or child_form) and view != "test" %}
-<section class="panel" style="margin-bottom: 14px" id="env-children">
+<section class="panel" style="margin-bottom: var(--sp-16)" id="env-children">
   <div class="page-head" style="margin: 0">
     <h2 style="margin: 0">{{ _("Test and develop servers") }}</h2>
     {% if child_form %}<div class="actions" style="margin: 0">
@@ -368,7 +368,7 @@ dialog.sd { --dialog-w: 560px; }
     <tr><td><a href="{{ prefix }}/servers/{{ c.name }}">{{ c.name }}</a></td>
         <td><span class="role {{ c.stage }}">{{ tr(c.stage) }}</span></td>
         <td>{% if c.status != "active" %}<span class="badge warn">{{ tr(c.status) }}</span>{% endif %}</td>
-        <td>{% if c.web %}<a class="mono" href="{{ c.web }}" target="_blank" rel="noopener">{{ c.web }} ↗</a>{% endif %}</td></tr>
+        <td>{% if c.web %}<a class="mono" href="{{ c.web }}" target="_blank" rel="noopener">{{ c.web }}{{ icon("external-link") }}</a>{% endif %}</td></tr>
     {% endfor %}
   </table>
 </section>
@@ -377,7 +377,7 @@ dialog.sd { --dialog-w: 560px; }
 {# a server OmniaCLI made (docs/odoo_servers.md): its repositories added and removed here, its admins only #}
 {% if is_admin and made_here %}
 {% from "_repositories.html" import repositories as repositories_widget, repositories_script with context %}
-<section class="panel" style="margin-bottom: 14px" id="made-here-repositories">
+<section class="panel" style="margin-bottom: var(--sp-16)" id="made-here-repositories">
   <h2 style="margin-top: 0">{{ _("Repositories") }}</h2>
   <p class="muted">{{ _("Made by OmniaCLI: a repository added is cloned into {roles}, put in their odoo.conf, its requirements installed, and Odoo restarted; install its modules from Odoo's Apps.", roles=repo_roles | join(" " ~ _("and") ~ " ")) }}</p>
   {{ repositories_widget(repo_roles, server.name, prefix ~ "/api/servers/" ~ (server.name | urlencode) ~ "/repositories", keep=("odoo",)) }}
@@ -437,7 +437,7 @@ dialog.sd { --dialog-w: 560px; }
   {% if can_act %}
   {% set pull_image = (buttons[inst.key].service or []) | selectattr("action.id", "equalto", "pull-image") | first %}
   <div class="panel inst-summary" data-summary="{{ prefix }}/api/servers/{{ server.name }}/{{ inst.role }}/summary"
-       data-pull-restart="{{ base }}/pull-restart" data-pull-image="{{ pull_image.url if pull_image and can_act else '' }}"
+       data-pull-restart="{{ base ~ '/pull-restart' if inst.repositories or inst.package else '' }}" data-pull-image="{{ pull_image.url if pull_image and can_act else '' }}"
        data-can="{{ '' if is_busy else 1 }}">
     <dl class="sum-grid">
       {% if is_copy %}

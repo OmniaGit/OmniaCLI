@@ -261,6 +261,9 @@ def drawn_for(link: str, role: str, development: bool, person: str, zone: str = 
     the person's name); zone: the machine's clock (its moments are written by it), "" for this panel's."""
     rank = ROLES.index(role) if role in ROLES else 0
     found = {"drawn_here": link, "can_act": rank >= 1, "is_admin": rank >= 2, "own_user_shells": development,
+             # the Shell of the machine: of its own user where it is a development machine, else a sandbox's
+             # (app._page_context); its VirtualBox machines are on its own pages only
+             "sandbox_shells": not development, "virtual_machines": False,
              "scoped": False, "my_workspaces": [],
              # the crumb «Workspaces» of a workspace's pages (destinations, access log): the machine's admins
              "workspaces_menu": rank >= 2,
@@ -678,6 +681,8 @@ def link_model(link) -> dict:
     ssh = link.ssh
     return {"name": link.name, "url": link.url, "ca_file": link.ca_file, "pages": link.pages,
             "remote": list(link.remote) if ssh is not None else [],
+            # who may use it besides the admins (LinkTarget.users)
+            "users": list(link.users),
             "ssh": {"host": ssh.host, "port": ssh.port, "user": ssh.user, "host_key": ssh.host_key,
                     # behind NAT, through a relay (AD-017 §17.6): its address, port, host key and the tunnel's port
                     "relay": ssh.relay.to_dict() if ssh.relay is not None else None}
