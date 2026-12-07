@@ -6144,6 +6144,24 @@ ACTIONS = {"disk": (disk, 3), "drop": (drop, 2), "limits": (limits, 3), "create"
            "agent-relay-key": (agent_relay_key, 0), "agent-relay-tunnel": (agent_relay_tunnel, 1)}
 
 
+def copy_mark(name: str, storage: str, instance: str) -> dict:
+    """copy-mark <workspace> <storage> <instance>: the instance marked a neutralized copy in its instance.json
+    (COPY_META), as a copy made by create is: a production restored neutralized becomes one, and its mark lives where
+    its folder goes (a move, a handover), not only in the panel's stagings.json."""
+    image, mount = workspace(name, storage)
+    _name("instance", instance)
+    if not mounted(image, mount):
+        raise HelperError(f"the disk of workspace {name} is not mounted")
+    folder = mount / instance
+    meta = _meta(folder)
+    if meta.get(COPY_META) is not True:
+        _write(folder / INSTANCE_FILE, json.dumps({**meta, COPY_META: True}) + "\n")
+    return {"workspace": name, "instance": instance, COPY_META: True}
+
+
+ACTIONS["copy-mark"] = (copy_mark, 3)
+
+
 def run(argv: list[str]) -> dict:
     if not argv or argv[0] not in ACTIONS:
         raise HelperError(f"usage: workspace-helper {' | '.join(ACTIONS)} ...")

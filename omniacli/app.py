@@ -4803,7 +4803,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         after = None
         if neutralize and "neutralize" in options and manual_only(inst):
             async def after(job):
-                # a production with a neutralized database is no production any more: the page says copy
+                # a production with a neutralized database is no production any more: the page says copy. Its mark
+                # goes in its instance.json first, as a copy made so has it: stagings.json alone is lost with the
+                # panel's own state (a file restored from before, a move, a handover; copy_marks_sync reads it back)
+                found = workspace_of(inst.server)
+                if found is not None and inst.restart.type == "compose":
+                    try:
+                        await workspaceops._helper(job, "copy-mark", found[0].name, found[0].storage, found[1])
+                    except JobFailed as exc:
+                        # the database is restored and neutralized already: the record says copy all the same
+                        job.log(f"WARNING: {inst.server} not marked a neutralized copy in its instance.json ({exc}): "
+                                "only this panel's record says it")
                 await record_copy(inst.server, file)
                 job.log(f"{inst.server} is a neutralized copy from now (it was a production)")
         return submit_restore(inst, path, archive, options, True, source, after)

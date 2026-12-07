@@ -12,6 +12,7 @@ import dataclasses
 import json
 import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +21,7 @@ pytest.importorskip("mcp")  # the SDK needs Python 3.10
 from omniacli import apiguard, plugin_api, stagings, workspaceops, workspacehelper  # noqa: E402
 from omniacli.app import create_app  # noqa: E402
 from omniacli.config import parse_servers  # noqa: E402
+from omniacli.docker import DockerPlugin  # noqa: E402
 from omniacli.workspacehelper import INSTANCE_FILE  # noqa: E402
 
 from .conftest import LINK_TOKEN, BasicAsSession  # noqa: E402
@@ -162,6 +164,57 @@ async def test_the_mark_survives_a_restart_without_its_record(copying, client, e
             rows = (await c.get("/api/v1/instances", headers={"Authorization": boss["Authorization"]})).json()
     assert next(r for r in rows if r["server"] == COPY)["kind"] == "neutralized_copy"
     assert stagings.load(stagings_file(env))[COPY]["kind"] == stagings.NEUTRALIZED_COPY
+
+
+async def test_a_production_restored_neutralized_keeps_its_mark_without_its_record(copying, client, env, monkeypatch):
+    """07/12/2026: a production restored neutralized (restore_into_production) became a copy in stagings.json only;
+    its instance.json still said a production. Lose stagings.json (a file restored from before, a move, a handover)
+    and it was a production again, its next restore not neutralized. Its mark is in its instance.json too now."""
+    boss = await admin_token(client)
+    await made(client, boss, name="real", neutralize=False)
+    folder = env["settings"].servers["acme-real"].production.restart.service
+    meta_file = Path(folder).parent / INSTANCE_FILE
+    asked = []
+
+    async def helper_(job, *args, **kwargs):
+        # the helper's own action, on the instance's folder of the test (no sudo here)
+        asked.append(args)
+        assert args[0] == "copy-mark" and args[1:] == ("acme", "main", "real"), args
+        meta_file.write_text(json.dumps({**json.loads(meta_file.read_text()), workspacehelper.COPY_META: True}))
+        return {"workspace": "acme", "instance": "real", workspacehelper.COPY_META: True}
+    monkeypatch.setattr(workspaceops, "_helper", helper_)
+
+    async def backup(self, job, instance, dest_dir, options=None):
+        # the backup of what the restore replaces, always made first
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        return backup_zip(dest_dir / "real_20261207_100000.zip", {"base": "installed"})
+    monkeypatch.setattr(DockerPlugin, "backup", backup)
+    answer = await call(client, "restore_into_production", headers=boss, server_name="acme-real", file="acme.zip",
+                        confirm="acme-real", neutralize=True, wait_seconds=30)
+    assert answer["status"] == "success", (answer.get("error"), answer.get("lines"))
+    assert asked and json.loads(meta_file.read_text()).get(workspacehelper.COPY_META) is True
+    assert plugin_api.neutralized_copy(env["settings"].servers["acme-real"].production)
+    stagings.save(stagings_file(env), {})
+    again = create_app(env["settings"])
+    async with running(again):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(again)),
+                                     base_url=f"http://{HOST}") as c:
+            rows = (await c.get("/api/v1/instances", headers={"Authorization": boss["Authorization"]})).json()
+    assert next(r for r in rows if r["server"] == "acme-real")["kind"] == "neutralized_copy"
+
+
+def test_the_helper_marks_a_production_a_copy(root):  # noqa: F811
+    storage = root["storage"]
+    workspacehelper.disk("acme", str(storage), "2")
+    workspacehelper.limits("acme", "0", "0")
+    workspacehelper.create("acme", str(storage), "shop", "odooplm-20", json.dumps({"_roles": ["production"]}))
+    meta_file = storage / "acme" / "shop" / INSTANCE_FILE
+    before = json.loads(meta_file.read_text())
+    action, count = workspacehelper.ACTIONS["copy-mark"]
+    assert count == 3 and action("acme", str(storage), "shop")[workspacehelper.COPY_META] is True
+    assert json.loads(meta_file.read_text()) == {**before, workspacehelper.COPY_META: True}
+    with pytest.raises(workspacehelper.HelperError):
+        action("acme", str(storage), "../shop")
 
 
 def _copy(tmp_path, meta):
