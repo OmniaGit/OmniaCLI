@@ -32,8 +32,8 @@ TOOLS = {"create_instance", "delete_instance"}
 def tools(copying, env, monkeypatch):
     """copying (workspace acme, acme.zip of Odoo 20 in its import area), with the templates odooplm-20, odoo-20 and
     odoo-19, and the root helper's removal faked: what it was asked in removed, the instance's folder gone."""
-    found = {t.name: t for t in (stacktemplates.load_template(TEMPLATES / n) for n in ("odooplm-20", "odoo-20",
-                                                                                         "odoo-19"))}
+    found = {t.name: t for t in (stacktemplates.load_template(TEMPLATES / n)
+                                 for n in ("odooplm-20", "odoo-20", "odoo-19", "odoo-20-remote"))}
     monkeypatch.setattr(workspaceops, "templates", lambda: found)
     copying["removed"] = []
 
@@ -244,9 +244,8 @@ async def test_the_mark_is_read_from_instance_json_only(tools, client, env):
             "database": "tst", "http_port": 20099, "repositories": [],
             "restart": {"type": "compose", "service": str(folder / "test"), "sudo": True}}}}, settings.logs_dir)}
     settings.workspaces["acme"].servers.append("acme-tst")
-    resp = await client.post(f"{V1}/instances/acme-tst/delete", headers=rest(boss),
-                             json={"dry_run": False, "confirm": "acme-tst"})
-    assert resp.status_code in (403, 404), resp.text
+    error_of(await client.post(f"{V1}/instances/acme-tst/delete", headers=rest(boss),
+                               json={"dry_run": False, "confirm": "acme-tst"}), 403, "not_a_neutralized_copy")
     assert tools["removed"] == []
     # a production of no workspace (srv): nothing to delete here
     error_of(await client.post(f"{V1}/instances/srv/delete", headers=rest(boss), json={}), 404, "not_found")
@@ -264,7 +263,13 @@ async def test_delete_who_may(tools, client, env):
     assert (await client.post(f"{V1}/instances/{copy}/delete", headers=rest(developer), json={})).status_code == 403
     # another workspace's token does not reach it, by MCP nor REST
     assert "No active server" in (await call(client, "delete_instance", headers=beta, server_name=copy))["error"]
-    assert (await client.post(f"{V1}/instances/{copy}/delete", headers=rest(beta), json={})).status_code in (403, 404)
+    assert (await client.post(f"{V1}/instances/{copy}/delete", headers=rest(beta), json={})).status_code == 403
+    # nor does a token of the machine limited to other servers, nor a CI's
+    limited = await admin_token(client, "lim-bot", servers=["srv"])
+    assert "No active server" in (await call(client, "delete_instance", headers=limited, server_name=copy))["error"]
+    ci = await admin_token(client, "ci-bot", ci=True)
+    assert "CI token" in (await call(client, "delete_instance", headers=ci, server_name=copy))["error"]
+    error_of(await client.post(f"{V1}/instances/{copy}/delete", headers=rest(ci), json={}), 403, "forbidden")
     # REST: a wrong confirm, then the workspace's token of neutralized copies only deletes it
     error_of(await client.post(f"{V1}/instances/{copy}/delete", headers=rest(acme),
                                json={"dry_run": False, "confirm": "nope"}), 400, "confirm_required")
@@ -291,3 +296,36 @@ def test_their_texts_in_italian():
     assert i18n.tr("it", said) == ("acme.zip è un database di Odoo 20, il modello odoo-19 è di Odoo 19: un database "
                                    "non si carica in un'altra versione")
     assert i18n.tr("it", "It has no backup on this machine") == "Non ha backup su questa macchina"
+
+
+async def test_review_of_07_12(tools, client, env):
+    """A CI token makes no instance; a remote template and template with staging_of are refused; a marked copy that
+    a staging follows is not deleted; an MCP call repeated with its idempotency_key answers the same shape."""
+    boss = await admin_token(client)
+    ci = await admin_token(client, "ci-bot", ci=True)
+    assert "CI token" in (await call(client, "create_instance", headers=ci, workspace="acme", instance="qa1",
+                                     template="odoo-20"))["error"]
+    error_of(await client.post(f"{V1}/workspaces/acme/instances", headers=rest(ci),
+                               json={"instance": "qa1", "template": "odoo-20"}), 403, "forbidden")
+    assert any("refused: create_instance acme/qa1 (dry run) (forbidden)" in d for d in entries(client))
+    first = await call(client, "create_instance", headers=boss, workspace="acme", instance="qa1", template="odoo-20",
+                       dry_run=False, wait_seconds=30, idempotency_key="qa1-mcp")
+    again = await call(client, "create_instance", headers=boss, workspace="acme", instance="qa1", template="odoo-20",
+                       dry_run=False, wait_seconds=30, idempotency_key="qa1-mcp")
+    assert again["server"] == first["server"] == "acme-qa1" and again["job"]["id"] == first["job"]["id"], again
+    assert tools["made"] == ["qa1"]
+    for args, said in (({"template": "odoo-20-remote"}, "on another machine"),
+                       ({"template": "odooplm-20", "staging_of": "acme-qa1"}, "template: a staging")):
+        refused = await call(client, "restore_new_instance", headers=boss, file="acme.zip", workspace="acme", **args)
+        assert said in refused.get("error", ""), (args, refused)
+    copy = await a_copy(client, boss)
+    data = stagings.load(stagings_file(env))
+    data["acme-stg"] = {"parent": copy, "created": "2026-12-07T10:00:00"}
+    stagings.save(stagings_file(env), data)
+    refused = await call(client, "delete_instance", headers=boss, server_name=copy)
+    assert "not_a_neutralized_copy" in refused["error"] and "acme-stg" in refused["error"], refused
+    assert tools["removed"] == []
+    # a developer's refusal by MCP is in the access log too
+    developer = {**HEADERS, **await token(client, "dev-bot", "developer")}
+    await call(client, "delete_instance", headers=developer, server_name=copy)
+    assert any(d.startswith("refused: delete_instance: delete_instance needs") for d in entries(client))

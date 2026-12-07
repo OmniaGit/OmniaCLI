@@ -242,7 +242,7 @@ HOME_TOOLS = {"move_status", "move_instance", "move_back"}
 NOT_FOR_CI = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
               "move_status", "move_instance", "move_back", *CENTRAL_TOOLS, "destinations_status",
               "set_default_destination", "profiling_status", "profiling_open", "profiling_close",
-              "list_links", "linked_tools", "call_linked", *WORKSPACE_ADMIN_TOOLS}
+              "list_links", "linked_tools", "call_linked", *WORKSPACE_ADMIN_TOOLS, *INSTANCE_TOOLS}
 # the tools that act on a whole workspace or on the machine (a handover, a reception, a switch): never for a token
 # limited to some servers, which reaches the move of its own servers only (app.machine_act says why)
 NOT_FOR_LIMITED = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
@@ -954,7 +954,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if refused is not None:
             raise ToolError(f"{refused.code}: {refused.message}")
 
-    async def once(ctx: Context, tool: str, key: str, arguments: dict, run, keep=None) -> dict:
+    async def once(ctx: Context, tool: str, key: str, arguments: dict, run, keep=None, whole: bool = False) -> dict:
         """A tool that starts a job, with its idempotency_key: the same key with the same arguments
         within 24 hours answers the job of the first call (shared with the REST API's keys). keep(answer): what
         is kept of an answer that is not a job's (a secret it gives once taken out), answered again as it is."""
@@ -972,6 +972,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                 raise ToolError(f"{exc.code}: {exc.message}") from None
             if before is not None:
                 job = jobs.get(str((before["body"] or {}).get("id") or ""))
+                if whole:
+                    # an answer with its job inside (create_instance, delete_instance): the same shape again
+                    kept = {k: v for k, v in (before["body"] or {}).items() if k != "id"}
+                    return {**kept, "job": job_dict(ctx, job, tail=30) if job is not None else None}
                 return job_dict(ctx, job, tail=30) if job is not None else before["body"]
             answer = await run()
             guard.idempotency.remember(who, key, print_, 200, keep(answer) if keep else {"id": answer.get("id")},
@@ -2257,8 +2261,22 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     # New instance and Remove (app.instance_tool_act), as POST /api/v1/workspaces/{workspace}/instances and
     # /api/v1/instances/{server}/delete
 
+    def instance_need(ctx: Context, op: str) -> None:
+        """need(), its refusal in the access log too (NIS 2: every call of these tools, refused ones included)."""
+        try:
+            need(ctx, op)
+        except ToolError as exc:
+            request = getattr(ctx.request_context, "request", None)
+            ip = (getattr(getattr(request, "client", None), "host", "") or "") if request is not None else ""
+            access_log.record("action", "token", caller(ctx), ip, f"refused: {op}: {exc}"[:300], status=403)
+            raise
+
+    def instance_kept(answer: dict) -> dict:
+        """What the idempotency keys keep of an answer with its job inside: the job's id and the rest as it is."""
+        return {"id": (answer.get("job") or {}).get("id"), **{k: v for k, v in answer.items() if k != "job"}}
+
     async def instance_tool(ctx: Context, op: str, wait_seconds: int, **kwargs) -> dict:
-        need(ctx, op)
+        instance_need(ctx, op)
         if api.get("instance_tools") is None:
             raise ToolError(f"This OmniaCLI does not {op.replace('_', ' ')} through MCP")
         request = getattr(ctx.request_context, "request", None)
@@ -2284,7 +2302,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         (<workspace>-<instance>) and the template. Then dry_run=false: the
         answer is the job (get_job). instance: 1-32 a-z 0-9 -; values: the
         template's fields {name: value} (left out: their defaults). Never a
-        token limited to some servers nor one of neutralized copies only
+        CI's token, one limited to some servers nor one of neutralized copies only
         (restore_new_instance makes copies, with template). idempotency_key:
         the same key with the same arguments within 24 hours answers the same
         job. Example: create_instance(workspace="acme", instance="qa1",
@@ -2295,8 +2313,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         return await once(ctx, "create_instance", idempotency_key, {"workspace": workspace, **body},
                           lambda: instance_tool(ctx, "create_instance", wait_seconds, workspace=workspace, body=body,
                                                 dry_run=False),
-                          keep=lambda answer: {"id": (answer.get("job") or {}).get("id"), **{
-                              k: v for k, v in answer.items() if k != "job"}})
+                          keep=instance_kept, whole=True)
 
     @server.tool()
     async def delete_instance(server_name: str, ctx: Context, dry_run: bool = True, confirm: str = "",
@@ -2306,7 +2323,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         workspace (restore_new_instance's, marked so in its instance.json),
         as the workspace's Remove does: its containers, networks, volumes,
         database and folder, then its server. A production, a test, a staging
-        or any instance without the mark is refused, whatever the token.
+        or any instance without the mark is refused, whatever the token, and
+        so is a marked one that other servers follow (its test servers, its
+        stagings: a production restored neutralized). Never a CI's token.
         FIRST with dry_run=true (the default): what would be deleted, and what
         is kept (its backups: the page's Remove keeps them). Then, once the
         user agreed, dry_run=false with confirm=<server name>: the answer is
@@ -2314,15 +2333,14 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         delete_instance(server_name="acme-qa1") then
         delete_instance(server_name="acme-qa1", dry_run=false,
         confirm="acme-qa1")."""
-        need(ctx, "delete_instance")
+        instance_need(ctx, "delete_instance")
         instance(server_name, "production", ctx)
         if dry_run:
             return await instance_tool(ctx, "delete_instance", 0, server=server_name, dry_run=True)
         return await once(ctx, "delete_instance", idempotency_key, {"server_name": server_name, "confirm": confirm},
                           lambda: instance_tool(ctx, "delete_instance", wait_seconds, server=server_name,
                                                 dry_run=False, confirm=confirm),
-                          keep=lambda answer: {"id": (answer.get("job") or {}).get("id"), **{
-                              k: v for k, v in answer.items() if k != "job"}})
+                          keep=instance_kept, whole=True)
 
     server.streamable_http_app(
         streamable_http_path="/mcp", stateless_http=True, json_response=True,

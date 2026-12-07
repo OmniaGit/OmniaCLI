@@ -9719,6 +9719,20 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         /api/v1/instances/{server}/delete with it: every check of the page, then the job started by source
         ({"job"}); a refusal: the page's JSONResponse."""
         ws = a_workspace(workspace)
+        refused = instance_delete_refusal(ws, name, me)
+        if refused is not None:
+            return refused
+
+        async def action(job):
+            await instance_removed(job, ws, name, me.on_behalf or me.name, me.role)
+
+        job = jobs.submit(f"Remove {name}", [f"{name}/production", f"{name}/test"], source, action,
+                          workspace=ws.name)
+        return {"job": job.id}
+
+    def instance_delete_refusal(ws: Workspace, name: str, me: Principal):
+        """Every check of the page's Remove of name in ws (the refusal, a JSONResponse; None: it may): the dry run
+        of delete_instance asks it too, so it never says yes to what the real call refuses."""
         prefix = f"{ws.name}-"
         if name in ws.servers and moves.host_of(name) and not refusal(me, None, ws.name, [name]):
             # an instance placed on another machine (AD-014): deleted there by the provider, not from here
@@ -9734,13 +9748,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"A job is running on {name}: try again when it ends")
         if handover_frozen(name):
             return refuse(handover_frozen(name))
-
-        async def action(job):
-            await instance_removed(job, ws, name, me.on_behalf or me.name, me.role)
-
-        job = jobs.submit(f"Remove {name}", [f"{name}/production", f"{name}/test"], source, action,
-                          workspace=ws.name)
-        return {"job": job.id}
+        return None
 
     @app.post("/api/workspaces/{workspace}/web/save", dependencies=[Depends(admin)])
     async def web_save(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
@@ -22983,6 +22991,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise ActionRefused(f"{file} is a database of Odoo {said}, the template {template_name} is of "
                                     + (f"Odoo {dumpinfo.label(theirs)}" if theirs else "no Odoo version it names")
                                     + ": a database is not loaded into another version")
+            if template.on_remote:
+                # its database on another machine: the page's New instance of a machine's admin, with its address
+                raise ActionRefused(f"The template {template_name} keeps its database on another machine: a new "
+                                    "instance from a database takes a template with a database of its own")
+            try:
+                # the job makes it with the template's defaults: a field without one is said now, not in the job
+                template.values({})
+            except stacktemplates.TemplateError as exc:
+                raise ActionRefused(f"The template {template_name}: {exc}") from None
         else:
             template = await asyncio.to_thread(template_of_series, series)
             if template is None:
@@ -36572,6 +36589,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if not me.can("admin"):
             return ApiError(403, "forbidden", f"{op} needs a token with the role admin, as the page's New instance and "
                                               f"Remove; this one is {me.role}")
+        if me.ci or (me.kind == "token" and settings.token_ci(me.name)):
+            # as create_workspace: a CI's token makes and deletes no instance, whatever its role
+            return ApiError(403, "forbidden", f"A CI token never makes nor deletes an instance ({op})")
         if me.scoped and workspace not in {name for name, _role in me.workspaces}:
             return ApiError(403, "forbidden", f"This token is of workspace {', '.join(n for n, _r in me.workspaces)}: "
                                               f"it {'makes' if op == 'create_instance' else 'deletes'} instances there "
@@ -36603,6 +36623,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                             f"{server} is not a neutralized copy (its instance.json has no mark of one; it is a "
                             f"{kind}): delete_instance deletes neutralized copies only. A production, a test or a "
                             "staging is deleted by a person from its workspace's page")
+        # a production restored neutralized carries the mark too (restore_into_production): one that other servers
+        # follow (its test or develop servers, its stagings) is no throwaway copy, and a person deletes it
+        followers = sorted({c.name for c in settings.children(server)}
+                           | {n for n, info in stagings.load(stagings_file).items() if info.get("parent") == server})
+        if followers:
+            return ApiError(403, "not_a_neutralized_copy",
+                            f"{server} is marked a neutralized copy, but {', '.join(followers)} follow it (its test "
+                            "or develop servers, its stagings): delete_instance deletes a copy nothing depends on; a "
+                            "person deletes it from its workspace's page")
         return found
 
     def deletion_plan(server: str, ws: Workspace, instance: str, scoped: bool) -> dict:
@@ -36611,13 +36640,30 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         srv = settings.servers[server]
         roles = [r for r in ROLES if getattr(srv, r) is not None]
         template = instance_template(ws, instance)
-        try:
-            compose = yaml.safe_load(template.compose) if template is not None else {}
-        except yaml.YAMLError:
-            compose = {}
-        compose = compose if isinstance(compose, dict) else {}
-        services = sorted(compose.get("services") or {})
-        named = sorted(compose.get("volumes") or {})
+        folder = workspaceops.storage_path(ws) / ws.name / instance
+
+        def compose_of(role: str) -> tuple[dict, str]:
+            """The role's own compose file (what docker compose down reads), else its template's."""
+            for name in workspacehelper.composehelper.COMPOSE_FILES:
+                try:
+                    return yaml.safe_load((folder / role / name).read_text(encoding="utf-8")) or {}, "instance"
+                except (OSError, yaml.YAMLError):
+                    continue
+            try:
+                return (yaml.safe_load(template.compose) or {}) if template is not None else {}, "template"
+            except yaml.YAMLError:
+                return {}, "template"
+        containers, volumes, read_from = [], [], set()
+        for role in roles:
+            compose, source = compose_of(role)
+            compose = compose if isinstance(compose, dict) else {}
+            read_from.add(source)
+            containers += [f"{server}-{role}-{svc}-1" for svc in sorted(compose.get("services") or {})]
+            volumes += [f"{server}-{role}_{v}" for v in sorted(compose.get("volumes") or {})]
+        # the PostgreSQL that follows a database coming back or arriving (workspacehelper.remove takes it down first)
+        dedicated = folder / "production" / machinedb.DEDICATED_FOLDER
+        following = [p.name for p in (dedicated / managedreplica.BACK_FOLDER, dedicated / managedreplica.ARRIVE_FOLDER)
+                     if (p / "compose.yaml").is_file()]
         projects = [f"{server}-{r}" for r in roles]
         where = {"dedicated": "its own PostgreSQL container, its data in the instance's folder: dropped with it",
                  "machine": "the machine's PostgreSQL cluster: its database, its role and its line of pg_hba dropped",
@@ -36631,18 +36677,20 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             databases.append({"role": role, "database": inst.options.database, "where": text})
         backups = {}
         for role in roles:
-            folder = settings.backup_dir / server / role
-            count = len(list(folder.glob("*.zip"))) if folder.is_dir() else 0
+            kept = settings.backup_dir / server / role
+            count = len(list(kept.glob("*.zip"))) if kept.is_dir() else 0
             if count:
                 backups[role] = count
-        folder = workspaceops.storage_path(ws) / ws.name / instance
         return {
             "removes": {
                 # docker compose down -v --remove-orphans of each project (workspacehelper.remove)
                 "compose_projects": projects,
-                "containers": [f"{p}-{svc}-1" for p in projects for svc in services],
+                "containers": containers,
                 "networks": [f"{p}_default" for p in projects],
-                "volumes": [f"{p}_{v}" for p in projects for v in named],
+                "volumes": volumes,
+                # where the services were read: the instance's own compose files, or its template's when unreadable
+                "read_from": sorted(read_from),
+                **({"following_databases": following} if following else {}),
                 "databases": databases,
                 "folder": (f"the folder of {instance} on the disk of workspace {ws.name} (code, filestore, database "
                            "data, configuration)") if scoped else str(folder),
@@ -36687,8 +36735,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 answer = await instance_create_act(workspace, payload, me, source, dry_run)
             else:
                 ws, instance = found
-                plan = deletion_plan(server, ws, instance, me.scoped)
-                if dry_run:
+                if server not in stagings.load(stagings_file):
+                    # a marked copy not recorded yet: recorded now, so the page's rule is a copy's (Make and delete
+                    # stagings, capabilities.TOOLS) and the same in the dry run and in the real call
+                    await copy_marks_sync()
+                plan = await asyncio.to_thread(deletion_plan, server, ws, instance, me.scoped)
+                answer = instance_delete_refusal(ws, server, me) if dry_run else None
+                if answer is not None:
+                    pass
+                elif dry_run:
                     answer = {"dry_run": True, "server": server, "workspace": ws.name, "kind": "neutralized_copy",
                               **plan, "next": "Nothing was deleted. Ask the user, then call again with dry_run=false "
                                               f"and confirm={server!r}"}
@@ -36762,7 +36817,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """The role admin first (as the page's New instance), then a body: a token below it is refused whatever it
         sent, the same for a person's token and for a role's (capabilities: the presets are today's roles)."""
         if not me.can("admin"):
-            raise ApiError(403, "forbidden", f"{what} needs a token with the role admin; this one is {me.role}")
+            refused = ApiError(403, "forbidden", f"{what} needs a token with the role admin; this one is {me.role}")
+            access_log.record("action", me.kind, me.name, "", f"refused: {what} ({refused.code})", status=403)
+            raise refused
         if body is None:
             raise ApiError(422, "invalid_request", "The request has no body: see the API's document")
 
