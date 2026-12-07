@@ -107,6 +107,7 @@
   <section class="panel" id="sandboxes">
     <h2 style="margin-bottom: 4px">{{ _("Shell sandboxes (servers)") }}</h2>
     <p class="muted" style="font-size: var(--fs-14); margin-top: 0; line-height: var(--lh-20);">{{ _("On a server the Shell of an instance opens in the sandbox of who opens it: a Linux user of its own, without privileges, with a small disk. Each user's own size is on the Users page.") }}</p>
+    {% if sandboxes_on is defined and not sandboxes_on %}<p class="banner" id="sandboxes-off" role="status">{{ _("Off on this machine: no Shell opens. As root, OMNIACLI_SANDBOXES=1 in /etc/default/omniacli and dpkg-reconfigure omniacli switch them on; the size below is kept for then.") }}</p>{% endif %}
     <div class="form-grid">
       <label for="sandbox-default-mb">{{ _("Disk of a new user (MB)") }}</label>
       <div><input type="number" id="sandbox-default-mb" class="mono" required

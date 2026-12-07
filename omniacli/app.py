@@ -12748,8 +12748,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                       for n in sorted(settings.users)],
             "staff_panel": settings.options.portal_panel,
             "sandbox_limits": list(SANDBOX_MB_LIMITS),
-            # a sandbox is made on a server only (a developer's machine opens OmniaCLI's own shell)
-            "sandboxes": settings.machine != MACHINE_DEVELOPMENT,
+            # a sandbox is made on a server only (a developer's machine opens OmniaCLI's own shell), and only with
+            # OMNIACLI_SANDBOXES=1: off, no size of it is shown
+            "sandboxes": settings.machine != MACHINE_DEVELOPMENT and sandboxops.enabled(),
             "links": [{"name": n, "role": link.role, "fixed": n in fixed.links, "user": link.user}
                       for n, link in sorted(settings.links.items())],
             # the incoming links that act as each user: they act for nobody once it is deleted
@@ -16417,6 +16418,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "webhooks": webhook_rows(),
                 # the default size of a user's shell sandbox on a server, and its limits (sandboxhelper.py)
                 "sandbox_limits": list(SANDBOX_MB_LIMITS),
+                # off (no OMNIACLI_SANDBOXES=1) the section says so: its size is kept for when they are switched on
+                "sandboxes_on": settings.machine != MACHINE_DEVELOPMENT and sandboxops.enabled(),
                 # the logo of this machine's panel (Whitelabel), not of the panel that draws the page
                 "machine_logo": _brand_of(settings)["logo"]}
 

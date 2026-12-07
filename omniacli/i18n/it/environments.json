@@ -262,5 +262,6 @@
  "{vm}: it did not restart within {seconds} s": "{vm}: non si è riavviata entro {seconds} s",
  "{vm}: its host-only adapter ({mac}) got no address within {seconds} s: does the template bring it up at boot (docs/vms.md)?": "{vm}: la sua scheda host-only ({mac}) non ha avuto un indirizzo entro {seconds} s: il template la attiva al boot (docs/vms.md)?",
  "{vm}: no Guest Additions answered within {seconds} s ({why}): are they installed in the template?": "{vm}: le Guest Additions non hanno risposto entro {seconds} s ({why}): sono installate nel template?",
- "{vm}: root's password was refused ({why})": "{vm}: la password di root è stata rifiutata ({why})"
+ "{vm}: root's password was refused ({why})": "{vm}: la password di root è stata rifiutata ({why})",
+ "Off on this machine: no Shell opens. As root, OMNIACLI_SANDBOXES=1 in /etc/default/omniacli and dpkg-reconfigure omniacli switch them on; the size below is kept for then.": "Spente su questa macchina: non si apre nessuna Shell. Da root, OMNIACLI_SANDBOXES=1 in /etc/default/omniacli e dpkg-reconfigure omniacli le accendono; la dimensione qui sotto resta per allora."
 }

@@ -203,7 +203,7 @@ PAGES = (
     Page("options", r"options", "options.html",
          ("portal_url", "portal_refused", "options", "options_file", "machine", "font_sizes", "idle_hours",
           "retention_limits", "syslog_protocols", "metrics", "minutes_limits", "after_limits", "every_limits",
-          "webhooks", "machine_logo", "sandbox_limits"), needs_agent_api=4),
+          "webhooks", "machine_logo", "sandbox_limits", "sandboxes_on"), needs_agent_api=4),
 )
 BY_NAME = {p.name: p for p in PAGES}
 # the least any page here needs: below it, every page of the machine is its own

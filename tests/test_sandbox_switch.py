@@ -89,3 +89,19 @@ def test_the_package_allows_them_with_the_switch(tmp_path):
     said, calls, sudoers = run_sandbox_part(tmp_path, 'OMNIACLI_SANDBOXES="1"\n')
     assert "sandbox-helper *" in sudoers.read_text() and "addgroup" in calls
     assert "shell sandboxes allowed" in said
+
+
+async def test_options_and_users_say_the_sandboxes_are_off(on_a_server, monkeypatch):
+    """Off (no OMNIACLI_SANDBOXES=1, 07/12/2026): Options says so and how to switch them on, Users shows no size of
+    them; on, Options has no such note and Users shows each user's size."""
+    c = on_a_server
+    options = (await c.get("/options", headers={"Authorization": AUTH})).text
+    assert 'id="sandboxes-off"' in options and "OMNIACLI_SANDBOXES=1 in /etc/default/omniacli" in options
+    assert 'id="sandbox-default-mb"' in options  # the size is kept, Save still sends it
+    users = (await c.get("/users", headers={"Authorization": AUTH})).text
+    assert "The disk of its shell sandbox" not in users
+    monkeypatch.setenv("OMNIACLI_SANDBOXES", "1")
+    options = (await c.get("/options", headers={"Authorization": AUTH})).text
+    assert 'id="sandboxes-off"' not in options and 'id="sandbox-default-mb"' in options
+    users = (await c.get("/users", headers={"Authorization": AUTH})).text
+    assert "The disk of its shell sandbox" in users
