@@ -13125,18 +13125,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 web.tokens[name] = hash_token(token)
             web.token_roles[name] = role
             web.token_workspaces[name] = ws.name
+            # the users file as it was: written back when the person the token acts for cannot be written, so
+            # a token is never left without the person that caps it (all or nothing)
+            before = settings.web
             refused = await store_access(web)
             if refused:
                 return refused
-            if token:
-                marks = [m for m, on in (("ci", web.token_ci.get(name)),
-                                         ("neutralized copies only", web.token_neutralized_only.get(name))) if on]
-                servers = web.token_servers.get(name)
-                access_log.record("permissions", me.kind, me.name, ip,
-                                  f"token {name} of {ws.name} made: role {role}"
-                                  + "".join(f", {m}" for m in marks)
-                                  + (f", servers {' '.join(servers)}" if servers else ""), workspace=ws.name)
-            if person != ws.token_people.get(name):
+            person_changed = person != ws.token_people.get(name)
+            if person_changed:
                 people = {t: u for t, u in ws.token_people.items() if t != name}
                 if person:
                     people[name] = person
@@ -13145,7 +13141,20 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 async with workspaces_lock:
                     refused = await store_workspaces(found)
                 if refused:
+                    undone = await store_access(before)
+                    if undone is not None:
+                        _logger.error("The token %s of %s is stored without the person it acts for: the users file "
+                                      "could not be written back", name, ws.name)
                     return refused
+            if token:
+                marks = [m for m, on in (("ci", web.token_ci.get(name)),
+                                         ("neutralized copies only", web.token_neutralized_only.get(name))) if on]
+                servers = web.token_servers.get(name)
+                access_log.record("permissions", me.kind, me.name, ip,
+                                  f"token {name} of {ws.name} made: role {role}"
+                                  + "".join(f", {m}" for m in marks)
+                                  + (f", servers {' '.join(servers)}" if servers else ""), workspace=ws.name)
+            if person_changed:
                 access_log.record("permissions", me.kind, me.name, ip,
                                   f"token {name} of {ws.name} " + (f"for {person}: no more than {person} may"
                                                                   if person else "for no person: its level only"),

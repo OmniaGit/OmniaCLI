@@ -352,3 +352,32 @@ async def test_a_dry_run_replayed_says_nothing_was_made(room, client, env):
     assert first.json()["dry_run"] is True and again.json()["dry_run"] is True
     assert again.json()["exists"] is False and not again.json().get("note"), again.json()
     assert "charles-acme" not in room.tokens
+
+
+async def test_a_token_whose_person_cannot_be_written_is_not_made(room, client, env, monkeypatch):
+    """07/12/2026: the token was stored, then the workspaces file (the person it acts for) could not be written: an
+    orphan token stayed, with no person to cap it. All or nothing: refused, no token, the users file as it was; over
+    MCP, REST and the page."""
+    from omniacli import app as app_module
+    settings = room
+    mcp = await mcp_headers(client, "boss", "admin")
+    rest = await token(client, "boss-rest", "admin")
+    users_before = settings.users_file.read_bytes()
+
+    def broken(*args, **kwargs):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(app_module, "save_workspaces", broken)
+    refused = await call(client, "create_workspace_token", headers=mcp, workspace="acme", name="t-mcp",
+                         role="developer", person="mario", dry_run=False)
+    assert "No space left" in refused.get("error", ""), refused
+    resp = await client.post(f"{WORKSPACES}/acme/tokens", headers=rest,
+                             json={"name": "t-rest", "role": "developer", "person": "mario", "dry_run": False})
+    assert resp.status_code >= 400 and "No space left" in resp.text, resp.text
+    page = await client.post("/api/workspaces/acme/tokens/save", headers=post_as("mario"),
+                             json={"name": "t-page", "role": "developer", "person": "mario", "new": True})
+    assert page.status_code >= 400 and "No space left" in page.text, page.text
+    for name in ("t-mcp", "t-rest", "t-page"):
+        assert name not in settings.tokens and settings.token_workspace(name) == "", name
+    assert settings.users_file.read_bytes() == users_before
+    assert not any(" made: " in e.get("detail", "") and "t-" in e.get("detail", "")
+                   for e in client.app.state.access_log.recent())
