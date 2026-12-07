@@ -135,9 +135,9 @@
     <div class="fb-plan" id="fb-plan" role="status" hidden></div>
     <p class="error" id="fb-error" role="alert"></p>
     <div class="actions">
-      <button type="button" id="fb-cancel" title="{{ _('Closes without changing anything') }}">{{ _("Cancel") }}</button>
       <span title="{{ _('Makes a new staging beside the production, from the same template, and restores this file into it neutralized. It is a job.') }}" id="fb-why"><button type="submit" class="primary" id="fb-create"
         title="{{ _('Makes a new staging beside the production, from the same template, and restores this file into it neutralized. It is a job.') }}">{{ _("Create the staging from this backup") }}</button></span>
+      <button type="button" id="fb-cancel" title="{{ _('Closes without changing anything') }}">{{ _("Cancel") }}</button>
     </div>
   </form>
 {{ dialog_x() }}
@@ -164,10 +164,10 @@
     <div class="up-done" id="up-done" role="status" hidden></div>
     <p class="error" id="up-error" role="alert"></p>
     <div class="actions">
-      <button type="button" id="up-cancel" title="{{ _('Closes this window; an upload going on stops, and what was sent waits two days to be resumed') }}">{{ _("Close") }}</button>
-      <button type="button" id="up-stop" hidden title="{{ _('Stops sending: what was sent waits two days on the machine, and choosing the same file again goes on from there') }}">{{ _("Stop the upload") }}</button>
       <button type="submit" class="primary" id="up-send" disabled title="{{ _('Sends the file in parts to the import area of the workspace chosen (POST …/imports/upload); then it is checked: Odoo version, database, attachments. Not available until a file is chosen.') }}">{{ _("Upload") }}</button>
       <button type="button" class="primary" id="up-next" hidden title="{{ _('Opens the uploaded file\'s Restore into a new instance: a staging of a production of the workspace, or a new instance') }}">{{ _("Make a staging or an instance…") }}</button>
+      <button type="button" id="up-stop" hidden title="{{ _('Stops sending: what was sent waits two days on the machine, and choosing the same file again goes on from there') }}">{{ _("Stop the upload") }}</button>
+      <button type="button" id="up-cancel" title="{{ _('Closes this window; an upload going on stops, and what was sent waits two days to be resumed') }}">{{ _("Close") }}</button>
     </div>
   </form>
 {{ dialog_x() }}
@@ -1053,7 +1053,9 @@
     }
   });
   upStop.addEventListener("click", () => { if (upAbort) upAbort.abort(); });
-  $("up-cancel").addEventListener("click", () => { if (upAbort) upAbort.abort(); upDialog.close(); });
+  $("up-cancel").addEventListener("click", () => upDialog.close());
+  // Close, the X and Esc all close the dialog, and an upload going stops with it (BKP-02)
+  upDialog.addEventListener("close", () => { if (upAbort) upAbort.abort(); });
   // the uploaded file's row, as the list now has it: its dialog
   upNext.addEventListener("click", async () => {
     const t = upResult.target, m = MACHINES.find((x) => x.link === t.link);

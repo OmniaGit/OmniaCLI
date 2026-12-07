@@ -46,3 +46,17 @@ def test_srv06_the_repository_cells_say_their_column_and_row():
     assert "del.onclick = () => { tr.remove(); nameRepos(tbody); };" in text
     assert '<th scope="col"><span class="visually-hidden">{{ _("Actions") }}</span></th>' in text
     assert ".visually-hidden, .reading-quiet:not(.reading-slow) { position: absolute;" in template("base.html")
+
+
+# BKP-02: only Close stopped the upload of «Upload a backup»; its X and Esc closed the dialog and the upload went on
+def test_bkp02_closing_the_upload_dialog_stops_the_upload():
+    text = template("backups.html")
+    assert 'upDialog.addEventListener("close", () => { if (upAbort) upAbort.abort(); });' in text
+    assert '$("up-cancel").addEventListener("click", () => upDialog.close());' in text
+
+
+# BKP-06: Cancel and Close stood before the button that does it, against UX-017 §5.5
+def test_bkp06_the_go_button_comes_before_cancel():
+    text = template("backups.html")
+    assert text.index('id="fb-create"') < text.index('id="fb-cancel"')
+    assert text.index('id="up-send"') < text.index('id="up-next"') < text.index('id="up-stop"') < text.index('id="up-cancel"')
