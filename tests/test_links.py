@@ -42,7 +42,7 @@ async def mine(env, tmp_path):
     conf = tmp_path / "mine"
     conf.mkdir()
     (conf / "links.yaml").write_text(yaml.safe_dump({"links": {
-        "cliente": {"url": "http://customer.test", "token": LINK_TOKEN},
+        "cliente": {"url": "http://customer.test", "token": LINK_TOKEN, "users": ["dev", "viewer", "other", "anna", "luca"]},
         "down": {"url": "https://down.test", "token": "whatever"},
     }}))
     settings = parse_settings({
@@ -299,3 +299,48 @@ async def test_an_older_central_gets_the_old_menu(mine):
                                                      "X-OmniaCLI-Prefix": "/links/cliente"})).text
     assert 'href="/links/cliente/#instances"' in page and 'href="/links/cliente/settings"' in page
     assert 'class="nav-link" href="/backups"' not in page
+
+
+async def test_a_link_is_used_by_the_admins_and_its_users_only(mine):
+    """"down" lists no user: admins only. dev is on "cliente" only: it sees
+    and opens that one, not "down", by every way a user uses a link."""
+    settings = mine.app.state.settings
+    assert settings.link_targets["down"].users == () and "dev" in settings.link_targets["cliente"].users
+    page = (await mine.get("/", headers=as_user("dev"))).text
+    assert 'data-link="cliente"' in page and 'data-link="down"' not in page
+    assert 'data-link="down"' in (await mine.get("/", headers=as_user("admin"))).text
+    resp = await mine.get("/links/down/", headers=as_user("dev"))
+    assert resp.status_code == 403 and "is not yours to use" in resp.text
+    assert (await mine.get("/links/down", headers=as_user("dev"))).status_code == 403
+    assert (await mine.get("/links/cliente/api/info", headers=as_user("dev"))).status_code == 200
+    resp = await mine.post("/api/tunnels/open", json={"link": "down", "server": "srv", "role": "test"},
+                           headers=as_user("dev", post=True))
+    assert resp.status_code == 400 and "No link down" in resp.text
+    # the Links page keeps who may use it
+    resp = await mine.post("/api/links/save", json={"name": "down", "url": "https://down.test", "token": "",
+                                                     "users": ["viewer", "viewer"]}, headers=as_user("admin", post=True))
+    assert resp.status_code == 200, resp.text
+    assert settings.link_targets["down"].users == ("viewer",)
+    assert yaml.safe_load(settings.links_file.read_text())["links"]["down"]["users"] == ["viewer"]
+    page = (await mine.get("/links", headers=as_user("admin"))).text
+    assert 'aria-label="Users of down"' in page and "admins, and viewer" in page
+    resp = await mine.post("/api/links/save", json={"name": "down", "url": "https://down.test", "token": "",
+                                                     "users": ["a b"]}, headers=as_user("admin", post=True))
+    assert resp.status_code == 400 and "a list of user names" in resp.json()["error"]
+
+
+async def test_an_error_a_browser_opens_is_a_page(mine):
+    """A page, a link, a form's button: the error is a page with the way back;
+    the API keeps its JSON."""
+    resp = await mine.get("/links/down/", headers=as_user("dev"))
+    assert resp.status_code == 403 and resp.headers["content-type"].startswith("text/html")
+    assert "<h1>Not allowed</h1>" in resp.text and "is not yours to use" in resp.text and ">Dashboard</a>" in resp.text
+    resp = await mine.get("/servers/nothere", headers=as_user("admin"))
+    assert resp.status_code == 404 and "<h1>Not found</h1>" in resp.text
+    resp = await mine.get("/api/servers/nothere/checks", headers=as_user("admin"))
+    assert resp.headers["content-type"].startswith("application/json")
+    resp = await mine.get("/links/down/", headers={"Authorization": as_user("dev")["Authorization"]})
+    assert resp.status_code == 403 and resp.json()["detail"].startswith("The link down is not yours")
+    # a form's button with no fields: a page too
+    resp = await mine.post("/servers/srv/test/pull", headers=as_user("viewer", post=True))
+    assert resp.headers["content-type"].startswith("text/html") and resp.status_code >= 400

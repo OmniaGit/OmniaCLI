@@ -274,6 +274,14 @@ async def test_the_generic_type(rich_client, env):
     resp = await c.post("/servers/g/test/pull-restart", headers=POST)
     job = await wait_job(c, resp.headers["location"].rsplit("/", 1)[1])
     assert job["status"] == "success", job
+    # nothing to pull: both pull buttons disabled, with the reason
+    resp = await c.post("/api/servers/save", headers=POST, json={
+        "original": None, "name": "g0", "server": {"type": "generic", "test": {**generic, "repositories": []}}})
+    assert resp.status_code == 200, resp.text
+    env["settings"].servers["g0"].status = "active"
+    page = (await c.get("/servers/g0", headers={"Authorization": AUTH})).text
+    assert "/servers/g0/test/pull" not in page
+    assert page.count('disabled title="No git repository and no package for this instance') == 2
     # no command of its own: OmniaCLI cannot start it
     bad = {"type": "generic", "test": {**generic, "restart": {"type": "process"}}}
     resp = await c.post("/api/servers/save", headers=POST, json={"original": None, "name": "g2", "server": bad})

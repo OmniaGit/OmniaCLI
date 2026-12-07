@@ -54,8 +54,8 @@ from starlette.requests import ClientDisconnect, HTTPConnection, cookie_parser
 from starlette.routing import Match
 
 from . import (backupcheck, backupchoices, checks, deployhooks, destinations, enterprise, instancearchive, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, placement, plugins, pluginstore, puller, publisher,
-               schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, treesync, tunnel, workspacehelper,
-               workspaceops)
+               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, treesync, tunnel,
+               vbox, workspacehelper, workspaceops)
 from .accesslog import REQUEST as AUDIT_REQUEST, AccessLog
 from .accesslog import numbered as access_files
 from . import audit, centralbackup, identityimport, identitypass, offsitecentral, offsiterestore, offsitestopped
@@ -87,11 +87,14 @@ from .auth import WORKSPACE_ROLE, Authenticator, Principal, hash_password, hash_
 from .auth import unknown_password
 from . import notify
 from .config import INVITATION_HOURS, Invitation, git_command, invitations_file_of, load_invitations, save_invitations
+from .config import check_parents
 from .config import (
     PUBLISHED_COMMANDS,
     PULLER_FILE_MIB,
     PULLER_KEEP_HOURS,
     ROLES,
+    STAGES,
+    SANDBOX_MB_LIMITS,
     SERVER_NAME,
     MACHINE_DEVELOPMENT,
     SHELL_FONT_SIZE,
@@ -158,6 +161,7 @@ from .config import (
     server_text,
     server_to_dict,
 )
+from . import odoohelper, odooservers
 from .jobs import FINISHED, INTERRUPTED, STARTED as JOBS_STARTED, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, copy_params, instance_off,
                          needs_vector, neutralized_copy, restore_fetched, vector_refusal)
@@ -267,8 +271,10 @@ def _page_context(request: Request) -> dict:
         "console_font": settings.options.shell_font_size if settings else SHELL_FONT_SIZE,
         "console_font_sizes": SHELL_FONT_SIZES,
         "can_act": bool(user and user.can("developer")),
-        # a shell of OmniaCLI's own user: not on a server
+        # a shell of OmniaCLI's own user: not on a server, where the Shell
+        # opens in the user's sandbox (sandboxhelper.py) and Claude not at all
         "own_user_shells": bool(settings and settings.machine == MACHINE_DEVELOPMENT),
+        "sandbox_shells": bool(settings and settings.machine != MACHINE_DEVELOPMENT),
         # restart, start and stop: every role; an MCP token only reads
         "can_restart": bool(user and user.kind != "token"),
         "is_admin": bool(user and user.can("admin")),
@@ -303,6 +309,8 @@ def _page_context(request: Request) -> dict:
         "drawn_here": "",
         # and what the machine says of who looks there (its role there, its kind): drawn_for, below
         **(getattr(request.state, "drawn_for", None) or {}),
+        # VirtualBox on this machine: the Virtual machines page (vbox.py)
+        "virtual_machines": vbox.available(),
     }
 
 
@@ -339,6 +347,8 @@ _TEMPLATES = Jinja2Templates(
     context_processors=[_page_context])
 # a moment of this machine's clock as the page writes it, in the reader's zone (clock.py): {{ job.created | moment }}
 _TEMPLATES.env.filters["moment"] = clock.shown
+# a server row whose state ({role: run_state}) has an instance running
+_TEMPLATES.env.tests["running_any"] = lambda state: "running" in (state or {}).values()
 # The OmniaSolutions "O" (Client2019 Setup/dist/images/omnia.ico, 355x280,
 # centred on a transparent square); served without login, like any favicon.
 _STATIC = Path(__file__).parent / "static"
@@ -1013,6 +1023,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                              None if grant["servers"] is None else frozenset(grant["servers"]))),)
                          if grant is not None else (), remote=found.link, ci=found.ci,
                          neutralized_only=found.neutralized_only)
+    # the shells open now, by user: closed when the user is disabled or deleted
+    live_shells = shell.LiveShells()
     tunnels = tunnel.TunnelManager(
         lambda: settings.options, link_headers,
         lambda user, detail: access_log.record("tunnel", "user", user, "", detail))
@@ -1167,6 +1179,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if scheme.lower() == "bearer":
             token = token.strip()
             name = authenticator.token_name(token)
+            if name is not None and settings.user_disabled(settings.token_person(name) or ""):
+                # a token of a person (an OAuth grant, a workspace's token made for one) whose user is disabled: it
+                # stops with its person (merge of 07/12/2026), and comes back when the user is enabled again
+                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token", headers={"WWW-Authenticate": "Bearer"})
             if name is not None:
                 # an MCP client's token: it may read what its role allows (and
                 # download backups); its actions go through the MCP tools only
@@ -1224,7 +1240,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if menu is not None and request.state.prefix:
                 request.state.central_menu = tuple(p for p in MENU_PLACES if p in menu.split(","))
             on_behalf = request.headers.get(_ON_BEHALF_HEADER, "")
-            role = settings.links[name].role
+            link = settings.links[name]
+            role, acts_as = link.role, ""
+            # bound to a user here who may log in: it acts with at most that
+            # user's role too, and opens that user's sandbox; a user gone,
+            # disabled or of workspaces only: the link as before, no sandbox
+            if (link.user in settings.users and not settings.user_disabled(link.user)
+                    and settings.user_role(link.user) in ACCESS_ROLES):
+                acts_as = link.user
+                own = settings.user_role(link.user)
+                if ACCESS_ROLES.index(own) < ACCESS_ROLES.index(role):
+                    role = own
             cap = request.headers.get(_ROLE_CAP_HEADER, "")
             if cap in ACCESS_ROLES and ACCESS_ROLES.index(cap) < ACCESS_ROLES.index(role):
                 role = cap
@@ -1234,11 +1260,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return delegated(request, name, role, scope_value, method)
             return Principal(name, role, "link", on_behalf if _ON_BEHALF.fullmatch(on_behalf) else "",
                              person=menu is not None and bool(request.state.prefix),
-                             neutralized_only=request.headers.get(apiguard.NEUTRAL_HEADER) == "1")
+                             neutralized_only=request.headers.get(apiguard.NEUTRAL_HEADER) == "1",
+                             acts_as=acts_as)
         # a browser: the session of the login form
         name = sessions.user(request.cookies.get(COOKIE), settings.users)
-        if name is not None and passed_away(name):
-            # its workspaces passed to the central panel (AD-018 slice 5): its login here is off
+        if name is not None and (passed_away(name) or settings.user_disabled(name)):
+            # its workspaces passed to the central panel (AD-018 slice 5), or the user is disabled: its login here
+            # is off
             name = None
         if name is None:
             remote = remote_session(request)
@@ -1961,6 +1989,43 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     app.state.sessions, app.state.authenticator = sessions, authenticator
     app.state.second_factors = second_factors
     app.state.passkeys, app.state.sso = passkey_store, sso_store
+    app.state.live_shells = live_shells
+
+    @app.middleware("http")
+    async def error_pages(request: Request, call_next):
+        """An error a browser opens (a page, a link, a form's button) is a page
+        of its own, not JSON; the API (/api/, also a link's) and the pages'
+        scripts (fetch, which asks */*) keep the JSON they read."""
+        response = await call_next(request)
+        if (response.status_code < 400 or "text/html" not in request.headers.get("accept", "")
+                or "/api/" in request.url.path
+                # the endpoints of programs (MCP and its OAuth, the deploy hooks): their JSON whatever they accept
+                or request.url.path.startswith(("/mcp", "/oauth/", "/.well-known/", "/hooks/"))
+                # a script's call (a JSON body, an upload) reads JSON; a form's button or a page does not
+                or (request.method not in ("GET", "HEAD") and not request.headers.get("content-type", "").startswith(
+                    ("application/x-www-form-urlencoded", "multipart/form-data")) and request.headers.get("content-length", "0") != "0")
+                or not response.headers.get("content-type", "").startswith("application/json")):
+            return response
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        try:
+            data = json.loads(body or b"{}")
+        except ValueError:
+            data = {}
+        message = data.get("error") or data.get("detail") if isinstance(data, dict) else None
+        if isinstance(message, list):
+            # FastAPI's check of a request: the fields it refused
+            message = "; ".join(f"{'.'.join(str(p) for p in m.get('loc', [])[1:])}: {m.get('msg', '')}"
+                                for m in message if isinstance(m, dict))
+        if not isinstance(message, str) or not message:
+            message = body.decode("utf-8", "replace")[:500] or "No more is known."
+        return error_page(request, response.status_code, message)
+
+    def error_page(request: Request, code: int, message: str, title: str = "", more: tuple = ()):
+        titles = {400: "Not done", 401: "Login required", 403: "Not allowed", 404: "Not found",
+                  409: "Not now", 413: "Too big", 502: "No answer", 507: "No room"}
+        return _TEMPLATES.TemplateResponse(request, "error.html", {
+            "title": title or titles.get(code, "Error"), "message": message, "code": code,
+            "path": request.url.path, "more": more}, status_code=code)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -2272,7 +2337,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         LIFETIME, failed tries limited per address and user name."""
         if request.method == "GET":
             next_path = _next_path(request.query_params.get("next", "/"))
-            if sessions.user(request.cookies.get(COOKIE), settings.users) or remote_session(request) is not None:
+            known = sessions.user(request.cookies.get(COOKIE), settings.users)
+            if (known and not settings.user_disabled(known)) or remote_session(request) is not None:
                 return RedirectResponse(next_path, status.HTTP_303_SEE_OTHER)
             return login_page(request, next_path)
         if not _same_origin(request):
@@ -2295,6 +2361,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             limiter.failed(ip, name)
             access_log.record("failed", "user", name, ip, "login form")
             return login_page(request, next_path, "Wrong user name or password.", 401)
+        if settings.user_disabled(name):
+            access_log.record("failed", "user", name, ip, "login form: the user is disabled", status=403)
+            return login_page(request, next_path, "This user is disabled.", 403)
         if passed_away(name):
             # its workspaces passed to the central panel (AD-018 slice 5): said once the password is right
             access_log.record("failed", "user", name, ip, "login form: its workspaces passed to the central panel",
@@ -2676,6 +2745,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             verified = await asyncio.to_thread(passkeys.verify_assertion, credential, ceremony, key, not second)
         except (passkeys.WebAuthnException, ValueError, KeyError, TypeError) as exc:
             return refused(f"«{key.get('name')}» not verified: {exc}")
+        if settings.user_disabled(name):
+            access_log.record("failed", "user", name, ip, "passkey: the user is disabled", status=403)
+            return login_json("This user is disabled.", 403)
         if passed_away(name):
             access_log.record("failed", "user", name, ip, "passkey: its workspaces passed to the central panel",
                               status=403)
@@ -2857,6 +2929,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if problem:
             return refused(problem, "Your user cannot log in with this provider: ask the administrator of the "
                                     "workspace.", 403, email)
+        if settings.user_disabled(name):
+            return refused("the user is disabled", "This user is disabled.", 403, email)
         if passed_away(name):
             # its workspaces passed to the central panel (AD-018 slice 5): its login here is off
             return refused("its workspaces passed to the central panel", passed_refusal(name) + ".", 403, email)
@@ -3471,6 +3545,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         insts = [i for srv in servers for i in srv.instances.values()]
         return dict(zip([i.key for i in insts], await asyncio.gather(*(run_state(i) for i in insts))))
 
+    def row_sort(production: str, child: str) -> str:
+        """The order of a servers' list: a production, then its test and develop servers."""
+        return f"{production.casefold()}\x00{child.casefold()}"
+
     async def remote_servers(me: Principal) -> list[dict]:
         """The servers of every link, as Dashboard rows: an error row for a
         link that does not answer. Only for a user who logs in here."""
@@ -3493,9 +3571,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 for inst in instances.values():
                     text += [inst.get("database", ""), inst.get("service", "")]
                     text += [f"{r['name']} {r['branch']}" for r in inst.get("repositories", [])]
+                # an OmniaCLI of before says no stage: a production, or a test when it has only a test
+                stage = str(srv.get("stage") or ("production" if "production" in instances or not instances
+                                                 else "test"))
+                parent = srv.get("parent") or None
                 rows.append({
                     "link": link.name, "name": srv["name"], "label": f"{link.name} › {srv['name']}",
                     "base": f"/links/{link.name}",
+                    "stage": stage, "parent": parent,
+                    "sort": row_sort(f"{link.name} › {parent or srv['name']}", srv["name"] if parent else ""),
                     "roles": [r for r in ("production", "test") if r in instances],
                     "busy": {r: bool(i.get("busy")) for r, i in instances.items()},
                     # a linked OmniaCLI older than the state: no buttons
@@ -3508,7 +3592,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 })
             return rows
 
-        found = await asyncio.gather(*(one(link) for link in settings.link_targets.values()))
+        found = await asyncio.gather(*(one(link) for link in usable_links(me).values()))
         return [row for rows in found for row in rows]
 
     def customer_text(text: str) -> str:
@@ -3527,6 +3611,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         rows = [
             {
                 "link": "", "name": srv.name, "label": srv.name, "base": prefix_of(request),
+                # a test or develop server (docs/environments.md): its stage and its production, under which it is
+                # listed as a staging is (nest_stagings); "parent" is the staging's own
+                "stage": srv.stage, "env_parent": srv.parent or "",
                 "workspace": settings.workspace_of(srv.name) or "",
                 "roles": [r for r in ("production", "test") if r in srv.instances],
                 "busy": {r: jobs.is_busy(i.key) for r, i in srv.instances.items()},
@@ -3556,7 +3643,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         children: dict[str, list[dict]] = {}
         for row in rows:
             info = known.get(row["name"]) or {}
-            parent = info.get("parent", "")
+            parent = info.get("parent", "") or row.get("env_parent", "")
             # production, staging or neutralized_copy (UX-019): the badge of its row
             row["kind"] = stagings.kind_of(known.get(row["name"]))
             row["parent"] = parent if parent in names and parent != row["name"] else ""
@@ -3585,7 +3672,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         me: Principal = request.state.user
         shown = visible_servers(me)
         context = await server_sections(request, str(params.get("q") or ""), me)
-        links = sorted(settings.link_targets) if me.kind == "user" and shown is None else []
+        links = sorted(usable_links(me)) if me.kind == "user" and shown is None else []
         linked = [{"name": n, "url": settings.link_targets[n].url} for n in links]
         context.update({
             # the load and disks of this machine: not for a user of
@@ -3659,7 +3746,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         base = f"{prefix_of(request)}/servers/{srv.name}"
         buttons = {i.key: action_buttons(i, i.plugin, "instance", me, f"{base}/{i.role}") for i in shown}
         plugin = plugins.registry().get(srv.type)
-        server_buttons = action_buttons(srv, plugin, "server", me, base)
+        # the pair the server's actions work on: a test or develop server's with its parent's production
+        pair = settings.paired(srv.name)
+        server_buttons = action_buttons(pair or srv, plugin, "server", me, base)
         # each dialog of the plugin's own, drawn once
         dialogs = sorted({f"{b['plugin']}/{b['action'].dialog}"
                           for groups in [*buttons.values(), server_buttons]
@@ -3697,7 +3786,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                    "in the server's form (Edit)"))
                 from_link[i.key] = {"disabled": missing}
                 continue
-            known = src.link in (settings.connections if src.is_puller else settings.link_targets)
+            known = src.link in (settings.connections if src.is_puller else usable_links(me))
             from_link[i.key] = {
                 "url": f"{base}/{i.role}/from-link", "link": src.link, "server": src.server,
                 "role": src.role, "label": src.label, "puller": src.is_puller, "known": known,
@@ -3853,7 +3942,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "enterprise": await asyncio.to_thread(enterprise_line, request, srv, me),
             "package_state": {i.key: packages.installed_state(i.package) for i in shown if i.package},
             "auto_state": updater.state,
-            "busy": {i.key: jobs.is_busy(i.key) for i in srv.instances.values()},
+            "busy": {i.key: jobs.is_busy(i.key) for i in (pair or srv).instances.values()},
+            # Servers as environments (docs/environments.md): what goes into which production (None: no pair)
+            "pair": ({"into": pair.production.server, "production": pair.production.key, "test": pair.test.key}
+                     if pair is not None else None),
+            # a test or develop server: its production; a production: its test and develop servers
+            "env_parent": ({"name": srv.parent, "web": getattr(settings.servers[srv.parent].production, "web_url", None)}
+                           if srv.parent and srv.parent in settings.servers else None),
+            "children": [{"name": c.name, "stage": c.stage, "status": c.status,
+                          "web": c.test.web_url if c.test else None}
+                         for c in settings.children(srv.name)],
+            # New test / New develop on a production OmniaCLI made (None: not offered), Delete server on its child
+            "child_form": child_form(srv) if me.can("admin") and me.kind == "user" and not me.scoped else None,
+            "can_delete": bool(me.can("admin") and me.kind == "user" and not me.scoped and odooservers.managed(srv)
+                               and odooservers.can_delete(srv) is None),
+            # its database, named in Delete server's dialog
+            "delete_database": srv.test.options.database if srv.test is not None else "",
+            # a server OmniaCLI made: its repositories changed on its page
+            "made_here": odooservers.managed(srv),
+            "repo_roles": {role: [{"name": r.name, "branch": r.branch} for r in inst.repositories]
+                           for role, inst in srv.instances.items()},
             "busy_job": {i.key: jobs.running_on(i.key) for i in shown},
             # Odoo started by OmniaCLI: its pid, None when stopped
             "running": {i.key: ops.managed_pid(i) for i in shown if i.restart.type == "process"},
@@ -3901,6 +4009,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             {
                 "name": srv.name,
                 "type": srv.type,
+                # what it is for (docs/environments.md); "parent" below: its production, a staging's or a test
+                # or develop server's
+                "stage": srv.stage,
                 "instances": {
                     role: {
                         # the plugin's fields (Odoo: database); a customer gets no host
@@ -3924,7 +4035,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     for role, inst in srv.instances.items()
                 },
                 # a staging: the production it is a copy of, and when (stagings.py)
-                "parent": known.get(srv.name, {}).get("parent", ""),
+                "parent": known.get(srv.name, {}).get("parent", "") or srv.parent or "",
                 # production, staging or neutralized_copy (UX-019): the badge of its row on Instances
                 "kind": stagings.kind_of(known.get(srv.name)),
                 # the machine of that production when it is not this one (a staging
@@ -4555,6 +4666,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_403_FORBIDDEN,
                                 f"The {from_link_role(instance)} role is required for a production")
         link = None if src.is_puller else settings.link_targets.get(src.link)
+        if link is not None and not may_use(link, user):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"The link {src.link} is not yours to use: "
+                                "an admin adds you to its users (Links page)")
         if src.is_puller and src.link not in settings.connections:
             return refuse(f"No puller connection {src.link}: add it on the Pullers page, or change the server")
         if not src.is_puller and link is None:
@@ -4821,15 +4935,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/servers/{server}/merge")
     async def action_merge(request: Request, server: str, user: Principal = Depends(admin)):
-        srv = settings.servers.get(server)
-        if srv is None or not srv.active or srv.production is None or srv.test is None:
+        # a test or develop server: into the production of its parent (docs/environments.md)
+        srv = settings.paired(server)
+        if srv is None:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, f"No server {server} with production and test"
             )
         return started(
             request,
             jobs.submit(
-                f"Merge test to production {server}",
+                f"Merge test to production {server}" if srv.production.server == server
+                else f"Merge {server} into production {srv.production.server}",
                 [srv.production.key, srv.test.key],
                 f"manual: {user}",
                 lambda job: ops.merge_to_production(job, srv, settings.backup_dir),
@@ -4930,6 +5046,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                             user: Principal = Depends(current_user)):
         """An action of the plugin of the server, on the whole server."""
         srv = active_server(server)
+        # a test or develop server's actions work on it and its parent's production (copy production to test)
+        srv = settings.paired(server) or srv
         return await run_action(request, srv, [i.key for i in srv.instances.values()],
                                 plugins.registry().get(srv.type), plugin, action, "server", user)
 
@@ -5179,6 +5297,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "links": sorted(settings.link_targets),
                 # or a puller connection (Pullers page)
                 "connections": sorted(settings.connections),
+                # the productions a test or develop server may name (docs/environments.md)
+                "productions": sorted(n for n, s in settings.servers.items()
+                                      if s.stage == "production" and s.production is not None and n != original),
             },
         }
 
@@ -5465,6 +5586,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # the status is never taken from the form: a save makes a draft,
             # only passing checks make it active
             server_data["status"] = "draft"
+            kept = settings.servers.get(original) if original is not None else None
+            if server_data.get("production") and server_data.get("test") and not (
+                    kept is not None and kept.production is not None and kept.test is not None):
+                # one environment per server; a pair of before (a workspace's) is still saved
+                return refuse("A server holds a production or a test, not both: save the test as a server "
+                              "of its own, stage test, its production this one")
+            if kept is not None and kept.stage != "production" and not server_data.get("production"):
+                # the form does not show them (yet): a saved test or develop server keeps its stage and
+                # parent (a production's is what its instances say, as for a server of before)
+                server_data.setdefault("stage", kept.stage)
+                if kept.parent is not None:
+                    server_data.setdefault("parent", kept.parent)
             try:
                 parsed = parse_servers({name: server_data}, settings.logs_dir)[name]
             except (ConfigError, TypeError, ValueError, AttributeError) as exc:
@@ -5491,7 +5624,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             was_active = original is not None and settings.servers[original].active
             report = None
             if payload.get("activate"):
-                report = await checks.check_server(parsed, settings.backup_dir, settings.machine)
+                # the server of the form gets its git credentials, as a saved one has them
+                gitcredentials.apply(parsed, gitcredentials.options_for(settings, name), settings)
+                report = await checks.check_server(parsed, settings.backup_dir, settings.machine,
+                                                   parent_production(parsed))
                 if checks.passed(report):
                     parsed.status = "active"
                 elif was_active:
@@ -5507,6 +5643,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 # an edited server keeps its place in the list
                 servers[name if key == original else key] = parsed if key == original else srv
             servers.setdefault(name, parsed)
+            if original is not None and name != original:
+                # a renamed production keeps its test and develop servers
+                servers = {k: dataclasses.replace(v, parent=name) if v.parent == original else v
+                           for k, v in servers.items()}
             error = await store(servers)
             if error:
                 return error
@@ -5537,11 +5677,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         before = settings.servers.get(original or name)
         if (before is not None and before.fenced) or over_fenced_folders(parsed, original):
             mark_fenced(parsed)
-        options = gitcredentials.options_for(settings, name)
-        for inst in (parsed.production, parsed.test):
-            for repo in (inst.repositories if inst is not None else []):
-                repo.git_options = options
-        report = await checks.check_server(parsed, settings.backup_dir, settings.machine)
+        gitcredentials.apply(parsed, gitcredentials.options_for(settings, name), settings)
+        report = await checks.check_server(parsed, settings.backup_dir, settings.machine,
+                                           parent_production(parsed))
         return {"ok": checks.passed(report), "checks": checks_said(request, report)}
 
     @app.post("/api/servers/branches", dependencies=[Depends(admin)])
@@ -5571,8 +5709,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         gitcredentials.bind(settings)
         await updater.reload()
 
+    def parent_production(srv) -> Instance | None:
+        """The production of the parent of a test or develop server, None: none."""
+        parent = settings.servers.get(srv.parent) if srv.parent else None
+        return parent.production if parent is not None else None
+
     async def store(servers):
-        """write_servers; a response on error."""
+        """write_servers; a response on error (a test or develop server whose
+        production would not be there any more, or would not be one: 409)."""
+        try:
+            check_parents(servers)
+        except ConfigError as exc:
+            return refuse(str(exc), status.HTTP_409_CONFLICT)
         try:
             await write_servers(servers)
         except OSError as exc:
@@ -5594,11 +5742,223 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # over the folders of a fenced server or a workspace's: fenced (config_save's rule)
             if over_fenced_folders(parsed, None):
                 mark_fenced(parsed)
+            # a parent that is no production here is refused, as on the web
+            check_parents({**settings.servers, name: parsed})
             try:
                 await write_servers({**settings.servers, name: parsed})
             except OSError as exc:
                 raise ConfigError(f"Cannot write {settings.servers_file}: {exc}") from exc
             return parsed
+
+    # --- new Odoo servers made here (odoo/odooservers.py, docs/odoo_servers.md) ---
+
+    @app.get("/config/new-odoo", dependencies=[Depends(admin)])
+    async def config_new_odoo(request: Request):
+        """The wizard: an Odoo server made, configured and live in one job."""
+        found = await asyncio.to_thread(odooservers.pythons)
+        versions = [{"version": v, "python": str(odooservers.python_for(v, found) or "")} for v in odooservers.PYTHONS]
+        return _TEMPLATES.TemplateResponse(request, "new_odoo.html", {
+            "problem": await odooservers.allowed(),
+            "missing": await asyncio.to_thread(odooservers.missing_packages),
+            "versions": versions,
+            "base": str(odoohelper.BASE),
+            "servers": sorted(settings.servers),
+        })
+
+    @app.post("/api/servers/create-odoo", dependencies=[Depends(admin)])
+    async def create_odoo(payload: dict = Body(...), me: Principal = Depends(current_user)):
+        try:
+            spec = odooservers.parse_spec(payload, set(settings.servers))
+        except JobFailed as exc:
+            return refuse(str(exc))
+        source = str(payload.get("credentials_from") or "").strip()
+        if source and settings.workspace_of(source) is not None:
+            # a workspace's credentials are its own (the git fence, Carlo 02/12/2026): never copied to a server of
+            # the machine
+            return refuse(f"{source} is a server of the workspace {settings.workspace_of(source)}: its git "
+                          "credentials stay its own; choose a server of the machine, or type the credential")
+        python = await asyncio.to_thread(odooservers.python_for, spec.version)
+        if python is None:
+            low, high = odooservers.PYTHONS[spec.version]
+            return refuse(f"no Python {low[0]}.{low[1]} to {high[0]}.{high[1]} on this machine for Odoo {spec.version}")
+        spec.python = str(python)
+        problem = await odooservers.allowed()
+        if problem:
+            return refuse(problem)
+        if any(jobs.is_busy(f"{spec.server_of(role)}/{role}") for role in spec.roles):
+            return refuse(f"A job is running on {spec.name}")
+        # the git credentials: those of another server, and/or one typed here
+        scope = f"server:{spec.name}"
+        source = str(payload.get("credentials_from") or "").strip()
+        cred = payload.get("credential") or {}
+        async with credentials_lock:
+            try:
+                found = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
+                entries = dict(found.get(f"server:{source}", {})) if source in settings.servers else {}
+                if cred.get("host") or cred.get("token"):
+                    one = gitcredentials.check(str(cred.get("host") or ""), str(cred.get("username") or "").strip(),
+                                               str(cred.get("token") or ""))
+                    entries[one.host] = one
+                if entries:
+                    found[scope] = entries
+                    await asyncio.to_thread(gitcredentials.save, settings.credentials_file, found)
+            except gitcredentials.CredentialError as exc:
+                return refuse(str(exc))
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.credentials_file}: {exc}", 500)
+        git_options = gitcredentials.options_for(settings, spec.name)
+
+        async def save(data: dict):
+            """{name: data} of the production and its test server, saved together."""
+            async with config_lock:
+                added = [n for n in data if n in settings.servers]
+                if added:
+                    raise JobFailed(f"a server {', '.join(added)} was added meanwhile")
+                try:
+                    parsed = parse_servers(data, settings.logs_dir)
+                except ConfigError as exc:
+                    raise JobFailed(str(exc)) from None
+                error = await store({**settings.servers, **parsed})
+            if error is not None:
+                raise JobFailed(f"the servers file was not written: {error.body.decode()}")
+            return {n: settings.servers[n] for n in data}
+
+        async def action(job):
+            try:
+                await odooservers.create(job, spec, git_options, save)
+            except BaseException:
+                if spec.name not in settings.servers:
+                    async with credentials_lock:
+                        found = await asyncio.to_thread(gitcredentials.load, settings.credentials_file)
+                        if found.pop(scope, None) is not None:
+                            await asyncio.to_thread(gitcredentials.save, settings.credentials_file, found)
+                raise
+
+        job = jobs.submit(f"New Odoo server {spec.name} (Odoo {spec.version})",
+                          [f"{spec.server_of(role)}/{role}" for role in spec.roles], f"manual: {me}", action)
+        return {"job": job.id}
+
+    def odoo_made_here(name: str):
+        """(server) of a request on a server made here (odooservers); a response when refused."""
+        server = settings.servers.get(name)
+        if server is None or not server.active:
+            return refuse(f"No server {name}", status.HTTP_404_NOT_FOUND)
+        if not odooservers.managed(server):
+            return refuse(f"{name} was not made by OmniaCLI: change its repositories in its configuration")
+        if server_busy(name):
+            return refuse(f"A job is running on {name}: try again when it ends")
+        return server
+
+    def all_databases() -> set[str]:
+        """The databases the servers here name."""
+        return {str(db) for srv in settings.servers.values() for i in srv.instances.values()
+                if (db := getattr(i.options, "database", None))}
+
+    def child_form(srv) -> dict | None:
+        """What New test / New develop on a production made here shows; None: not offered."""
+        if srv.stage != "production" or srv.production is None or not odooservers.managed(srv):
+            return None
+        taken = set(settings.servers)
+        return {"url": f"/api/servers/{srv.name}/children/create",
+                "names": {stage: odooservers.default_child_name(srv.name, stage, taken)
+                          for stage in odooservers.CHILD_STAGES},
+                "repositories": [{"name": r.name, "branch": r.branch} for r in srv.production.repositories],
+                "copy_problem": odooservers.can_copy(srv.production)}
+
+    @app.post("/api/servers/{name}/children/create", dependencies=[Depends(admin)])
+    async def server_child_create(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """New test / New develop: a server of its own made of production name
+        (docs/environments.md), live at the end."""
+        parent = odoo_made_here(name)
+        if isinstance(parent, JSONResponse):
+            return parent
+        if parent.stage != "production" or parent.production is None:
+            return refuse(f"{name} is not a production: a test or develop server is made of a production")
+        try:
+            spec = odooservers.parse_child(parent, payload, set(settings.servers), all_databases())
+        except JobFailed as exc:
+            return refuse(str(exc))
+        spec.python = odooservers.python_of(parent.production) or ""
+        if not spec.python:
+            version = odooservers.odoo_major(parent.production)
+            found = await asyncio.to_thread(odooservers.python_for, f"{version}.0") if version else None
+            if found is None:
+                return refuse(f"the Python of {name}'s venv is not known, and none found for Odoo {version}")
+            spec.python = str(found)
+        problem = await odooservers.allowed()
+        if problem:
+            return refuse(problem)
+        production = parent.production
+
+        def parse(data: dict):
+            return parse_servers({spec.name: data}, settings.logs_dir)[spec.name]
+
+        async def save(data: dict):
+            async with config_lock:
+                added = [n for n in data if n in settings.servers]
+                if added:
+                    raise JobFailed(f"a server {', '.join(added)} was added meanwhile")
+                try:
+                    parsed = parse_servers(data, settings.logs_dir)
+                except ConfigError as exc:
+                    raise JobFailed(str(exc)) from None
+                error = await store({**settings.servers, **parsed})
+            if error is not None:
+                raise JobFailed(f"the servers file was not written: {error.body.decode()}")
+            return {n: settings.servers[n] for n in data}
+
+        async def action(job):
+            await odooservers.make_child(job, spec, production, gitcredentials.options_for(settings, name),
+                                         settings.backup_dir, parse, save)
+
+        job = jobs.submit(f"New {spec.stage} server {spec.name} of {name}", [production.key, f"{spec.name}/test"],
+                          f"manual: {me}", action)
+        return {"job": job.id}
+
+    @app.post("/api/servers/{name}/repositories/add", dependencies=[Depends(admin)])
+    async def server_repository_add(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """A repository cloned into the production and test of a server made
+        here, named in their odoo.conf, both restarted."""
+        server = odoo_made_here(name)
+        if isinstance(server, JSONResponse):
+            return server
+        repo, url = str(payload.get("name") or "").strip(), str(payload.get("url") or "").strip()
+        roles = [r for r in ROLES if server.instances.get(r)]
+        branches = {role: str(payload.get(f"{role}_branch") or "").strip() or str(payload.get("production_branch") or "").strip()
+                    for role in roles}
+        try:
+            for branch in branches.values():
+                odooservers.check_repository(repo, url, branch)
+        except JobFailed as exc:
+            return refuse(str(exc))
+        if any(inst.repository(repo) for inst in server.instances.values()):
+            return refuse(f"{name} has a repository {repo} already")
+
+        async def action(job):
+            await odooservers.add_repository(job, server, repo, url, branches, gitcredentials.options_for(settings, name),
+                                           set_repositories)
+
+        job = jobs.submit(f"Add repository {repo} to {name}", [f"{name}/{role}" for role in roles],
+                          f"manual: {me}", action)
+        return {"job": job.id}
+
+    @app.post("/api/servers/{name}/repositories/remove", dependencies=[Depends(admin)])
+    async def server_repository_remove(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        server = odoo_made_here(name)
+        if isinstance(server, JSONResponse):
+            return server
+        repo = str(payload.get("name") or "")
+        if not any(inst.repository(repo) for inst in server.instances.values()):
+            return refuse(f"{name} has no repository {repo}", status.HTTP_404_NOT_FOUND)
+        if repo == "odoo":
+            return refuse("Odoo's own repository stays")
+
+        async def action(job):
+            await odooservers.remove_repository(job, server, repo, set_repositories)
+
+        job = jobs.submit(f"Remove repository {repo} from {name}", [f"{name}/{role}" for role in server.instances],
+                          f"manual: {me}", action)
+        return {"job": job.id}
 
     @app.get("/config/discover", dependencies=[Depends(admin)])
     async def config_discover(request: Request):
@@ -5632,24 +5992,32 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/api/servers/discover", dependencies=[Depends(admin)])
     async def discover_save(payload: dict = Body(...)):
-        """Save what the Discover page chose as drafts: items of {name, role,
-        type, instance}; the items of one name are the instances of one server."""
+        """Save what the Discover page chose as drafts: items of {name, stage,
+        parent, type, instance}, each one server of one environment
+        (docs/environments.md); parent: a production here or of these items.
+        An item of before gives role instead of stage (production or test)."""
         servers: dict[str, dict] = {}
         for item in payload.get("items") or []:
             if not isinstance(item, dict) or not isinstance(item.get("instance"), dict):
-                return refuse("Every item needs a name, a role, a type and its instance")
-            name, role = str(item.get("name") or "").strip(), str(item.get("role") or "")
+                return refuse("Every item needs a name, a stage, a type and its instance")
+            name = str(item.get("name") or "").strip()
+            stage = str(item.get("stage") or item.get("role") or "")
+            parent = str(item.get("parent") or "").strip()
             kind = str(item.get("type") or "")
             if not SERVER_NAME.fullmatch(name):
                 return refuse(f"{name!r}: a server name is letters, digits, '.', '_' and '-'")
-            if role not in ROLES:
-                return refuse(f"{name}: the role is {' or '.join(ROLES)}")
-            server = servers.setdefault(name, {"type": kind, "status": "draft"})
-            if server["type"] != kind:
-                return refuse(f"{name}: its instances are of different types")
-            if role in server:
-                return refuse(f"{name}: two instances of role {role}")
-            server[role] = item["instance"]
+            if stage not in STAGES:
+                return refuse(f"{name}: the stage is {', '.join(STAGES)}")
+            if name in servers:
+                return refuse(f"{name}: two instances with this name; each server holds one environment: "
+                              "give the test its own name and its production")
+            server = servers[name] = {"type": kind, "status": "draft"}
+            if stage == "production":
+                server["production"] = item["instance"]
+            else:
+                server.update({"stage": stage, "test": item["instance"]})
+                if parent:
+                    server["parent"] = parent
         if not servers:
             return refuse("Choose at least one instance")
         async with config_lock:
@@ -5676,7 +6044,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             srv = settings.servers.get(name)
             if srv is None:
                 return refuse(f"No server {name}", status.HTTP_404_NOT_FOUND)
-            report = await checks.check_server(srv, settings.backup_dir, settings.machine)
+            report = await checks.check_server(srv, settings.backup_dir, settings.machine,
+                                               parent_production(srv))
             ok = checks.passed(report)
             if ok and not srv.active:
                 srv.status = "active"
@@ -5720,6 +6089,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if made_by is not None and payload.get("configuration_only") is not True:
                 return refuse(f"{name} is an instance of workspace {made_by.name}: delete it from its page, which "
                               f"removes its containers and its data too")
+            children = [c.name for c in settings.children(name)]
+            if children:
+                # a production with its test and develop servers (docs/environments.md): they go first
+                return refuse(f"{name} is the production of {', '.join(children)}: delete them first",
+                              status.HTTP_409_CONFLICT)
             gh_urls, gh_scopes = await github_urls_of([name]), github_scopes([name])
             servers = {k: v for k, v in settings.servers.items() if k != name}
             error = await store(servers)
@@ -5735,6 +6109,52 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job = jobs.submit(f"CI of {name}: removed with it", [], f"manual: {me}",
                           lambda job: github_after_removal(job, [name], gh_urls, gh_scopes))
         return {"ok": True, "job": job.id}
+
+    async def forget_server(name: str):
+        """name out of the servers file and of its workspaces (under
+        config_lock); a response when refused."""
+        children = [c.name for c in settings.children(name)]
+        if children:
+            return refuse(f"{name} is the production of {', '.join(children)}: delete them first",
+                          status.HTTP_409_CONFLICT)
+        servers = {k: v for k, v in settings.servers.items() if k != name}
+        error = await store(servers)
+        if error:
+            return error
+        # out of its workspace: a later server of the same name is not in it
+        return await rename_in_workspaces(name, None)
+
+    @app.post("/api/servers/{name}/remove", dependencies=[Depends(admin)])
+    async def server_remove(name: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """Delete server: a test or develop server made here taken away with
+        its unit, folder, sudoers lines and database (docs/environments.md)."""
+        srv = odoo_made_here(name)
+        if isinstance(srv, JSONResponse):
+            return srv
+        problem = odooservers.can_delete(srv)
+        if problem:
+            return refuse(problem)
+        if str(payload.get("confirm") or "") != name:
+            return refuse(f"type the name {name} to confirm")
+        problem = await odooservers.allowed()
+        if problem:
+            return refuse(problem)
+        database = str(srv.test.options.database)
+        shared = any(getattr(i.options, "database", None) == database
+                     for other in settings.servers.values() if other.name != name for i in other.instances.values())
+        backup = bool(payload.get("backup"))
+
+        async def forget():
+            async with config_lock:
+                error = await forget_server(name)
+            if error is not None:
+                raise JobFailed(f"{name} stays in the servers file: {error.body.decode()}")
+
+        async def action(job):
+            await odooservers.delete_child(job, srv, settings.backup_dir, backup, shared, forget)
+
+        job = jobs.submit(f"Delete {srv.stage} server {name}", [srv.test.key], f"manual: {me}", action)
+        return {"job": job.id}
 
     # --- workspaces -------------------------------------------------------
 
@@ -12173,7 +12593,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         web = settings.web
         return Access(dict(web.users), dict(web.roles), dict(web.tokens), dict(web.links), dict(web.token_roles),
                       dict(web.token_workspaces), dict(web.token_ci), dict(web.token_servers),
-                      dict(web.token_neutralized_only))
+                      dict(web.token_neutralized_only), set(web.disabled), dict(web.sandbox_mb))
 
     async def store_access(web: Access):
         """Write the users file and make it current; a response on error. On a machine in agent mode the last
@@ -12203,7 +12623,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return None
 
     def other_admins(name: str) -> int:
-        return sum(1 for n in settings.users if n != name and settings.user_role(n) == "admin")
+        """The admins besides name who can log in (a disabled one cannot)."""
+        return sum(1 for n in settings.users
+                   if n != name and settings.user_role(n) == "admin" and not settings.user_disabled(n))
 
     def check_name(kind: str, name: str, fixed: dict, current: dict, new: bool):
         """None when name may be created (new) or edited, a response otherwise."""
@@ -12246,11 +12668,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                        "two_step": second_factors.on(n) or passkey_store.count(n) > 0,
                        "passkeys": passkey_store.count(n), "sessions": open_sessions.get(n, 0),
                        # the second step at the staff's panel made optional by an admin (AD-018 slice 3)
-                       "panel_optional": n in settings.options.panel_optional}
+                       "panel_optional": n in settings.options.panel_optional,
+                       # disabled: it may not log in; the size of its shell sandbox on a server, its shells open now
+                       "disabled": settings.user_disabled(n), "sandbox_mb": settings.user_sandbox_mb(n),
+                       "shells": live_shells.count(n)}
                       for n in sorted(settings.users)],
             "staff_panel": settings.options.portal_panel,
-            "links": [{"name": n, "role": link.role, "fixed": n in fixed.links}
+            "sandbox_limits": list(SANDBOX_MB_LIMITS),
+            # a sandbox is made on a server only (a developer's machine opens OmniaCLI's own shell)
+            "sandboxes": settings.machine != MACHINE_DEVELOPMENT,
+            "links": [{"name": n, "role": link.role, "fixed": n in fixed.links, "user": link.user}
                       for n, link in sorted(settings.links.items())],
+            # the incoming links that act as each user: they act for nobody once it is deleted
+            "links_of": {u: sorted(n for n, link in settings.links.items() if link.user == u) for u in settings.users},
+            # who an incoming link may act as: a user who may log in here (not of workspaces only)
+            "link_users": sorted(n for n in settings.users if settings.user_role(n) in ACCESS_ROLES),
             "tokens": [{"name": n, "role": settings.token_role(n), "fixed": n in fixed.tokens,
                         "workspace": settings.token_workspace(n), "ci": settings.token_ci(n),
                         "neutralized_only": settings.token_neutralized_only(n),
@@ -12483,7 +12915,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def user_save(request: Request, payload: dict = Body(...), me: Principal = Depends(admin)):
         """Create a user (new: true, with a password, or invite: true, a
         one-time link where the person sets its own) or change its role and,
-        when given, its password."""
+        when given, its password, whether it is disabled (not given: as it
+        is) and the size of its shell sandbox on a server (MB: never smaller
+        than it is; a new user gets the default of the Options page)."""
         name, role = str(payload.get("name") or "").strip(), str(payload.get("role") or "")
         password, new = str(payload.get("password") or ""), bool(payload.get("new"))
         invited = new and bool(payload.get("invite"))
@@ -12493,6 +12927,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if not new and frozen_person(name):
             # a person of a workspace passing to the central panel (AD-018 slice 5)
             return frozen_refused(frozen_person(name))
+        disabled = payload.get("disabled", False if new else settings.user_disabled(name))
+        size = payload.get("sandbox_mb")
+        if disabled not in (True, False):
+            return refuse("disabled must be true or false")
+        if size in (None, ""):
+            size = None
+        elif isinstance(size, bool) or not isinstance(size, int) or not (
+                SANDBOX_MB_LIMITS[0] <= size <= SANDBOX_MB_LIMITS[1]):
+            return refuse(f"The sandbox is {SANDBOX_MB_LIMITS[0]} to {SANDBOX_MB_LIMITS[1]} MB")
         async with access_lock:
             web = web_copy()
             refused = (check_name("User", name, settings.fixed.users, settings.users, new)
@@ -12506,19 +12949,48 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     return refuse("You cannot change your own role")
                 if role != "admin" and settings.user_role(name) == "admin" and not other_admins(name):
                     return refuse(f"{name} is the last admin")
+                if disabled and me.kind == "user" and name == me.name:
+                    return refuse("You cannot disable yourself")
+                if disabled and settings.user_role(name) == "admin" and not other_admins(name):
+                    return refuse(f"{name} is the last admin")
+                if size is not None and size < settings.user_sandbox_mb(name):
+                    return refuse(f"The sandbox of {name} is {settings.user_sandbox_mb(name)} MB: "
+                                  "a disk is not made smaller")
+            was_disabled = settings.user_disabled(name)
             if invited:
                 web.users[name] = await asyncio.to_thread(unknown_password)
             elif password:
                 web.users[name] = await asyncio.to_thread(hash_password, password)
             web.roles[name] = role
+            if new and size is None:
+                size = settings.options.sandbox_default_mb
+            if size is not None:
+                web.sandbox_mb[name] = size
+            if disabled:
+                web.disabled.add(name)
+            else:
+                web.disabled.discard(name)
             refused = await store_access(web) or (await drop_invitations(name) if password else None)
             if refused:
                 return refused
+            if disabled:
+                # its shells closed, its browser sessions ended: a disabled user is refused at its next request anyway
+                live_shells.close(name, "the user is disabled")
+                if not was_disabled:
+                    sessions.drop_user(name)
             if invited:
                 made = await invite(request, name, me)
                 if not isinstance(made, dict):
                     return made
                 answer.update(made)
+        if not new and disabled != was_disabled and settings.machine != MACHINE_DEVELOPMENT:
+            # its sandbox's account too (no login, its processes killed);
+            # OmniaCLI refuses a disabled user's shell by itself anyway
+            try:
+                await (sandboxops.disable(name) if disabled else sandboxops.enable(name))
+            except sandboxops.SandboxError as exc:
+                answer["warning"] = f"The sandbox of {name} was not {'disabled' if disabled else 'enabled'}: {exc}"
+                _logger.warning("%s", answer["warning"])
         if invited:
             answer["mail_problem"] = await mail_invitation(request, str(payload.get("email") or "").strip(), name,
                                                            answer["invite_url"])
@@ -12537,15 +13009,32 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse("You cannot delete yourself")
             if settings.user_role(name) == "admin" and not other_admins(name):
                 return refuse(f"{name} is the last admin")
+            warning = ""
+            if settings.machine != MACHINE_DEVELOPMENT:
+                # its sandbox and disk first: one that cannot be deleted keeps the user
+                try:
+                    await sandboxops.delete(name)
+                except sandboxops.SandboxError as exc:
+                    if not exc.refused:
+                        return refuse(f"The sandbox of {name} is not deleted, nor is the user: {exc}", 500)
+                    warning = f"The sandbox of {name}, if it has one, is not deleted: {exc}"
+                    _logger.warning("%s", warning)
+            live_shells.close(name, "the user is deleted")
             web = web_copy()
+            # the links that acted as it act as nobody: they open no sandbox
+            for link_name, link in list(web.links.items()):
+                if link.user == name:
+                    web.links[link_name] = LinkAccess(link.token, link.role)
             del web.users[name]
             web.roles.pop(name, None)
+            web.disabled.discard(name)
+            web.sandbox_mb.pop(name, None)
             refused = await store_access(web) or await drop_invitations(name)
             if refused:
                 return refused
             # the bell's marks of who is gone (bell.py)
             await asyncio.to_thread(bell_reads.forget, name)
-            return {"ok": True}
+            return {"ok": True, **({"warning": warning} if warning else {})}
 
     # --- invitations: a user made without a password gets a one-time link,
     # valid INVITATION_HOURS, where the person sets its own and is logged in;
@@ -12975,16 +13464,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/access/links/save", dependencies=[Depends(admin)])
     async def link_save(payload: dict = Body(...)):
         """Create a link (new: true; its token is in the answer, once) or
-        change its role."""
+        change its role and the local user it acts as ("": none)."""
         name, role = str(payload.get("name") or "").strip(), str(payload.get("role") or "")
+        user = str(payload.get("user") or "").strip()
         new = bool(payload.get("new"))
         async with access_lock:
             refused = check_name("Link", name, settings.fixed.links, settings.links, new) or check_role(role)
             if refused:
                 return refused
+            if user and (user not in settings.users or settings.user_role(user) not in ACCESS_ROLES):
+                return refuse(f"No user {user} here who may log in: a link acts as one of them, or as none")
             web = web_copy()
             token = new_token() if new else None
-            web.links[name] = LinkAccess(hash_token(token) if token else web.links[name].token, role)
+            if not new and "user" not in payload:
+                # who does not say whom the link acts as keeps it as it was
+                user = web.links[name].user
+            web.links[name] = LinkAccess(hash_token(token) if token else web.links[name].token, role, user)
             return await store_access(web) or {"ok": True, "token": token}
 
     def neutralize_refused(me: Principal, neutralize: bool, action: str, ip: str = "") -> ApiError | None:
@@ -13209,6 +13704,24 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No link {name}")
         return link
 
+    def may_use(link: LinkTarget, me: Principal) -> bool:
+        """The one rule of the links' users: an admin here uses every link,
+        another user one that lists it (Links page)."""
+        return me.kind == "user" and link.usable_by(me.name, me.can("admin"))
+
+    def usable_links(me: Principal) -> dict[str, LinkTarget]:
+        return {n: link for n, link in settings.link_targets.items() if may_use(link, me)}
+
+    def a_usable_link(name: str, me: Principal) -> LinkTarget:
+        """A link me may use: 404 none, 403 not for me."""
+        if me.kind != "user":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may use a link")
+        link = a_link(name)
+        if not may_use(link, me):
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                f"The link {name} is not yours to use: an admin adds you to its users (Links page)")
+        return link
+
     async def store_links(links: dict[str, LinkTarget]):
         try:
             await asyncio.to_thread(save_links, settings.links_file, links)
@@ -13237,7 +13750,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "agent_links": sorted(n for n in agent_panels if n in settings.link_targets),
                 # the links whose machine's destinations are kept here (AD-016 §16.4): the switch, when they were
                 # read, how many; never a setting, a secret or a key
-                "offsite": {n: offsite_line(n) for n in settings.link_targets if offsite_store.on(n)}}
+                "offsite": {n: offsite_line(n) for n in settings.link_targets if offsite_store.on(n)},
+                # who may be given a link: the users who log in here and are no admins (they use every link)
+                "link_users": sorted(n for n in settings.users if settings.user_role(n) in ("user", "developer"))}
 
     @app.get("/links", dependencies=[Depends(admin)])
     async def links_page(request: Request):
@@ -13347,7 +13862,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"A link named {name} already exists")
             if not new and name not in settings.link_targets:
                 return refuse(f"No link {name}", status.HTTP_404_NOT_FOUND)
-            data = {k: payload.get(k) for k in ("url", "token", "ca_file", "ssh", "pages")}
+            data = {k: payload.get(k) for k in ("url", "token", "ca_file", "ssh", "pages", "users")}
             if not new and not str(data["token"] or "").strip():
                 data["token"] = settings.link_targets[name].token
             if not new and "pages" not in payload:
@@ -13709,8 +14224,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             request, "link_error.html", {"link": link, "message": message}, status_code=502)
 
     @app.get("/links/{name}")
-    async def link_root(name: str):
-        a_link(name)
+    async def link_root(name: str, me: Principal = Depends(current_user)):
+        a_usable_link(name, me)
         return RedirectResponse(f"/links/{name}/", status.HTTP_307_TEMPORARY_REDIRECT)
 
     def tunnel_reaches_browser(request: Request) -> bool:
@@ -14023,9 +14538,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         link the machine's /api answers and the requests of the pages drawn here pass only as data (JSON, a file
         to save); the pages this panel does not draw (those of who logs in there: an invitation, a plugin's own
         pages under /x/) pass as before, HTML included."""
-        if me.kind != "user":
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may use a link")
-        link = a_link(name)
+        # an admin here uses every link, another user one that lists it (upstream's rule, Links page)
+        link = a_usable_link(name, me)
         # a path with a dot segment or an empty one is refused: the client that passes it on normalises it, and
         # api/%2e/identity/… would reach what the line below keeps from a browser (the review of AD-018 slice 1)
         plain = path
@@ -14647,6 +15161,181 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def apiv1_paths() -> frozenset:
         return frozenset(path for _, path in apiv1.V1_WORKSPACE_TOOLS)
+    # --- VirtualBox machines (vbox.py, docs/vms.md) ------------------------
+
+    vm_lock = asyncio.Lock()
+
+    def vbox_needed() -> None:
+        if not vbox.available():
+            raise HTTPException(status.HTTP_404_NOT_FOUND,
+                                f"No VirtualBox here: {vbox.VBOXMANAGE} is not on the PATH of OmniaCLI's user")
+
+    async def a_vm(vm: str) -> "vbox.Machine":
+        vbox_needed()
+        try:
+            return await vbox.machine(vm)
+        except vbox.VBoxError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No VM {vm}: {exc}") from None
+
+    def vm_passwords() -> dict[str, dict]:
+        try:
+            return vbox.load_passwords(settings.vm_passwords_file)
+        except vbox.VBoxError as exc:
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
+
+    @app.get("/vms", dependencies=[Depends(admin)])
+    async def vms_page(request: Request):
+        vbox_needed()
+        error, found = "", []
+        try:
+            found = await vbox.machines()
+        except vbox.VBoxError as exc:
+            error = str(exc)
+        known = vm_passwords()
+        rows = []
+        for m in found:
+            row = m.to_dict()
+            row["password"] = m.uuid in known
+            # a VM made here: its link, if it still exists
+            link = (m.managed or {}).get("link")
+            row["link"] = link if link in settings.link_targets else ""
+            rows.append(row)
+        return _TEMPLATES.TemplateResponse(request, "vms.html", {
+            "vms": rows, "error": error, "templates": [r for r in rows if r["template"] is not None],
+            "passwords_file": settings.vm_passwords_file})
+
+    @app.post("/api/vms/{vm}/start", dependencies=[Depends(admin)])
+    async def vm_start(vm: str):
+        m = await a_vm(vm)
+        if not m.stopped:
+            return refuse(f"{m.name} is {m.state}")
+        try:
+            await vbox.vbox("startvm", m.uuid, "--type", "headless")
+        except vbox.VBoxError as exc:
+            return refuse(str(exc))
+        return {"ok": True}
+
+    @app.post("/api/vms/{vm}/shutdown", dependencies=[Depends(admin)])
+    async def vm_shutdown(vm: str):
+        """The power button: the guest shuts down by itself."""
+        return await vm_stop(vm, "shutdown")
+
+    @app.post("/api/vms/{vm}/poweroff", dependencies=[Depends(admin)])
+    async def vm_poweroff(vm: str):
+        """The plug pulled out."""
+        return await vm_stop(vm, "poweroff")
+
+    async def vm_stop(vm: str, how: str):
+        m = await a_vm(vm)
+        if m.state not in ("running", "paused"):
+            return refuse(f"{m.name} is {m.state}")
+        try:
+            await vbox.vbox("controlvm", m.uuid, "acpipowerbutton" if how == "shutdown" else "poweroff")
+        except vbox.VBoxError as exc:
+            return refuse(str(exc))
+        return {"ok": True}
+
+    @app.post("/api/vms/{vm}/template/set", dependencies=[Depends(admin)])
+    async def vm_template_set(vm: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """Mark a VM as a template, with root's password in it (guestcontrol
+        logs in with it in the VMs made from it)."""
+        m = await a_vm(vm)
+        label = str(payload.get("label") or "").strip()[:200]
+        password = str(payload.get("password") or "")
+        if not m.stopped:
+            return refuse(f"{m.name} is {m.state}: a template is cloned shut down")
+        problems = await vbox.template_problems(m)
+        if problems:
+            return refuse(f"{m.name} cannot be a template: " + "; ".join(problems))
+        if not password and m.uuid not in vm_passwords():
+            return refuse("Root's password in the VM is needed: OmniaCLI logs in with it in the VMs made from it")
+        async with vm_lock:
+            if password:
+                known = vm_passwords()
+                known[m.uuid] = {"name": m.name, "user": vbox.GUEST_USER, "password": password}
+                try:
+                    await asyncio.to_thread(vbox.save_passwords, settings.vm_passwords_file, known)
+                except OSError as exc:
+                    return refuse(f"Cannot write {settings.vm_passwords_file}: {exc}", 500)
+            try:
+                await vbox.set_extradata(m.uuid, vbox.TEMPLATE_KEY, {
+                    "label": label, "by": me.name, "at": datetime.date.today().isoformat()})
+            except vbox.VBoxError as exc:
+                return refuse(str(exc))
+        return {"ok": True}
+
+    @app.post("/api/vms/{vm}/template/unset", dependencies=[Depends(admin)])
+    async def vm_template_unset(vm: str):
+        m = await a_vm(vm)
+        async with vm_lock:
+            try:
+                await vbox.set_extradata(m.uuid, vbox.TEMPLATE_KEY, None)
+            except vbox.VBoxError as exc:
+                return refuse(str(exc))
+            known = vm_passwords()
+            if known.pop(m.uuid, None) is not None:
+                await asyncio.to_thread(vbox.save_passwords, settings.vm_passwords_file, known)
+        return {"ok": True}
+
+    @app.post("/api/vms/{vm}/password", dependencies=[Depends(admin)])
+    async def vm_password(vm: str):
+        """Root's password of a template or of a VM made here: to an admin, on asking."""
+        m = await a_vm(vm)
+        known = vm_passwords().get(m.uuid)
+        if not known:
+            return refuse(f"OmniaCLI keeps no password of {m.name}", status.HTTP_404_NOT_FOUND)
+        return {"ok": True, "user": known.get("user", vbox.GUEST_USER), "password": known["password"]}
+
+    @app.post("/api/vms/create")
+    async def vm_create(payload: dict = Body(...), me: Principal = Depends(admin)):
+        vbox_needed()
+        try:
+            spec = vbox.NewMachine(template=str(payload.get("template") or ""), name=str(payload.get("name") or "").strip(),
+                                   disk_gb=int(payload.get("disk_gb") or 0), cpus=int(payload.get("cpus") or 0),
+                                   memory_mb=int(payload.get("memory_mb") or 0))
+        except (TypeError, ValueError):
+            return refuse("Disk, CPUs and memory are numbers")
+        try:
+            existing = {m.name for m in await vbox.machines()}
+            vbox.check_new(spec, existing, set(settings.link_targets))
+        except vbox.VBoxError as exc:
+            return refuse(str(exc))
+        except ValueError as exc:
+            return refuse(str(exc))
+        template = await a_vm(spec.template)
+        if template.template is None:
+            return refuse(f"{template.name} is not a template")
+        try:
+            public = await sshlinks.ensure_key(ssh_tunnels.folder)
+        except (sshlinks.SshError, OSError) as exc:
+            return refuse(f"OmniaCLI's SSH key: {exc}", 500)
+        here = re.sub(r"[^A-Za-z0-9._@-]+", "-", socket.gethostname())[:64] or "omniacli"
+
+        async def save_link(link: LinkTarget) -> None:
+            async with links_lock:
+                if link.name in settings.link_targets:
+                    raise JobFailed(f"A link named {link.name} was made meanwhile: the VM's is not saved")
+                refused = await store_links({**settings.link_targets, link.name: link})
+                if refused is not None:
+                    raise JobFailed(f"Cannot save the link {link.name}")
+
+        async def action(job):
+            link = await vbox.create(job, spec, passwords_file=settings.vm_passwords_file,
+                                     private_dir=settings.vm_passwords_file.parent, public_key=public,
+                                     link_name_here=here, save_link=save_link)
+            job.log(f"--- link {link.name} saved: {link.ssh.user}@{link.ssh.host}, OmniaCLI at {link.url}")
+            state = None
+            for _ in range(max(1, int(vbox.TUNNEL_WAIT / vbox.POLL))):
+                state = ssh_tunnels.status(link.name)
+                if state and state["state"] == "up":
+                    job.log("SSH tunnel up")
+                    return
+                await asyncio.sleep(vbox.POLL)
+            job.log(f"The SSH tunnel is not up yet ({(state or {}).get('detail') or 'starting'}): see the Links page")
+
+        job = jobs.submit(f"Create VM {spec.name} from {template.name}",
+                          [f"vms/{spec.name}", f"vms/{template.name}"], f"manual: {me}", action)
+        return {"job": job.id}
 
     # --- the shell of an instance ---------------------------------------
 
@@ -14694,8 +15383,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def shell_refused(instance: Instance, kind: str) -> str | None:
         """Why this machine does not open that shell: on a server nobody gets
-        a shell of OmniaCLI's own user, whatever the role, also through a link."""
-        if settings.machine == MACHINE_DEVELOPMENT:
+        a shell of OmniaCLI's own user, whatever the role, also through a
+        link; its Shell opens in the user's sandbox (sandboxed)."""
+        if settings.machine == MACHINE_DEVELOPMENT or sandboxed(kind):
             return None
         if kind == "psql" and not instance.plugin.db_shell_as_service(instance):
             return None
@@ -14703,6 +15393,29 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # in the container, as its own user: never OmniaCLI's
             return None
         return f"This machine is a server: no {kind} as OmniaCLI's own user"
+
+    def sandboxed(kind: str) -> bool:
+        """The Shell of a server: the login shell of the user's sandbox."""
+        return kind == "shell" and settings.machine != MACHINE_DEVELOPMENT
+
+    def sandbox_owner(me: Principal) -> tuple[str, str | None]:
+        """(the local user whose sandbox me opens, why none), refused when
+        that user is disabled or there is none (a link acting for nobody here)."""
+        if me.scoped or me.via or me.remote or me.kind not in ("user", "link"):
+            # a user or a token of workspaces (here, through its home or served by a central panel), a token: the
+            # customers never get a shell of this machine, not even a sandbox
+            return "", "This machine is a server: its Shell opens in the sandbox of a user of this machine only"
+        owner = me.name if me.kind == "user" else (me.acts_as if me.kind == "link" else "")
+        if not owner:
+            return "", ("This machine is a server: its Shell opens in the sandbox of a user of this machine, "
+                        "and this link acts for none (an admin here chooses one on the Users page)")
+        if owner not in settings.users:
+            return owner, f"No user {owner} on this machine"
+        if settings.user_role(owner) not in ACCESS_ROLES:
+            return owner, f"{owner} is a user of workspaces: no sandbox on this machine"
+        if settings.user_disabled(owner):
+            return owner, f"The user {owner} is disabled"
+        return owner, None
 
     def shell_instance(server: str, role: str, kind: str) -> Instance:
         active_server(server)
@@ -14715,23 +15428,31 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_404_NOT_FOUND, run)
         return instance
 
-    async def shell_page(request: Request, server: str, role: str, kind: str):
+    async def shell_page(request: Request, server: str, role: str, kind: str, me: Principal | None = None):
         return _TEMPLATES.TemplateResponse(request, "shell.html", await page_context(
             "shell", request, {"server": server, "role": role, "kind": kind}))
 
-    def shell_context(server: str, role: str, kind: str) -> dict:
-        """The shell page's fields (AD-017 §17.1: values, not the instance)."""
+    def shell_context(server: str, role: str, kind: str, me: Principal) -> dict:
+        """The shell page's fields (AD-017 §17.1: values, not the instance); on a server its Shell is the
+        login shell of the user's sandbox (sandboxhelper.py), refused when me has none."""
         if kind not in shell_kinds:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No shell {kind}")
         instance = shell_instance(server, role, kind)
         folder, run = shell_kinds[kind]
         command, _, stay = run(instance)
         where = folder(instance)
-        return {"instance": {"server": instance.server, "role": instance.role, "key": instance.key},
-                "folder": str(where) if where else None, "kind": kind, "command": command, "stay": stay,
-                "system_user": pwd.getpwuid(os.getuid()).pw_name, "shell": shell.login_shell()[0],
-                "drops": str(shell.drops_folder(instance.server, instance.role)), "drop_days": shell.DROP_DAYS,
-                "drop_max": shell.DROP_MAX}
+        context = {"instance": {"server": instance.server, "role": instance.role, "key": instance.key},
+                   "folder": str(where) if where else None, "kind": kind, "command": command, "stay": stay,
+                   "system_user": pwd.getpwuid(os.getuid()).pw_name, "shell": shell.login_shell()[0],
+                   "drops": str(shell.drops_folder(instance.server, instance.role)), "drop_days": shell.DROP_DAYS,
+                   "drop_max": shell.DROP_MAX, "sandbox": None}
+        if sandboxed(kind):
+            owner, refused = sandbox_owner(me)
+            if refused:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, refused)
+            context.update(sandbox={"owner": owner, "mb": settings.user_sandbox_mb(owner)}, folder=None,
+                           shell=shell.SANDBOX_SHELL[0])
+        return context
 
     async def shell_socket(websocket: WebSocket, server: str, role: str, kind: str, me: Principal):
         """A login shell of the user running OmniaCLI, in the instance's first
@@ -14759,10 +15480,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         ip = websocket.client.host if websocket.client else ""
         who = f", acting for {me.on_behalf}" if me.on_behalf else ""
         what = f"{instance.key} {kind}" if command else instance.key
+        owner, as_user = me.name if me.kind == "user" else "", ""
+        if sandboxed(kind):
+            owner, refused = sandbox_owner(me)
+            if refused:
+                await websocket.close(1008, refused[:120])
+                return
+            try:
+                made = await sandboxops.ensure(owner, settings.user_sandbox_mb(owner))
+            except sandboxops.SandboxError as exc:
+                _logger.warning("sandbox of %s: %s", owner, exc)
+                with contextlib.suppress(RuntimeError):
+                    await websocket.close(1011, f"The sandbox of {owner}: {exc}"[:120])
+                return
+            as_user = made["user"]
+            what = f"{what} in the sandbox {as_user} of {owner} ({made['mb']} MB)"
         access_log.record("shell", me.kind, me.name, ip, f"{what} opened{who}")
         opened = time.monotonic()
         try:
-            await shell.serve(websocket, folder(instance), command, env, stay)
+            await shell.serve(websocket, folder(instance), command, env, stay,
+                              live=live_shells, owner=owner, as_user=as_user)
         except OSError as exc:
             _logger.warning("shell of %s: %s", instance.key, exc)
             with contextlib.suppress(RuntimeError):
@@ -14776,6 +15513,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         instance's drops folder: the page types the path it answers. Allowed
         where that shell opens, for whom may open it (a link too)."""
         instance = shell_instance(server, role, kind)
+        if sandboxed(kind):
+            # OmniaCLI's user cannot write in a sandbox's home
+            return refuse("Files cannot be dropped on the shell of a sandbox", status.HTTP_403_FORBIDDEN)
         name = shell.drop_name(name)
         length = request.headers.get("content-length", "")
         if length.isdigit() and int(length) > shell.DROP_MAX:
@@ -14801,9 +15541,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 me: Principal):
         """The shell of a linked instance's server, as the link, with at most our role."""
         await websocket.accept()
-        link = settings.link_targets.get(name)
-        if me.kind != "user" or link is None:
-            await websocket.close(1008, "Only a user who logs in here may use a link" if link else f"No link {name}")
+        try:
+            link = a_usable_link(name, me)
+        except HTTPException as exc:
+            await websocket.close(1008, str(exc.detail)[:120])
             return
         try:
             await proxy_websocket(websocket, link, f"servers/{server}/{role}/{kind}/ws",
@@ -14817,7 +15558,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         /servers/{server}/{role}/{kind} would catch the plugins' routes)."""
         @app.get(f"/servers/{{server}}/{{role}}/{kind}", name=f"{kind}_page")
         async def page(request: Request, server: str, role: str, me: Principal = Depends(developer)):
-            return await shell_page(request, server, role, kind)
+            return await shell_page(request, server, role, kind, me)
 
         @app.post(f"/servers/{{server}}/{{role}}/{kind}/upload", name=f"{kind}_upload")
         async def upload(request: Request, server: str, role: str, name: str = "",
@@ -14904,7 +15645,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/tunnels/open")
     async def tunnels_open(request: Request, payload: dict = Body(...), me: Principal = Depends(current_user)):
         tunnel_user(me)
-        link = settings.link_targets.get(str(payload.get("link") or ""))
+        link = usable_links(me).get(str(payload.get("link") or ""))
         server, role = str(payload.get("server") or ""), str(payload.get("role") or "")
         if link is None:
             return refuse(f"No link {payload.get('link')}")
@@ -15359,6 +16100,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                   ("/groups", t("Groups"), t("The groups the instances and the linked OmniaCLI are arranged in"), admin_here),
                   ("/pullers", t("Publications"), t("The instances that cannot be reached from outside: who publishes them, who relays, who operates them"), admin_here),
                   ("/schedules", t("Schedules"), t("Actions run at set times: backups, updates, restarts"), admin_here),
+                  # VirtualBox on this machine (vbox.py, docs/vms.md): its VMs, and new ones made from a template
+                  ("/vms", t("Virtual machines"), t("The VirtualBox machines of this machine, and the templates new ones are made from"),
+                   admin_here and me.kind == "user" and vbox.available()),
                   ("/destinations", t("Backup destinations"), t("Where the automatic backups are copied, encrypted: SFTP, FTP, S3, Drive, Dropbox…"), admin_here),
                   # this panel's own (AD-017 slice 7): set on it, never through a link
                   ("/central-backup", t("Protection of this panel"), t("Its own state sealed every night on a destination, and the way back on a new machine"), admin_here and me.kind == "user"),
@@ -15441,7 +16185,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     # the linked servers' groups (Edit groups, the Dashboard's Linked): the machines are links
                     "groups": [g.to_dict() for g in settings.groups.get("links", [])]}
         if page == "discover":
-            return {"roles": list(ROLES)}
+            # each server found is one environment (docs/environments.md): its stage, a test or develop one its
+            # production, one of these or one found on the page
+            return {"roles": list(ROLES), "stages": list(STAGES),
+                    "productions": sorted(n for n, s in settings.servers.items()
+                                          if s.stage == "production" and s.production is not None)}
         if page == "connection":
             name = str(params.get("name") or "")
             run = a_connection(name)
@@ -15449,7 +16197,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     "commands": list(PUBLISHED_COMMANDS)}
         if page == "shell":
             return shell_context(str(params.get("server") or ""), str(params.get("role") or ""),
-                                 str(params.get("kind") or ""))
+                                 str(params.get("kind") or ""), me)
         if page == "help":
             # seen through a link, the address the browser knows is the other instance's
             return {"base_url": portal_url() or ("https://<address of this OmniaCLI>" if prefix_of(request)
@@ -15551,7 +16299,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                      "portal_staff", "provider_label",
                      "restart_after", "restart_down", "restart_every", "second_factor", "shell_font_size", "smtp_host",
                      "smtp_port", "smtp_security", "smtp_user", "syslog_ca_file", "syslog_host", "syslog_port",
-                     "syslog_protocol", "tunnel_bind", "tunnel_idle_hours", "tunnel_ports")
+                     "syslog_protocol", "tunnel_bind", "tunnel_idle_hours", "tunnel_ports", "sandbox_default_mb")
 
     @context_of("options")
     async def options_context(request: Request, params: dict) -> dict:
@@ -15568,6 +16316,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "metrics": MONITOR_METRICS, "minutes_limits": MONITOR_MINUTES_LIMITS,
                 "after_limits": RESTART_AFTER_LIMITS, "every_limits": RESTART_EVERY_LIMITS,
                 "webhooks": webhook_rows(),
+                # the default size of a user's shell sandbox on a server, and its limits (sandboxhelper.py)
+                "sandbox_limits": list(SANDBOX_MB_LIMITS),
                 # the logo of this machine's panel (Whitelabel), not of the panel that draws the page
                 "machine_logo": _brand_of(settings)["logo"]}
 
@@ -15621,6 +16371,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if not isinstance(payload.get("brand"), dict):
             # the panel's name and colour (Whitelabel): not posted keeps the saved ones
             payload = {**payload, "brand": {"name": current.brand_name, "color": current.brand_color}}
+        if not isinstance(payload.get("sandbox"), dict):
+            # the default size of a sandbox: not posted keeps the saved one
+            payload = {**payload, "sandbox": {"default_mb": current.sandbox_default_mb}}
         try:
             options = parse_options(payload)
         except ConfigError as exc:
@@ -35118,7 +35871,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def api_row(inst: Instance, state: str) -> dict:
         known = stagings.load(stagings_file).get(inst.server, {})
+        srv = settings.servers.get(inst.server)
         return {"server": inst.server, "role": inst.role, "type": inst.type, "state": state,
+                # what its server is for, and a test or develop server's production (docs/environments.md), as
+                # MCP's list_servers says them
+                "stage": srv.stage if srv is not None else "production", "parent": srv.parent if srv is not None else None,
                 "busy": jobs.is_busy(inst.key), "workspace": settings.workspace_of(inst.server) or None,
                 "staging_of": known.get("parent") or None, "by_hand": manual_only(inst),
                 "kind": instance_kind(inst),

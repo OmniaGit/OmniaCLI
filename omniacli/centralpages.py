@@ -117,6 +117,10 @@ SERVER_FIELDS = (
     "dialogs", "core_groups", "settings_rows", "db_line", "replica_line", "machine_admin", "repo_status",
     "repo_urls", "odoo_params", "param_role", "enterprise", "package_state", "auto_state", "busy", "busy_job",
     "running", "service_state", "run_state", "jobs",
+    # servers as environments (docs/environments.md): the pair a merge works on, the production of a test or develop
+    # server, a production's test and develop servers, New test/develop and Delete server, the repositories of a
+    # server OmniaCLI made
+    "pair", "env_parent", "children", "child_form", "can_delete", "delete_database", "made_here", "repo_roles",
 )
 
 # the 12 pages of class A (AD-017 §17.1): a shell whose script reads /api, a context of a few plain values
@@ -129,12 +133,12 @@ PAGES = (
     Page("backups", r"backups", "backups.html", ("here_name", "links", "upload_here", "upload_links", "restore_links")),
     Page("machines", r"machines", "machines.html",
          ("provision_key", "package_url", "link_user", "machines", "groups")),
-    Page("discover", r"config/discover", "discover.html", ("roles",)),
+    Page("discover", r"config/discover", "discover.html", ("roles", "stages", "productions")),
     Page("connection", rf"pullers/connections/(?P<name>{_SEGMENT})", "connection.html",
          ("name", "connection", "commands")),
     Page("shell", rf"servers/(?P<server>{_SEGMENT})/(?P<role>production|test)/(?P<kind>shell|claude|psql|terminal)",
          "shell.html", ("instance", "folder", "kind", "command", "stay", "system_user", "shell", "drops",
-                        "drop_days", "drop_max")),
+                        "drop_days", "drop_max", "sandbox")),
     Page("help", r"help", "help.html", ("base_url",)),
     Page("about", r"about", "about.html"),
     Page("settings", r"settings", "settings.html", ("groups",)),
@@ -164,7 +168,8 @@ PAGES = (
          needs_agent_api=3),
     Page("enterprise", r"enterprise", "enterprise.html",
          ("source", "error", "default_url", "public_key", "file", "copies", "root", "helpers"), needs_agent_api=3),
-    Page("links", r"links", "links.html", ("links", "links_file", "public_key", "ssh", "agent_links", "offsite"),
+    Page("links", r"links", "links.html", ("links", "links_file", "public_key", "ssh", "agent_links", "offsite",
+                                               "link_users"),
          needs_agent_api=3),
     Page("tunnels", r"tunnels", "tunnels.html", needs_agent_api=3),
     Page("groups", r"groups", "groups.html", ("lists", "known", "groups_file"), needs_agent_api=3),
@@ -188,7 +193,7 @@ PAGES = (
     Page("users", r"users", "users.html",
          ("users", "links", "tokens", "api_base", "server_names", "grants", "oauth_reach", "users_file", "roles",
           "user_roles", "min_password", "can_mail", "portal_url", "portal_settable", "invitation_hours", "link_names",
-          "staff_panel"),
+          "staff_panel", "sandbox_limits", "sandboxes", "link_users", "links_of"),
          needs_agent_api=4),
     Page("pullers", r"pullers", "pullers.html",
          ("pullers", "links", "pullers_file", "keep_hours", "max_file_mib", "now", "publications", "publications_file",
@@ -198,7 +203,7 @@ PAGES = (
     Page("options", r"options", "options.html",
          ("portal_url", "portal_refused", "options", "options_file", "machine", "font_sizes", "idle_hours",
           "retention_limits", "syslog_protocols", "metrics", "minutes_limits", "after_limits", "every_limits",
-          "webhooks", "machine_logo"), needs_agent_api=4),
+          "webhooks", "machine_logo", "sandbox_limits"), needs_agent_api=4),
 )
 BY_NAME = {p.name: p for p in PAGES}
 # the least any page here needs: below it, every page of the machine is its own
@@ -472,7 +477,8 @@ def plain(value, where: str = ""):
     if isinstance(value, Instance):
         return instance_model(value)
     if isinstance(value, Server):
-        return {"name": value.name, "production": instance_model(value.production), "test": instance_model(value.test)}
+        return {"name": value.name, "production": instance_model(value.production), "test": instance_model(value.test),
+                "stage": value.stage, "parent": value.parent}
     if isinstance(value, Action):
         return action_model(value)
     if isinstance(value, Field):
@@ -620,7 +626,9 @@ def server_view(model: dict, prefix: str) -> dict:
     server = model.get("server")
     if isinstance(server, dict):
         context["server"] = Fields(name=server.get("name"), production=instance_view(server.get("production")),
-                                   test=instance_view(server.get("test")))
+                                   test=instance_view(server.get("test")),
+                                   # a machine older than the stages says none: a production, as it reads there
+                                   stage=server.get("stage") or "production", parent=server.get("parent"))
     dialogs = [str(d) for d in model.get("dialogs") or []]
     loaded = plugins.registry()
     for dialog in dialogs:

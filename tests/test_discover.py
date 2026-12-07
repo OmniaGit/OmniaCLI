@@ -258,20 +258,30 @@ async def test_discover_api(client, env, monkeypatch):  # noqa: F811
     for body, error in (
         ({"items": [item("srv", "production")]}, "already exists"),
         ({"items": [item("a b", "production")]}, "server name"),
-        ({"items": [item("n", "staging")]}, "role"),
+        ({"items": [item("n", "staging")]}, "stage"),
         ({"items": [item("n", "test"), item("n", "test")]}, "two instances"),
         ({"items": []}, "at least one"),
     ):
         resp = await client.post(url, json=body, headers=ORIGIN)
         assert resp.status_code == 400 and error in resp.json()["error"], (body, resp.json())
-    resp = await client.post(url, json={"items": [item("new", "production"), item("new", "test", database="T"),
+    # one server per environment: a production and its test have each their name
+    resp = await client.post(url, json={"items": [item("new", "production"), item("new", "test", database="T")]},
+                             headers=ORIGIN)
+    assert resp.status_code == 400 and "each server holds one environment" in resp.json()["error"]
+    resp = await client.post(url, json={"items": [dict(item("new-dev", "test", database="T"), stage="develop",
+                                                       parent="nope")]}, headers=ORIGIN)
+    assert resp.status_code == 409 and "no server nope" in resp.json()["error"]
+    resp = await client.post(url, json={"items": [item("new", "production"),
+                                                  dict(item("new-dev", "test", database="T"), stage="develop",
+                                                       parent="new"),
                                                   item("other", "production", venv_bin="")]}, headers=ORIGIN)
     assert resp.status_code == 200, resp.json()
     created = {c["name"]: c["error"] for c in resp.json()["created"]}
-    assert created["new"] is None and "venv_bin" in created["other"]
+    assert created["new"] is None and created["new-dev"] is None and "venv_bin" in created["other"]
     servers = env["settings"].servers
-    assert servers["new"].status == "draft" and set(servers["new"].instances) == {"production", "test"}
-    assert servers["new"].instances["test"].options.database == "T"
+    assert servers["new"].status == "draft" and set(servers["new"].instances) == {"production"}
+    assert (servers["new-dev"].stage, servers["new-dev"].parent) == ("develop", "new")
+    assert servers["new-dev"].instances["test"].options.database == "T"
     assert servers["other"].status == "draft" and servers["other"].error
     listing = (await client.get("/config", headers={"Authorization": AUTH})).text
     assert "<strong>new</strong>" in listing and "<strong>other</strong>" in listing

@@ -214,6 +214,11 @@ async def test_config_clone_rename_delete(client, env):
 
     server = server_to_dict(settings.servers["srv"])
     server["test"]["auto_update"] = {"enabled": True, "interval_minutes": 10, "window": "00:00-00:01"}
+    # a new server holds one environment: a production and a test together are refused
+    resp = await client.post("/api/servers/save", headers=POST,
+                             json={"original": None, "name": "srv2", "server": server})
+    assert resp.status_code == 400 and "not both" in resp.json()["error"]
+    server.pop("production")
 
     resp = await client.post("/api/servers/save", headers=POST,
                              json={"original": None, "name": "srv2", "server": server})
@@ -228,7 +233,7 @@ async def test_config_clone_rename_delete(client, env):
     # active through the checks (here made to pass)
     import omniacli.checks as checks
 
-    async def all_ok(server, backup_dir, machine="server"):
+    async def all_ok(server, backup_dir, machine="server", production=None):
         return [checks.Check("server", "fake", True, "ok")]
     original_check, checks.check_server = checks.check_server, all_ok
     try:

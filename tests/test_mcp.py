@@ -159,8 +159,24 @@ async def test_token_roles_choose_the_tools(client, env):
     assert settings.servers["srv2"].status == "draft" and "srv2" in settings.servers_file.read_text()
     assert "already exists" in (await call(client, "add_draft_server", headers=admin, server_name="srv2",
                                            test=test))["error"]
-    assert "Give production, test or both" in (await call(client, "add_draft_server", headers=admin,
-                                                          server_name="srv3"))["error"]
+    assert "Give production or test" in (await call(client, "add_draft_server", headers=admin,
+                                                    server_name="srv3"))["error"]
+    # one environment per server: a pair is refused, a test names its production
+    both = await call(client, "add_draft_server", headers=admin, server_name="srv3", test=test,
+                      production=dict(srv["production"]))
+    assert "not both" in both["error"]
+    child = await call(client, "add_draft_server", headers=admin, server_name="srv-dev",
+                       test=dict(test, database="DB_dev"), stage="develop", parent="srv2")
+    assert "no server srv2" not in str(child) and "production" in child["error"], child
+    child = await call(client, "add_draft_server", headers=admin, server_name="srv-dev",
+                       test=dict(test, database="DB_dev"), stage="develop", parent="srv")
+    assert (child["stage"], child["parent"]) == ("develop", "srv") and "error" not in child, child
+    listed = {s["name"]: s for s in await call(client, "list_servers")}
+    assert (listed["srv"]["stage"], listed["srv"]["children"]) == ("production", ["srv-dev"])
+    assert (listed["srv-dev"]["stage"], listed["srv-dev"]["parent"]) == ("develop", "srv")
+    assert (listed["srv2"]["stage"], listed["srv2"]["parent"]) == ("test", None)
+    status = await call(client, "server_status", server_name="srv")
+    assert (status["stage"], status["children"]) == ("production", ["srv-dev"])
     # incomplete: saved, and the answer says what is missing
     half = await call(client, "add_draft_server", headers=admin, server_name="srv3", test={"database": "X"})
     assert half["status"] == "draft" and half["error"]
@@ -319,3 +335,20 @@ async def test_a_workspace_token_reads_its_jobs_redacted(client, env):
              (await call(client, "diagnose_instance", headers=scoped, server_name="srv", role="test"))["last_jobs"]]
     assert all(done.id in json.dumps(found) and hidden.id not in json.dumps(found) for found in lists), lists
     assert hidden.id in json.dumps((await call(client, "server_status", server_name="srv"))["last_jobs"])
+
+
+async def test_a_production_with_two_test_servers_says_which(client, env):
+    from omniacli.config import parse_servers
+
+    settings = env["settings"]
+    one = {"database": "D", "odoo_config": "/x.conf", "venv_bin": "/v", "log_file": "/x.log",
+           "restart": {"type": "initd", "service": "odoo-x"}, "repositories": []}
+    settings.servers.update(parse_servers({
+        "shop": {"production": one},
+        "shop-a": {"stage": "test", "parent": "shop", "test": one},
+        "shop-b": {"stage": "test", "parent": "shop", "test": one}}))
+    found = await call(client, "pending_updates", server_name="shop", role="test")
+    assert "shop-a, shop-b: name one of them" in found["error"], found
+    settings.servers.pop("shop-b")
+    found = await call(client, "pending_updates", server_name="shop", role="test")
+    assert "name one of them" not in str(found)

@@ -337,7 +337,8 @@ async def test_names_follow_their_instance(workspaces, client, env):
     """A server renamed or deleted on the configuration page: the main
     instance and the subdomains follow it, or are dropped."""
     settings = env["settings"]
-    server = server_to_dict(settings.servers["srv"])
+    # one environment per new server: its test
+    server = {k: v for k, v in server_to_dict(settings.servers["srv"]).items() if k != "production"}
     for name in ("acme-main", "acme-shop"):
         resp = await client.post("/api/servers/save", headers=POST, json={"original": None, "name": name, "server": server})
         assert resp.status_code == 200, resp.text

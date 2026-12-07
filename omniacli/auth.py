@@ -101,6 +101,9 @@ class Principal:
     # a person or a token of a workspace of a linked machine whose people this central panel serves (AD-018 slice 2,
     # remotehome.py): the name of that machine's link; every request of theirs is asked there with their scope
     remote: str = ""
+    # a linked instance bound to a user of this machine: that user (whose
+    # shell sandbox it opens on a server), "" for none
+    acts_as: str = ""
 
     def can(self, role: str) -> bool:
         return ROLES.index(self.role) >= ROLES.index(role)

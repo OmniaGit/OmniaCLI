@@ -33,7 +33,8 @@ def _serve(args) -> int:
     import uvicorn
 
     os.environ["OMNIACLI_CONFIG"] = args.config
-    load_settings(args.config)  # fail here, not inside uvicorn
+    settings = load_settings(args.config)  # fail here, not inside uvicorn
+    _split_at_start(settings)
     uvicorn.run(
         "omniacli.app:app_from_env",
         factory=True,
@@ -43,6 +44,20 @@ def _serve(args) -> int:
         forwarded_allow_ips=TRUSTED_PROXIES,
     )
     return 0
+
+
+def _split_at_start(settings) -> None:
+    """The servers that hold a production and a test, said in the service's
+    log before the web starts (docs/environments.md). Never split here: a
+    split renames the test's state this machine keeps elsewhere (stagings,
+    schedules, grants, token lists) and changes what its users see; root
+    does it on purpose, with omniacli split-servers --apply (decision for
+    Carlo, 07/12/2026)."""
+    from . import environments
+
+    for one in environments.split(settings):
+        print(f"omniacli: {one.server} holds a production and a test: omniacli split-servers --apply would make "
+              f"its test the server {one.child}", file=sys.stderr)
 
 
 def _hash_password(args) -> int:
@@ -64,11 +79,77 @@ def _new_token(args) -> int:
 
 
 def _new_link_token(args) -> int:
+    if args.save:
+        return _save_link_token(args)
     token = new_token()
     print(f"Token for the linked instance {args.name} (enter it in its link, it is not shown again):")
     print(f"  {token}")
     print("Add to auth.links in the main configuration:")
-    print(f"  {args.name}: {{token: \"{hash_token(token)}\", role: {args.role}}}")
+    user = f", user: {args.user}" if args.user else ""
+    print(f"  {args.name}: {{token: \"{hash_token(token)}\", role: {args.role}{user}}}")
+    return 0
+
+
+def _save_link_token(args) -> int:
+    """The link straight into the users file (as the Users page writes it),
+    with a new token or the hash given (a VM made from a template: the other
+    OmniaCLI made the token and keeps it). A link of that name there is
+    replaced; one of the main configuration is not."""
+    from .config import MEMBER_NAME, LinkAccess, _TOKEN_HASH, load_access, save_access
+
+    if not MEMBER_NAME.fullmatch(args.name):
+        print("A link's name is 1-64 letters, digits or . _ @ -", file=sys.stderr)
+        return 1
+    if args.hash and not _TOKEN_HASH.fullmatch(args.hash):
+        print("--hash: a token hash, sha256$<64 hex digits>", file=sys.stderr)
+        return 1
+    try:
+        settings = load_settings(args.config)
+        if args.name in settings.fixed.links:
+            print(f"The link {args.name} is set in the main configuration {args.config}: change it there", file=sys.stderr)
+            return 1
+        if args.user and args.user not in settings.users:
+            print(f"No user {args.user} here", file=sys.stderr)
+            return 1
+        access = load_access(settings.users_file)
+    except ConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    token = None if args.hash else new_token()
+    access.links[args.name] = LinkAccess(args.hash or hash_token(token), args.role, args.user)
+    try:
+        save_access(settings.users_file, access)
+    except OSError as exc:
+        print(f"Cannot write {settings.users_file}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Link {args.name} saved in {settings.users_file}, role {args.role}: restart OmniaCLI to use it")
+    if token:
+        print(f"Its token (enter it in the link, it is not shown again):\n  {token}")
+    return 0
+
+
+def _split_servers(args) -> int:
+    from . import environments
+
+    if args.apply and os.geteuid() == 0:
+        print("Run it as OmniaCLI's user (runuser -u omniacli -- ...): the files it writes stay that user's",
+              file=sys.stderr)
+        return 2
+    settings = load_settings(args.config)
+    done = environments.split(settings, apply=args.apply)
+    if not done:
+        print("No server holds a production and a test: nothing to split")
+        return 0
+    for one in done:
+        print(f"{one.server} -> {one.server} + {one.child}")
+        for line in one.lines:
+            print(f"  {line}")
+    if not args.apply:
+        print("Nothing changed: --apply does it, with OmniaCLI stopped")
+    else:
+        # read again as OmniaCLI will: the files written must load
+        load_settings(args.config)
+        print(f"Done; every file changed was copied first to <file>{environments.BACKUP_SUFFIX}")
     return 0
 
 
@@ -78,7 +159,9 @@ def _check_config(args) -> int:
     settings = load_settings(args.config)
     failed = False
     for server in settings.servers.values():
-        report = asyncio.run(checks.check_server(server, settings.backup_dir, settings.machine))
+        parent = settings.servers.get(server.parent) if server.parent else None
+        report = asyncio.run(checks.check_server(server, settings.backup_dir, settings.machine,
+                                                 parent.production if parent else None))
         ok = checks.passed(report)
         print(f"{server.name} ({server.status}): {'OK' if ok else 'PROBLEMS'}")
         for check in report:
@@ -273,6 +356,18 @@ def _central_restore(args) -> int:
     print("OmniaCLI restarted: log in, then each link opens its machine as before" if service else
           "start OmniaCLI again, then log in: each link opens its machine as before")
     return 0
+def _sandbox_helper(args) -> int:
+    """As root (sudo): the shell sandbox of a user on a server (sandboxhelper.py)."""
+    from . import sandboxhelper
+
+    return sandboxhelper.main(args.args)
+
+
+def _odoo_helper(args) -> int:
+    """As root (sudo): the system part of an Odoo server OmniaCLI creates (odoohelper.py)."""
+    from . import odoohelper
+
+    return odoohelper.main(args.args)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -300,6 +395,15 @@ def main(argv: list[str] | None = None) -> int:
     link.add_argument("name", help="who links in, e.g. omniasolutions")
     link.add_argument("--role", choices=ROLES, default="user",
                       help="user: monitors only; developer: acts on the servers; admin: everything")
+    link.add_argument("--user", default="",
+                      help="the user of this machine the link acts as: at most its role, and on a server "
+                           "the Shell opens in its sandbox")
+    link.add_argument("--save", action="store_true",
+                      help="write it in the users file of the configuration (-c) instead of printing the line")
+    link.add_argument("--hash", default="",
+                      help="with --save: the hash of a token made elsewhere (sha256$...) instead of a new token")
+    link.add_argument("-c", "--config", default="/etc/omniacli/omniacli.yaml",
+                      help="with --save: the main configuration")
     link.set_defaults(func=_new_link_token)
 
     key = sub.add_parser("package-key", help="create the key that signs published Debian packages")
@@ -350,6 +454,24 @@ def main(argv: list[str] | None = None) -> int:
                                  "(check, prepare, start update|back <job>)")
     update.add_argument("args", nargs=argparse.REMAINDER, help="<action> [arguments]")
     update.set_defaults(func=_self_update)
+    sandbox = sub.add_parser("sandbox-helper",
+                             help="as root: the shell sandbox of a user on a server, a Linux user of its "
+                                  "own with a small disk (ensure, disable, enable, delete)")
+    sandbox.add_argument("args", nargs=argparse.REMAINDER, help="<action> [arguments]")
+    sandbox.set_defaults(func=_sandbox_helper)
+
+    odoo_helper = sub.add_parser("odoo-helper",
+                                 help="as root: the user odoo, the folders, venv, systemd unit and sudoers lines "
+                                      "of an Odoo server OmniaCLI creates (setup, prepare, remove)")
+    odoo_helper.add_argument("args", nargs=argparse.REMAINDER, help="<action> [arguments]")
+    odoo_helper.set_defaults(func=_odoo_helper)
+
+    split = sub.add_parser("split-servers",
+                           help="make each server that holds a production and a test two servers, "
+                                "<name> and <name>-test (stage test, parent <name>); docs/environments.md")
+    split.add_argument("-c", "--config", default="/etc/omniacli/omniacli.yaml")
+    split.add_argument("--apply", action="store_true", help="do it (else only say what it would do)")
+    split.set_defaults(func=_split_servers)
 
     check = sub.add_parser("check-config", help="run the Test & activate checks on every server")
     check.add_argument("-c", "--config", default="omniacli.yaml")

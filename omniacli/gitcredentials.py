@@ -181,17 +181,32 @@ def github_tokens(settings, server: str) -> dict[str, Credential]:
     if settings.credentials_file is None:
         return {}
     try:
-        found = merged(load(settings.credentials_file), server, settings.workspace_of(server))
+        found = merged(load(settings.credentials_file), server, settings.workspace_of(server),
+                       _parent(settings, server))
     except CredentialError:
         return {}
     return {host: cred for host, cred in found.items() if cred.github}
 
 
-def merged(found: dict[str, dict[str, Credential]], server: str, workspace: str | None) -> dict[str, Credential]:
-    """The credentials of a server: its workspace's, then its own over them."""
+def merged(found: dict[str, dict[str, Credential]], server: str, workspace: str | None,
+           parent: str | None = None) -> dict[str, Credential]:
+    """The credentials of a server: its workspace's, then those of the
+    production it was made of (a test or develop server), then its own over them."""
     result = dict(found.get(f"workspace:{workspace}", {})) if workspace else {}
+    if parent:
+        result.update(found.get(f"server:{parent}", {}))
     result.update(found.get(f"server:{server}", {}))
     return result
+
+
+def _parent(settings, server: str) -> str | None:
+    """The production a test or develop server was made of, whose credentials it uses: only when both are in the
+    same workspace, or both in none (a customer's credentials never reach another's server)."""
+    srv = settings.servers.get(server)
+    parent = srv.parent if srv is not None else None
+    if not parent or settings.workspace_of(parent) != settings.workspace_of(server):
+        return None
+    return parent
 
 
 def store_dir(credentials_file: Path) -> Path:
@@ -407,7 +422,8 @@ def options_for(settings, server: str, url: str | None = None) -> tuple[str, ...
         # a workspace's server fenced still: nothing of the machine's, and no credentials of its own
         return GIT_FENCE if settings.workspace_of(server) is not None else ()
     try:
-        creds = merged(load(settings.credentials_file), server, settings.workspace_of(server))
+        creds = merged(load(settings.credentials_file), server, settings.workspace_of(server),
+                       _parent(settings, server))
     except CredentialError:
         creds = {}
     store = write_store(store_dir(settings.credentials_file), server, creds) if creds else None
@@ -749,6 +765,34 @@ def shared_with(settings, url: str, workspace: str, names: bool = False) -> dict
     return {"others": len(users) - 1, **({"names": sorted(users)} if names else {})}
 
 
+def apply(server, options: tuple[str, ...], settings=None) -> None:
+    """Every repository of the server's instances gets these git options (options_for); a fenced repository
+    (config.Repository.fenced) whose options are not fenced gets the fence and the server's own credentials only
+    (_fenced), never the machine's git."""
+    fenced = None
+    for inst in server.instances.values():
+        for repo in (inst.repositories if inst is not None else []):
+            if repo.fenced and tuple(options[:len(GIT_FENCE)]) != GIT_FENCE:
+                if fenced is None:
+                    fenced = fenced_options_for(settings, server.name) if settings is not None else GIT_FENCE
+                repo.git_options = fenced
+            else:
+                repo.git_options = options
+
+
+def fenced_options_for(settings, server: str) -> tuple[str, ...]:
+    """config.GIT_FENCE and the store of the server's own credentials (its workspace's, its production's)."""
+    if settings.credentials_file is None:
+        return GIT_FENCE
+    try:
+        creds = merged(load(settings.credentials_file), server, settings.workspace_of(server),
+                       _parent(settings, server))
+    except CredentialError:
+        creds = {}
+    store = write_store(store_dir(settings.credentials_file), server, creds) if creds else None
+    return _fenced(creds, store)
+
+
 def bind(settings) -> None:
     """Every repository of every server gets the git options of its server's
     credentials (none: the machine's git) and of its address (its keys over
@@ -787,7 +831,7 @@ def bind(settings) -> None:
                     addresses.setdefault(key, (url, set()))[1].add(workspace)
     adopt_deploy_keys(settings, addresses, unread)
     for name, server in settings.servers.items():
-        creds = merged(found, name, settings.workspace_of(name))
+        creds = merged(found, name, settings.workspace_of(name), _parent(settings, name))
         store = None
         if creds:
             store = write_store(folder, name, creds)

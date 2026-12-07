@@ -269,14 +269,17 @@ async def _package_checks(instance: Instance, add) -> None:
         + packages.sudoers_line(package, system_user()))
 
 
-async def check_server(server: Server, backup_dir: Path, machine: str = MACHINE_SERVER) -> list[Check]:
+async def check_server(server: Server, backup_dir: Path, machine: str = MACHINE_SERVER,
+                       production: Instance | None = None) -> list[Check]:
+    """production: of a test or develop server, its parent's, checked against
+    its test as a server of before held both (folders, databases apart)."""
     if server.missing_plugin:
         return [Check("server", "Plugin", False, server.error or f"no plugin {server.type}")]
     if server.error:
         # a draft saved incomplete: nothing to check until it is completed
         return [Check("server", "Settings", False, f"incomplete: {server.error}")]
     checks: list[Check] = []
-    prod, test = server.production, server.test
+    prod, test = server.production or production, server.test
     if prod and test:
         shared = {str(r.path) for r in prod.repositories} & {str(r.path) for r in test.repositories}
         checks.append(Check("server", "Separate working copies", not shared,

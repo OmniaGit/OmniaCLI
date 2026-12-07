@@ -151,7 +151,8 @@ dialog.sd { --dialog-w: 560px; }
 {% set package_only = inst.package and not inst.repositories %}
 {% set package_note = _("A new {name} is installed with its own scripts: they may stop and start the service {service} by themselves, also if it is stopped now.", name=inst.package.name, service=inst.restart.service) if inst.package else "" %}
 {% set update_help = (_("Installs the new version of the package {name} and restarts; its own scripts may stop and start the service by themselves.", name=inst.package.name) if package_only else _("Downloads the new code of the repositories (git pull), updates the changed Odoo modules when its settings say so, and restarts. With more than one repository it asks which first. It makes a backup before only when the instance is set to (Backup before an update): otherwise, for a big change, make one first from More. Not available while a job works on this instance.")) %}
-{% set merge = is_admin and view == "test" and server.production and not is_staging %}
+{% set merge = is_admin and not is_staging and ((view == "test" and server.production) or (pair and pair.into != server.name)) %}
+{% set merge_into = pair.into if pair else server.name %}
 
 {% set title = host_of(inst.web_url, server.name) %}
 {# Open Odoo at its address; on localhost too (a developer's machine, Matteo's instances by hand) #}
@@ -159,7 +160,9 @@ dialog.sd { --dialog-w: 560px; }
 <div class="inst-top instance-panel" data-key="{{ inst.key }}">
   <div>
     <h1>{{ title }}
-      {% if view == "test" %}<span class="badge test-badge" title="{{ _('The test copy of this instance: try the code here, then bring it to production') }}">Test</span>
+      {% if env_parent %}<span class="badge test-badge" title="{{ _('A develop server of {name}', name=env_parent.name) if server.stage == 'develop' else _('A test server of {name}', name=env_parent.name) }}">{{ _("Develop") if server.stage == "develop" else _("Test") }}</span>
+      <span class="muted" style="font-size: var(--fs-14); font-weight: normal">{{ _("of") }} <a href="{{ prefix }}/servers/{{ env_parent.name }}">{{ env_parent.name }}</a></span>
+      {% elif view == "test" %}<span class="badge test-badge" title="{{ _('The test copy of this instance: try the code here, then bring it to production') }}">{{ _("Develop") if server.stage == "develop" else "Test" }}</span>
       {% elif is_copy %}<span class="badge info" title="{{ _('A copy restored from a backup and neutralized: no scheduled actions, its outgoing mail does not leave. It is not a production.') }}">{{ _("Neutralized copy") }}</span>
       {% elif is_staging %}<span class="badge info" title="{{ _('A dated, neutralized copy of a production') if stagings.parent.backup else _('A copy of a production, made outside OmniaCLI') }}">{{ _("Staging") }}</span>
       {% else %}<span class="badge ok" title="{{ _('The instance its users work on') }}">{{ _("Production") }}</span>{% endif %}
@@ -203,6 +206,10 @@ dialog.sd { --dialog-w: 560px; }
     {% if pull_choices[inst.key] %}
     <button type="button" {{ off }} data-pull='{{ dict(pull_choices[inst.key], url=base ~ "/pull-restart", title=_("Pull, deploy and restart {key}", key=inst.key), note=package_note) | tojson }}'
             data-head-update title="{{ update_help }}">{{ icon("github") }}{{ _("Update") }}</button>
+    {% elif not inst.repositories and not inst.package %}
+    {# nothing to pull (upstream 4ba66d0): a pull would do nothing, Restart is the button beside #}
+    {% set no_pull = _("No git repository and no package for this instance: add one with Edit on the Servers page") %}
+    <button type="button" disabled title="{{ no_pull }}">{{ icon("github") }}{{ _("Update") }}</button>
     {% else %}
     <form method="post" action="{{ base }}/pull-restart"
           data-confirm="{{ _("Pull, deploy and restart {key}?", key=inst.key) ~ ("\n\n" ~ package_note if package_note else "") }}">
@@ -217,15 +224,17 @@ dialog.sd { --dialog-w: 560px; }
     {% endif %}
     {% if merge %}
     <form method="post" action="{{ prefix }}/servers/{{ server.name }}/merge"
-          data-confirm="{{ _("Back up production, merge the commits deployed on test into production, push, update modules and restart production {server}?", server=server.name) }}">
+          data-confirm="{{ _("Back up production, merge the commits deployed on test into production, push, update modules and restart production {server}?", server=merge_into) }}">
       <span title="{{ _('Backs up production, merges into its repositories the commits running now on test (the tried commit, not the tip of the branch), pushes them, updates the modules and restarts production. It stops if test has uncommitted changes or unpushed commits. Not available while a job works on production or test.') }}">
-      <button class="danger" {% if busy[server.production.key] or busy[server.test.key] %}disabled{% endif %}>{{ _("Bring to production…") }}</button></span></form>
+      <button class="danger" {% if (pair and (busy[pair.production] or busy[pair.test])) or (not pair and (busy[server.production.key] or busy[server.test.key])) %}disabled{% endif %}>{% if merge_into != server.name %}{{ _("Merge into production {name}…", name=merge_into) }}{% else %}{{ _("Bring to production…") }}{% endif %}</button></span></form>
     {% endif %}
+    {# a test or develop server OmniaCLI made: deleted with its service, folder and database (docs/odoo_servers.md) #}
+    {% if can_delete %}{% from "_delete_server_dialog.html" import delete_server with context %}{{ delete_server(server, delete_database, "disabled" if busy.values() | select | list else "") }}{% endif %}
 
     {# the rare ones: More #}
     {% set show_psql = can_act and not scoped and inst.plugin.db_shell(inst) and (own_user_shells or not inst.plugin.db_shell_as_service(inst)) %}
     {% set show_terminal = can_act and not scoped and inst.plugin.container_shell is defined %}
-    {% set shells = can_act and not scoped and (own_user_shells or show_psql or show_terminal) %}
+    {% set shells = can_act and not scoped and (own_user_shells or sandbox_shells or show_psql or show_terminal) %}
     {% set others = [] %}{% for group, found in buttons[inst.key].items() if group not in core_groups and found %}{% set _x = others.append(group) %}{% endfor %}
     {% set server_wide = server_buttons.values() | select | list and view == "test" and not is_staging %}
     {% set delete_staging = is_staging and is_admin_here and stagings.workspace %}
@@ -259,6 +268,9 @@ dialog.sd { --dialog-w: 560px; }
         {% if pull_choices[inst.key] %}
         <button type="button" {{ off }} data-pull='{{ dict(pull_choices[inst.key], url=base ~ "/pull", title=_("Git pull {key}", key=inst.key), note=package_note) | tojson }}'
                 title="{{ _('Downloads the new code without restarting: Odoo keeps the code of before until it is restarted.') }}">{{ icon("github") }}{{ _("Git pull only") }}</button>
+        {% elif not inst.repositories and not inst.package %}
+        {% set no_pull = _("No git repository and no package for this instance: add one with Edit on the Servers page") %}
+        <button type="button" disabled title="{{ no_pull }}">{{ icon("github") }}{{ _("Git pull only") }}</button>
         {% else %}
         <form method="post" action="{{ base }}/pull" {% if inst.package %}data-confirm="{{ package_note }}"{% endif %}>
           <button {{ off }} title="{{ _('Downloads the new code without restarting: Odoo keeps the code of before until it is restarted.') }}">{{ icon("github") }}{{ _("Update package") if package_only else _("Git pull only") }}</button></form>
@@ -290,6 +302,9 @@ dialog.sd { --dialog-w: 560px; }
         {% endif %}
         {% if shells %}
         <div class="more-title">{{ _("Consoles") }}</div>
+        {% if sandbox_shells %}
+        <a class="button" href="{{ base }}/shell" target="_blank" rel="noopener" title="{{ _('A shell of your sandbox on this server: a user of its own, without privileges, with a small disk; su - with a password to become root') }}">{{ icon("terminal") }}Shell</a>
+        {% endif %}
         {% if own_user_shells %}
         <a class="button" href="{{ base }}/shell" target="_blank" rel="noopener" title="{{ _('A shell of the user running OmniaCLI, in {path}', path=inst.repositories[0].path if inst.repositories else _('its home')) }}">{{ icon("terminal") }}Shell</a>
         {% if inst.claude_dir %}<a class="button" href="{{ base }}/claude" target="_blank" rel="noopener" title="{{ _('A shell of the user running OmniaCLI in {path}, running claude', path=inst.claude_dir) }}">{{ icon("terminal") }}Claude</a>{% endif %}
@@ -335,6 +350,39 @@ dialog.sd { --dialog-w: 560px; }
 
 {% if is_busy %}{% set running_job = busy_job[inst.key] %}
 <div class="job-band" role="status">{{ _("Job running:") }} {% if running_job %}<a href="{{ prefix }}/jobs/{{ running_job.id }}">{{ tr(running_job.title) }}</a>{% endif %} — {{ _("the buttons come back when it ends.") }}</div>
+{% endif %}
+{% if (children or child_form) and view != "test" %}
+<section class="panel" style="margin-bottom: 14px" id="env-children">
+  <div class="page-head" style="margin: 0">
+    <h2 style="margin: 0">{{ _("Test and develop servers") }}</h2>
+    {% if child_form %}<div class="actions" style="margin: 0">
+      <button type="button" data-new-child="test" {% if busy.values() | select | list %}disabled title="{{ _('A job is running') }}"{% endif %}
+              title="{{ _('A server of its own on this machine, made of this production: it shows here and merges into it') }}">{{ _("New test…") }}</button>
+      <button type="button" data-new-child="develop" {% if busy.values() | select | list %}disabled title="{{ _('A job is running') }}"{% endif %}
+              title="{{ _('A server of its own on this machine, made of this production: it shows here and merges into it') }}">{{ _("New develop…") }}</button>
+    </div>{% endif %}
+  </div>
+  {% if not children %}<p class="muted">{{ _("None yet.") }}</p>{% endif %}
+  <table>
+    {% for c in children %}
+    <tr><td><a href="{{ prefix }}/servers/{{ c.name }}">{{ c.name }}</a></td>
+        <td><span class="role {{ c.stage }}">{{ tr(c.stage) }}</span></td>
+        <td>{% if c.status != "active" %}<span class="badge warn">{{ tr(c.status) }}</span>{% endif %}</td>
+        <td>{% if c.web %}<a class="mono" href="{{ c.web }}" target="_blank" rel="noopener">{{ c.web }} ↗</a>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% if child_form %}{% from "_child_dialog.html" import child_dialog with context %}{{ child_dialog(child_form, server.name) }}{% endif %}
+{% endif %}
+{# a server OmniaCLI made (docs/odoo_servers.md): its repositories added and removed here, its admins only #}
+{% if is_admin and made_here %}
+{% from "_repositories.html" import repositories as repositories_widget, repositories_script with context %}
+<section class="panel" style="margin-bottom: 14px" id="made-here-repositories">
+  <h2 style="margin-top: 0">{{ _("Repositories") }}</h2>
+  <p class="muted">{{ _("Made by OmniaCLI: a repository added is cloned into {roles}, put in their odoo.conf, its requirements installed, and Odoo restarted; install its modules from Odoo's Apps.", roles=repo_roles | join(" " ~ _("and") ~ " ")) }}</p>
+  {{ repositories_widget(repo_roles, server.name, prefix ~ "/api/servers/" ~ (server.name | urlencode) ~ "/repositories", keep=("odoo",)) }}
+</section>
+{{ repositories_script() }}
 {% endif %}
 {# the move of this instance to another machine (UX-014 part B): its banner and its dialog, the machine's admins only #}
 {% if move %}{% include "_move.html" %}{% endif %}

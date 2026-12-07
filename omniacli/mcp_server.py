@@ -39,8 +39,13 @@ from .scheduler import AutoUpdater
 MAX_WAIT = 600  # seconds a tool may wait for its job
 _RECORD = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+ \d+ (\w+) ")
 
-INSTRUCTIONS = """OmniaCLI deploys services (Odoo and the other types of its plugins) from git:
-each server has a production and a test instance. Read with list_servers,
+INSTRUCTIONS = """OmniaCLI deploys services (Odoo and the other types of its plugins) from git.
+Each server is one environment, its stage production, test or develop; a
+test or develop server names its production (parent), into which its
+commits are merged. A production's one instance is its role "production", a
+test or develop server's its role "test" (a server of before may hold both).
+Naming a production with role "test" reaches its only test server; a test
+or develop server with role "production" reaches its production. Read with list_servers,
 server_status, read_log, list_jobs, get_job, pending_updates. The only action
 is update_test (git pull and the install of a new signed package, what the
 server's type does after a pull, restart of the test instance). dev_setup describes an instance (repositories,
@@ -517,6 +522,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             if srv is not None and not srv.active and not drafts:
                 raise ToolError(f"{name} is a draft: not live until Test & activate on the web; "
                                 "with an admin token dev_setup, backup and list_backups reach it")
+            children = [c.name for c in settings.children(name) if c.stage == "test"]
+            if srv is not None and role == "test" and len(children) > 1:
+                raise ToolError(f"{name} is a production with the test servers {', '.join(children)}: "
+                                "name one of them")
             raise ToolError(f"No server {name} with a {role} instance" if drafts
                             else f"No active server {name} with a {role} instance")
         return found
@@ -540,11 +549,16 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     @server.tool()
     def list_servers(ctx: Context) -> list[dict]:
         """Every configured server: type (odoo...), status (active or draft),
-        its instances with what its plugin tells (Odoo: database) and how the
-        service is restarted, and the drafts' problems (or a missing plugin)."""
+        stage (production, test, develop), parent (the production of a test
+        or develop server), children (a production's test and develop
+        servers), its instances with what its plugin tells (Odoo: database)
+        and how the service is restarted, and the drafts' problems (or a
+        missing plugin)."""
         return [
             {
                 "name": srv.name, "type": srv.type, "status": srv.status, "incomplete": srv.error,
+                "stage": srv.stage, "parent": srv.parent,
+                "children": [c.name for c in settings.children(srv.name)],
                 "instances": {
                     role: {**described(ctx, i), "restart": i.restart.type,
                            "service": service_of(ctx, i),
@@ -561,11 +575,12 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     async def server_status(server_name: str, ctx: Context) -> dict:
         """State of an active server's instances: repositories (branch, last
         commit), whether Odoo runs, CPU and memory, auto update, running job,
-        and its last jobs."""
+        and its last jobs; its stage, parent and children as list_servers."""
         srv = settings.servers.get(server_name)
         if srv is None or not srv.active or not sees(ctx, server_name):
             raise ToolError(f"No active server {server_name}")
-        result = {}
+        result = {"stage": srv.stage, "parent": srv.parent,
+                  "children": [c.name for c in settings.children(srv.name)]}
         for role, inst in srv.instances.items():
             repos = await asyncio.gather(*(ops.repository_status(r) for r in inst.repositories))
             series = sampler.series(inst.key)
@@ -784,17 +799,29 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
 
     @server.tool()
     async def add_draft_server(server_name: str, ctx: Context, production: dict | None = None,
-                               test: dict | None = None) -> dict:
+                               test: dict | None = None, stage: str = "", parent: str = "") -> dict:
         """(admin token) Add a new server as a draft: it is not live, has no
         actions and no auto update until an administrator runs Test & activate
-        on the web interface. production and test take the fields read_server
-        gives; at least one is needed. A draft may be saved incomplete: then
-        the answer has error, which says what to fix on the web form."""
+        on the web interface. One environment: a production gives production,
+        a test or develop server gives test, its stage ("test" when left out,
+        or "develop") and parent (its production's server name). production
+        and test take the fields read_server gives. A draft may be saved
+        incomplete: then the answer has error, which says what to fix on the
+        web form."""
         need(ctx, "add_draft_server")
         machine_only(ctx, "add_draft_server")
+        if production and test:
+            raise ToolError("Give production or test, not both: each server is one environment; "
+                            "add the test as a server of its own, with parent the production")
         data = {role: value for role, value in (("production", production), ("test", test)) if value}
         if not data:
-            raise ToolError("Give production, test or both")
+            raise ToolError("Give production or test")
+        if production and (stage not in ("", "production") or parent):
+            raise ToolError("A production has no parent, and its stage is production")
+        if test:
+            data["stage"] = stage or "test"
+            if parent:
+                data["parent"] = parent
         try:
             srv = await add_draft(server_name, data)
         except ConfigError as exc:

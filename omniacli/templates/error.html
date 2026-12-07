@@ -1,10 +1,24 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {# A page a browser asked for and was refused (403) or not found (404): in the
    site's layout and language, with what can be done and the way back; an API
-   request keeps its JSON (app.py, to_login). -#}
+   request keeps its JSON (app.py, to_login). Any other error a browser opens
+   (a form's button refused: 400, 409, ...) is drawn here too, with its title
+   and message (error_pages in app.py). -#}
 {% extends "base.html" %}
-{% block title %}{{ _("No access to this page") if code == 403 else _("Page not found") }} · {{ brand.name }}{% endblock %}
+{% block title %}{% if message is defined %}{{ _(title) }}{% elif code == 403 %}{{ _("No access to this page") }}{% else %}{{ _("Page not found") }}{% endif %} · {{ brand.name }}{% endblock %}
 {% block content %}
+{% if message is defined %}
+<div class="page-head">
+  <div><h1>{{ _(title) }}</h1></div>
+</div>
+<div class="banner">{{ tr(message) }}</div>
+<p class="muted">HTTP {{ code }} · <span class="mono">{{ path }}</span></p>
+<div class="actions">
+  <button type="button" onclick="history.length > 1 ? history.back() : location.assign('{{ prefix }}/')" title="{{ _('Goes back to the page before') }}">{{ _("Back") }}</button>
+  <a class="button" href="{{ prefix }}/" title="{{ _('Opens the Dashboard of this machine') }}">{{ _("Dashboard") }}</a>
+  {% for label, href in more %}<a class="button" href="{{ prefix }}{{ href }}">{{ _(label) }}</a>{% endfor %}
+</div>
+{% else %}
 <div class="page-head">
   <div><h1>{{ _("No access to this page") if code == 403 else _("Page not found") }}</h1>
     <p>{{ tr(detail) }}</p></div>
@@ -20,4 +34,5 @@
     {% if account %}<a class="button" href="{{ prefix }}/account" title="{{ _('Opens your account: your user, its role and your password') }}">{{ _("Your account") }}</a>{% endif %}
   </div>
 </section>
+{% endif %}
 {% endblock %}

@@ -43,7 +43,7 @@ omniacli = "omniacli.cli:main"
 packages = ["omniacli", "omniacli.odoo", "omniacli.docker"]
 
 [tool.setuptools.package-data]
-omniacli = ["templates/*.html", "static/*", "provision.sh", "i18n/*/*.json"]
+omniacli = ["templates/*.html", "static/*", "provision.sh", "i18n/*/*.json", "vm_first_run.sh"]
 "omniacli.odoo" = ["templates/*.html"]
 
 [tool.pytest.ini_options]

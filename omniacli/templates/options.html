@@ -16,7 +16,7 @@
 <section class="panel">
   <h2>{{ _("Kind of machine") }}</h2>
   <p style="margin-bottom: 0">{{ _("This machine is a") }} <strong class="mono" id="machine">{{ machine }}</strong>:
-  {% if machine == "server" %}{{ _("nobody opens a shell of OmniaCLI's own user here: no Shell, no Claude, and psql only where it runs as another user.") }}
+  {% if machine == "server" %}{{ _("nobody opens a shell of OmniaCLI's own user here: the Shell opens in the user's sandbox (a Linux user of its own, without privileges), no Claude, and psql only where it runs as another user.") }}
   {% else %}{{ _("nothing is restricted: Shell, Claude and psql are open to developers and admins.") }}{% endif %}
   <span class="muted">{{ _("Root sets it with") }} <span class="mono">machine:</span> {{ _("in the main configuration.") }}</span></p>
 </section>
@@ -102,6 +102,15 @@
       <div><input type="text" id="tunnel-bind" class="mono" required value="{{ options.tunnel_bind }}" aria-describedby="tunnel-bind-hint"><small class="hint" id="tunnel-bind-hint">{{ _('127.0.0.1: this machine only; 0.0.0.0: every address of this machine') }}</small></div>
       <label for="tunnel-ports">{{ _("Ports") }}</label>
       <div><input type="text" id="tunnel-ports" class="mono" required value="{{ options.tunnel_ports }}" aria-describedby="tunnel-ports-hint"><small class="hint" id="tunnel-ports-hint">{{ _('A port or a range low-high (1024-65535): every tunnel takes the first free one') }}</small></div>
+    </div>
+  </section>
+  <section class="panel" id="sandboxes">
+    <h2 style="margin-bottom: 4px">{{ _("Shell sandboxes (servers)") }}</h2>
+    <p class="muted" style="font-size: var(--fs-14); margin-top: 0; line-height: var(--lh-20);">{{ _("On a server the Shell of an instance opens in the sandbox of who opens it: a Linux user of its own, without privileges, with a small disk. Each user's own size is on the Users page.") }}</p>
+    <div class="form-grid">
+      <label for="sandbox-default-mb">{{ _("Disk of a new user (MB)") }}</label>
+      <div><input type="number" id="sandbox-default-mb" class="mono" required
+             min="{{ sandbox_limits[0] }}" max="{{ sandbox_limits[1] }}" step="1" value="{{ options.sandbox_default_mb }}" aria-describedby="sandbox-default-mb-hint"><small class="hint" id="sandbox-default-mb-hint">{{ _('The size a new user\'s sandbox disk gets ({low}-{high} MB)', low=sandbox_limits[0], high=sandbox_limits[1]) }}</small></div>
     </div>
   </section>
   <section class="panel">
@@ -354,6 +363,7 @@ document.getElementById("form").addEventListener("submit", async (ev) => {
                second_factor: document.getElementById("second-factor").value},
       brand: {name: document.getElementById("brand-name").value.trim(),
               color: document.getElementById("brand-color").value.trim()},
+      sandbox: {default_mb: Number(document.getElementById("sandbox-default-mb").value)},
     }),
   }).catch(() => null);
   const data = resp ? await resp.json().catch(() => ({})) : {};

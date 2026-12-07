@@ -15,12 +15,13 @@
   </div>
 </div>
 <details class="muted" style="margin-bottom: 16px">
-  <summary title="{{ _('Where the instances are read from, how two become production and test of one server, and what to do with the drafts') }}">{{ _("More") }}</summary>
-  <p>{{ _("Read from the processes and from systemd, stopped units too. Choose the ones to add, give each a server name and a role: they are saved as drafts, two instances with the same name as the production and the test of one server.") }}
+  <summary title="{{ _('Where the instances are read from, what stage each one is, and what to do with the drafts') }}">{{ _("More") }}</summary>
+  <p>{{ _("Read from the processes and from systemd, stopped units too. Choose the ones to add, give each a server name and a stage: they are saved as drafts, each a server of its own. A test or develop server names its production: a server already here or one of those found.") }}
     {{ _("Then open each draft, complete what the notes say and run Test & activate. Nothing on the machine is changed.") }}</p>
 </details>
 <div id="error" class="banner" hidden></div>
 <div id="found" class="stack"></div>
+<datalist id="discover-productions"></datalist>
 <style>
 .found-item { margin: 0; }
 .found-item h2 { font-size: var(--fs-16); margin: 0 0 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; line-height: var(--lh-24);}
@@ -32,14 +33,15 @@
 </style>
 <script>
 (function () {
-  const prefix = "{{ prefix }}", roles = {{ roles | list | tojson }};
+  const prefix = "{{ prefix }}", stages = {{ stages | list | tojson }}, productions = {{ productions | tojson }};
   const errorBox = document.getElementById("error"), status = document.getElementById("status");
   const list = document.getElementById("found"), save = document.getElementById("save");
   let found = [];
   // the labels of the facts the plugins send (the API answers in English); the rest is shown as it comes
   const TEXTS = {{ {"Command": _("Command"), "User": _("User"), "State": _("State"), "Database": _("Database"),
                     "HTTP port": _("HTTP port"), "Gevent port": _("Gevent port"), "Odoo config": _("Odoo config"),
-                    "Venv bin": _("Venv bin"), "production": _("production"), "test": _("test")} | tojson }};
+                    "Venv bin": _("Venv bin"), "production": _("production"), "test": _("test"),
+                    "develop": _("develop")} | tojson }};
   const tx = (text) => TEXTS[text] || text;
 
   function el(tag, attrs, ...children) {
@@ -87,14 +89,31 @@
       box.append(facts);
       if (item.notes.length) box.append(el("ul", {}, ...item.notes.map((n) => el("li", {}, tx(n)))));
       if (usable) {
-        const select = el("select", {"data-k": "role", "aria-label": {{ _("Role") | tojson }}}, ...roles.map((r) => new Option(tx(r), r)));
+        const select = el("select", {"data-k": "stage", "aria-label": {{ _("Stage") | tojson }}}, ...stages.map((r) => new Option(tx(r), r)));
+        const parent = el("input", {type: "text", class: "mono", "data-k": "parent", list: "discover-productions",
+                                    placeholder: {{ _("none") | tojson }}, size: 20});
+        const parentLabel = el("label", {hidden: true}, {{ _("Production") | tojson }} + " ", parent);
+        select.onchange = () => { parentLabel.hidden = select.value === "production"; offerProductions(); };
+        const nameInput = el("input", {type: "text", class: "mono", "data-k": "name", value: name, required: true});
+        nameInput.oninput = offerProductions;
         box.append(el("div", {class: "actions", style: "margin: 0"},
-          el("label", {}, {{ _("Server name") | tojson }} + " ", el("input", {type: "text", class: "mono", "data-k": "name", value: name, required: true})),
-          el("label", {}, {{ _("Role") | tojson }} + " ", select)));
+          el("label", {}, {{ _("Server name") | tojson }} + " ", nameInput), el("label", {}, {{ _("Stage") | tojson }} + " ", select), parentLabel));
       }
       list.append(box);
     });
     save.hidden = !found.some((item) => !item.error && !item.skip && !item.known);
+    offerProductions();
+  }
+
+  // the productions a test or develop server may name: those here and those chosen on this page
+  function offerProductions() {
+    const names = new Set(productions);
+    for (const box of list.querySelectorAll("[data-i]")) {
+      if (box.querySelector('[data-k="use"]')?.checked && box.querySelector('[data-k="stage"]')?.value === "production") {
+        names.add(box.querySelector('[data-k="name"]').value.trim());
+      }
+    }
+    document.getElementById("discover-productions").replaceChildren(...[...names].sort().map((n) => new Option(n, n)));
   }
 
   document.getElementById("search").addEventListener("click", async (ev) => {
@@ -113,7 +132,9 @@
     for (const box of list.querySelectorAll("[data-i]")) {
       if (!box.querySelector('[data-k="use"]')?.checked) continue;
       const item = found[Number(box.dataset.i)];
-      items.push({name: box.querySelector('[data-k="name"]').value.trim(), role: box.querySelector('[data-k="role"]').value,
+      const stage = box.querySelector('[data-k="stage"]').value;
+      items.push({name: box.querySelector('[data-k="name"]').value.trim(), stage,
+                  parent: stage === "production" ? "" : box.querySelector('[data-k="parent"]').value.trim(),
                   type: item.type, instance: item.instance});
     }
     if (!items.length) return fail({{ _("Choose at least one instance") | tojson }});
