@@ -29,6 +29,8 @@ _SERIES = re.compile(r"(?:saas~)?(\d+)(?:\.(\d+))?")
 # OpenERP before 7.0 named its series with both numbers (6.0, 6.1: two databases one does not load into the other);
 # from 7.0 a series is <major>.0 (Odoo's saas~17.2 is of 17.0)
 SERIES_MINOR_BEFORE = 7
+# a version that says both numbers of its series (6.1, 6.1.1.3, saas~17.2): a lone 6 does not
+SERIES_GIVEN = re.compile(r"(?:saas~)?\d+\.\d+")
 
 
 class DumpError(Exception):

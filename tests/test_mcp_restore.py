@@ -22,6 +22,7 @@ from omniacli import dumpinfo, linkcopy, modulecatalog, ops, stacktemplates, wor
 from omniacli.app import create_app  # noqa: E402
 from omniacli.config import Repository, Workspace, parse_settings  # noqa: E402
 from omniacli.docker import DockerPlugin  # noqa: E402
+from omniacli.jobs import JobFailed  # noqa: E402
 from omniacli.workspacehelper import INSTANCE_FILE  # noqa: E402
 
 from .conftest import LINK_TOKEN, USER_HASH, BasicAsSession, commit, sh  # noqa: E402
@@ -270,6 +271,71 @@ async def test_dry_run_then_restore(restoring, client, env, tmp_path):
     answer = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme",
                         name="other", dry_run=False, add_repositories=True, allow_missing=True, wait_seconds=30)
     assert answer["job"]["status"] == "success" and answer["job"]["result"]["missing_modules"] == ["acme_private"]
+
+
+ONLY_UNCHECKED = {"base": "installed", "web": "installed", "acme_private": "installed"}
+
+
+@pytest.fixture
+def unreadable(restoring, monkeypatch):
+    """The instances whose keys are in restoring["unreadable"] cannot say their modules."""
+    restoring["unreadable"] = set()
+    known = DockerPlugin.known_modules
+
+    async def maybe(self, inst):
+        if inst.key in restoring["unreadable"]:
+            raise JobFailed("its database does not answer")
+        return await known(self, inst)
+    monkeypatch.setattr(DockerPlugin, "known_modules", maybe)
+    return restoring
+
+
+async def test_modules_not_checked_yet_are_not_said_missing(unreadable, client, env):
+    """07/12/2026: the first restore of a version on a machine (no instance of its template answers, Odoo's own
+    modules unknown) needed «Restore even without their code» for modules nobody knew missing. They are said not
+    checked, nothing known missing, and Create needs no allow_missing: the job checks them on the new instance and
+    stops before the restore if it cannot read them or if one has no code. Modules known missing still need it."""
+    settings = env["settings"]
+    admin = client.admin = await token_headers(client, "boss", "admin")
+    folder = settings.backup_dir / ".imports" / "acme"
+    folder.mkdir(parents=True)
+    backup_zip(folder / "acme.zip", ONLY_UNCHECKED)
+    plan = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme")
+    missing = plan["missing_modules"]
+    assert set(missing["not_checked"]) == {"acme_private", "base", "web"} and missing["not_found"] == []
+    # (review) the count is of the modules known missing: none
+    assert missing["count"] == 0
+    assert "nothing is known to be missing" in missing["note"] and "checks them again" in missing["note"]
+    assert "3 could not be checked yet" in plan["message"] and "nothing is known to be missing" in plan["message"]
+    assert "allow_missing" not in plan["next"], plan["next"]
+    # the new instance cannot say its modules: not restored, never unchecked
+    unreadable["unreadable"].add("acme-one/production")
+    answer = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme", name="one",
+                        dry_run=False, wait_seconds=30)
+    assert answer["job"]["status"] == "failed" and "could not be checked" in answer["job"]["error"], answer
+    assert unreadable["restore"] == []
+    # it reads them, acme_private has no code: not restored
+    answer = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme", name="two",
+                        dry_run=False, wait_seconds=30)
+    assert answer["job"]["status"] == "failed" and "acme_private" in answer["job"]["error"], answer
+    assert unreadable["restore"] == []
+    # known missing now (acme-two says Odoo's own modules): refused without allow_missing, as before
+    refused = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme",
+                         name="three", dry_run=False)
+    assert "nothing started" in refused["error"], refused
+
+
+async def test_modules_not_checked_yet_then_found_on_the_new_instance(unreadable, client, env):
+    settings = env["settings"]
+    admin = client.admin = await token_headers(client, "boss", "admin")
+    folder = settings.backup_dir / ".imports" / "acme"
+    folder.mkdir(parents=True)
+    backup_zip(folder / "acme.zip", ONLY_UNCHECKED)
+    unreadable["known"]["acme-two/production"] = {"acme_private": "uninstalled"}
+    answer = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme", name="two",
+                        dry_run=False, wait_seconds=30)
+    assert answer["job"]["status"] == "success", answer
+    assert unreadable["restore"][-1][0] == "acme-two/production" and answer["job"]["result"]["missing_modules"] == []
 
 
 async def test_a_sql_dump_a_name_and_refusals(restoring, client, env):

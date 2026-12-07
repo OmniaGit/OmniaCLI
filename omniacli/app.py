@@ -4803,7 +4803,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         after = None
         if neutralize and "neutralize" in options and manual_only(inst):
             async def after(job):
-                # a production with a neutralized database is no production any more: the page says copy
+                # a production with a neutralized database is no production any more: the page says copy. Its mark
+                # goes in its instance.json first, as a copy made so has it: stagings.json alone is lost with the
+                # panel's own state (a file restored from before, a move, a handover; copy_marks_sync reads it back)
+                found = workspace_of(inst.server)
+                if found is not None and inst.restart.type == "compose":
+                    try:
+                        await workspaceops._helper(job, "copy-mark", found[0].name, found[0].storage, found[1])
+                    except JobFailed as exc:
+                        # the database is restored and neutralized already: the record says copy all the same
+                        job.log(f"WARNING: {inst.server} not marked a neutralized copy in its instance.json ({exc}): "
+                                "only this panel's record says it")
                 await record_copy(inst.server, file)
                 job.log(f"{inst.server} is a neutralized copy from now (it was a production)")
         return submit_restore(inst, path, archive, options, True, source, after)
@@ -13115,9 +13125,36 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 web.tokens[name] = hash_token(token)
             web.token_roles[name] = role
             web.token_workspaces[name] = ws.name
+            # the users file as it was: written back when the person the token acts for cannot be written, so
+            # a token is never left without the person that caps it (all or nothing)
+            before = settings.web
             refused = await store_access(web)
             if refused:
                 return refused
+            person_changed = person != ws.token_people.get(name)
+            if person_changed:
+                people = {t: u for t, u in ws.token_people.items() if t != name}
+                if person:
+                    people[name] = person
+                found = dict(settings.workspaces)
+                found[ws.name] = dataclasses.replace(ws, token_people=people)
+                async def undo():
+                    if await store_access(before) is not None:
+                        # written back it is not: the token stays, and the access log says so (NIS 2)
+                        _logger.error("The token %s of %s is stored without the person it acts for: the users file "
+                                      "could not be written back", name, ws.name)
+                        access_log.record("permissions", me.kind, me.name, ip,
+                                          f"token {name} of {ws.name} made, the person it acts for not written: "
+                                          "the users file could not be written back, delete it", workspace=ws.name)
+                async with workspaces_lock:
+                    try:
+                        refused = await store_workspaces(found)
+                    except Exception:
+                        await undo()
+                        raise
+                if refused:
+                    await undo()
+                    return refused
             if token:
                 marks = [m for m, on in (("ci", web.token_ci.get(name)),
                                          ("neutralized copies only", web.token_neutralized_only.get(name))) if on]
@@ -13126,16 +13163,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                   f"token {name} of {ws.name} made: role {role}"
                                   + "".join(f", {m}" for m in marks)
                                   + (f", servers {' '.join(servers)}" if servers else ""), workspace=ws.name)
-            if person != ws.token_people.get(name):
-                people = {t: u for t, u in ws.token_people.items() if t != name}
-                if person:
-                    people[name] = person
-                found = dict(settings.workspaces)
-                found[ws.name] = dataclasses.replace(ws, token_people=people)
-                async with workspaces_lock:
-                    refused = await store_workspaces(found)
-                if refused:
-                    return refused
+            if person_changed:
                 access_log.record("permissions", me.kind, me.name, ip,
                                   f"token {name} of {ws.name} " + (f"for {person}: no more than {person} may"
                                                                   if person else "for no person: its level only"),
@@ -22179,7 +22207,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "room": {"needed_gb": round(need / workspaceops.GB, 1),
                      "free_gb": None if free is None else round(free / workspaceops.GB, 1)},
             "missing_modules": {
-                "count": sum(len(r["modules"]) for r in oca) + len(not_found) + len(unchecked),
+                # the modules known to be missing: not those not checked yet (nothing is known of them)
+                "count": sum(len(r["modules"]) for r in oca) + len(not_found),
                 "in_oca": oca, "not_found": not_found,
                 "not_checked": unchecked,
                 "odoo_core_read_from": read_from if core is not None else [],
@@ -22199,13 +22228,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                                  "ir_module_module): nothing was compared")
         if core is None:
             report["missing_modules"]["note"] = (
-                f"No instance made from {template.name} answers on this machine: Odoo's own modules are not known, "
-                "so the modules not in the catalog are not_checked; they are checked again once the instance is made, "
-                "before the restore")
+                f"No instance made from {template.name} answers on this machine yet: Odoo's own modules are not known, "
+                "so the modules not in the catalog could not be checked (not_checked), and nothing is known to be "
+                "missing. The job checks them again on the new instance before the restore, and stops there if one "
+                "has no code")
         if free is not None and need > free:
             report["room"]["problem"] = (f"Workspace {ws.name} has {report['room']['free_gb']} GB free, about "
                                          f"{report['room']['needed_gb']} GB are needed: make room (delete a staging)")
-        blocking = [*not_found, *unchecked] if not allow_missing else []
+        # a module not checked yet (no instance of the template answers) is not known to be missing: the job checks
+        # it on the new instance and stops before the restore if it has no code or cannot be read (load)
+        blocking = list(not_found) if not allow_missing else []
         oca_blocking = oca if not (add_repositories_ or allow_missing) else []
         if dry_run:
             parts = [f"{file}: an Odoo {series} database ({report['installed_modules']} modules installed)"]
@@ -22217,6 +22249,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                              + ("..." if len(not_found) > 10 else "") + "): their code must be provided, e.g. the "
                              "customer's private repository or Odoo Enterprise, else allow_missing=true restores "
                              "without them (Odoo logs errors and their data stays unreachable)")
+            if unchecked:
+                parts.append(f"{len(unchecked)} could not be checked yet (no instance made from {template.name} "
+                             "answers on this machine, Odoo's own modules are not known): nothing is known to be "
+                             "missing, the job checks them on the new instance before the restore and stops there if "
+                             "one has no code")
             if not oca and not not_found and not unchecked:
                 parts.append("every installed module is available")
             if vector:
@@ -22225,7 +22262,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             report["message"] = ". ".join(parts) + "."
             report["next"] = ("Nothing was started. Ask the user to confirm, then call restore_new_instance again with "
                               "the same arguments and dry_run=false" + (", add_repositories=true" if oca else "")
-                              + (", allow_missing=true" if not_found or unchecked else "") + ".")
+                              + (", allow_missing=true" if not_found else "") + ".")
             return report
         if "problem" in report["room"]:
             raise ActionRefused(report["room"]["problem"])
@@ -22257,6 +22294,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 target = done.production
             known, why = await known_modules(target, fresh=True)
             still: list[str] = []
+            if known is None and unchecked and not allow_missing:
+                raise JobFailed(f"The modules of {target.key} cannot be read ({why}): {len(unchecked)} modules of "
+                                f"{file} could not be checked, not restored, {target.server} is left empty; try "
+                                "again, or allow_missing=true")
             if known is None:
                 job.log(f"WARNING: the modules of {target.key} cannot be read ({why}): not checked again")
             else:
@@ -35105,7 +35146,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise refused
         print_ = apiguard.fingerprint(request.method, request.url.path, await request.body())
         async with guard.idempotency.lock(me.name, key):
-            before = guard.idempotency.lookup(me.name, key, print_)
+            before = guard.idempotency.lookup(me.name, key, print_, apiguard.token_holder(settings, me.name))
             if before is not None:
                 body = dict(before["body"] or {})
                 job = jobs.get(str((body.get("job") or {}).get("id") or ""))
@@ -35113,7 +35154,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     body["job"] = api_job(request, job)
                 return JSONResponse(body, status_code=before["status"], headers={"Idempotent-Replayed": "true"})
             answer = await run()
-            guard.idempotency.remember(me.name, key, print_, status_code, keep(answer) if keep else answer)
+            guard.idempotency.remember(me.name, key, print_, status_code, keep(answer) if keep else answer,
+                                       apiguard.token_holder(settings, me.name))
         return JSONResponse(answer, status_code=status_code)
 
     def api_row(inst: Instance, state: str) -> dict:
@@ -35769,12 +35811,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise refused
         print_ = apiguard.fingerprint(request.method, request.url.path, await request.body())
         async with guard.idempotency.lock(me.name, idempotency_key):
-            before = guard.idempotency.lookup(me.name, idempotency_key, print_)
+            before = guard.idempotency.lookup(me.name, idempotency_key, print_,
+                                              apiguard.token_holder(settings, me.name))
             if before is not None:
                 return JSONResponse(before["body"], status_code=before["status"], headers={"Idempotent-Replayed": "true"})
             answer = await run()
             # the code is given once: never kept in the file of the keys
-            guard.idempotency.remember(me.name, idempotency_key, print_, 200, {**answer, "code": None})
+            guard.idempotency.remember(me.name, idempotency_key, print_, 200, {**answer, "code": None},
+                                       apiguard.token_holder(settings, me.name))
         return answer
 
     @api_router.post(P + "/handovers/receive", status_code=202, response_model=apiv1.Reception,

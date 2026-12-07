@@ -285,6 +285,26 @@ async def test_a_links_row_and_its_upload(restoring, here, env, tmp_path):
     assert made.json()["server"] == "acme-linked"
 
 
+async def test_modules_not_checked_yet_need_no_tick(people, client, env, restoring):
+    """07/12/2026, the REST side and the page of test_mcp_restore's: modules not checked yet (no instance of the
+    template answers) are said so, nothing known missing; Create starts without allow_missing, the job checks them."""
+    folder = env["settings"].backup_dir / ".imports" / "acme"
+    folder.mkdir(parents=True)
+    backup_zip(folder / "acme.zip", {"base": "installed", "web": "installed", "acme_private": "installed"})
+    plan = (await client.get(PLAN.format(ws="acme") + "?file=acme.zip", headers=ADMIN)).json()
+    assert len(plan["missing_modules"]["not_checked"]) == 3 and plan["missing_modules"]["not_found"] == []
+    assert "nothing is known to be missing" in plan["missing_modules"]["note"]
+    restoring["known"]["acme-main/production"] = {"acme_private": "uninstalled"}
+    made = await client.post(PLAN.format(ws="acme"), headers=POST, json={"server": "", "file": "acme.zip",
+                                                                         "name": "main"})
+    assert made.status_code == 200, made.text
+    assert (await wait_job(client, made.json()["job"]))["status"] == "success"
+    # the page: the text says nothing is known missing, and Create waits for the tick only for modules known missing
+    html = (await client.get("/backups", headers=ADMIN)).text
+    assert "Nothing is known to be missing" in html
+    assert "const uncovered = (missing.not_found || []).length\n" in html
+
+
 def test_the_italian_of_the_page_and_the_routes():
     from omniacli import i18n
     assert json.loads((i18n.CATALOGS / "it" / "lists.json").read_text(encoding="utf-8"))["Upload a backup…"] \

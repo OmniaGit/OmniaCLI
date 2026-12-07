@@ -116,6 +116,36 @@ async def test_reads_and_the_read_level(client, env):
     error_of(await client.get(f"{V1}/jobs?limit=0", headers=reader), 422, "invalid_request")
 
 
+async def test_a_key_is_of_the_token_not_of_its_name(client, env):
+    """07/12/2026: the idempotency keys were kept by the token's name: a token deleted and made again with the same
+    name replayed the old one's answers (a job it never started, «exists» for a token gone). A key is of the token
+    itself, over REST and MCP; the same token replays as before."""
+    from .test_mcp import HEADERS as MCP, call
+
+    async def again_as_new(name):
+        assert (await access(client, "tokens/delete", {"name": name})).status_code == 200
+        return await token(client, name, "developer")
+    url = f"{V1}/instances/srv/test/backups"
+    ci = await token(client, "ci", "developer")
+    first = await client.post(url, headers={**ci, "Idempotency-Key": "run-1"}, json={"options": {}})
+    replay = await client.post(url, headers={**ci, "Idempotency-Key": "run-1"}, json={"options": {}})
+    assert replay.headers.get("Idempotent-Replayed") == "true" and replay.json()["job"]["id"] == first.json()["job"]["id"]
+    await done(client, ci, first.json()["job"]["id"])
+    ci = await again_as_new("ci")
+    second = await client.post(url, headers={**ci, "Idempotency-Key": "run-1"}, json={"options": {}})
+    assert second.status_code == 202 and "Idempotent-Replayed" not in second.headers, second.headers
+    assert second.json()["job"]["id"] != first.json()["job"]["id"]
+    await done(client, ci, second.json()["job"]["id"])
+    # MCP: the same
+    bot = {**MCP, **await token(client, "bot", "developer")}
+    one = await call(client, "backup_test", headers=bot, server_name="srv", idempotency_key="mcp-1")
+    assert (await call(client, "backup_test", headers=bot, server_name="srv", idempotency_key="mcp-1"))["id"] == one["id"]
+    await done(client, {"Authorization": bot["Authorization"]}, one["id"])
+    bot = {**MCP, **await again_as_new("bot")}
+    two = await call(client, "backup_test", headers=bot, server_name="srv", idempotency_key="mcp-1")
+    assert "id" in two and two["id"] != one["id"], two
+
+
 async def test_a_backup_twice_with_one_key_follow_and_download(client, env):
     log = client.app.state.access_log
     headers = {**DEVELOPER, "Idempotency-Key": "ci-run-41"}
