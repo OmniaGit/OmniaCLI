@@ -2604,6 +2604,9 @@ dialog.sd { --dialog-w: 560px; }
       if (locked) { input.disabled = true; input.title = OC.locked; }
       else if (!canEdit) input.disabled = true;
       input.dataset.secret = secret ? "1" : "";
+      // its name and its help are in the cell beside it: said to a screen reader too (SRV-05)
+      input.setAttribute("aria-label", o.name);
+      if (o.help) { help.id = "oc-help-" + o.name; input.setAttribute("aria-describedby", help.id); }
       input.addEventListener("input", () => markOdooConfig(box));
       input.addEventListener("change", () => markOdooConfig(box));
       right.append(input);

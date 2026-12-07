@@ -4,6 +4,8 @@ panel of this tree; these tests keep the code that does it."""
 import re
 from pathlib import Path
 
+from tests.test_app import AUTH, client  # noqa: F401 (client: the fixture of the pages)
+
 TEMPLATES = Path(__file__).parent.parent / "omniacli" / "templates"
 
 
@@ -82,3 +84,21 @@ def test_shl03_the_options_say_their_outcome_where_it_is_seen():
     assert '<span id="saved" class="status success" role="status"' in text
     assert '<div id="error" class="banner" role="alert" tabindex="-1" hidden></div>' in text
     assert "  box.hidden = false;\n  // Save is at the bottom" in text and "  box.focus();\n});" in text
+
+
+# SRV-05: the options of odoo.conf on the instance's Settings had no name, their twin table had one
+def test_srv05_the_odoo_options_are_named_and_described():
+    text = template("server.html")
+    assert ('input.setAttribute("aria-label", o.name);\n      if (o.help) { help.id = "oc-help-" + o.name; '
+            'input.setAttribute("aria-describedby", help.id); }') in text
+
+
+# BKP-13: the zip to restore was a «Choose file» without a name
+def test_bkp13_the_file_to_restore_is_named():
+    assert '<input type="file" id="restore-file" aria-labelledby="restore-source-label"' in template("_restore_dialog.html")
+
+
+# SHL-02: under 992 px the brand's name is hidden and the logo's alt was empty: the link home had no name
+async def test_shl02_the_link_home_has_a_name(client):
+    page = (await client.get("/", headers={"Authorization": AUTH})).text
+    assert re.search(r'<a class="brand" href="/" aria-label="[^"]+"><img', page)

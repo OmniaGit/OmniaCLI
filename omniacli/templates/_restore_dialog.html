@@ -12,7 +12,7 @@
     <p class="muted" style="margin-top: 0" id="restore-what"></p>
     <div id="restore-upload">
     <label><input type="radio" name="restore-source" value="" checked> <span id="restore-source-label">{{ _("A zip from this computer") }}</span></label>
-    <input type="file" id="restore-file" accept=".zip" style="display: block; margin: 4px 0 8px 24px">
+    <input type="file" id="restore-file" aria-labelledby="restore-source-label" accept=".zip" style="display: block; margin: 4px 0 8px 24px">
     </div>
     <p class="muted" id="restore-backup-first" hidden style="margin: 6px 0">{{ _("Before the restore a backup of the instance as it is now is made, automatically: it is in the list of its backups, to restore it if needed.") }}</p>
     <div id="restore-backups" class="scroll" style="max-height: 35vh; margin: 6px 0"></div>
