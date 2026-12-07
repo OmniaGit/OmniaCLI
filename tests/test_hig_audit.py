@@ -27,3 +27,22 @@ def test_acc01_a_destructive_question_starts_on_cancel():
     text = template("base.html")
     assert "(name ? input : labels.danger && labels.cancel ? cancel : go).focus();" in text
     assert "(name ? input : go).focus();" not in text
+
+
+# SRV-01: the labels of the server form named no field (no for, no id), and a click on one reached nothing
+def test_srv01_every_label_of_the_server_form_names_its_field():
+    text = template("server_form.html")
+    assert "function nameFields(box, role) {" in text
+    for line in ("label.htmlFor = input.id;", 'input.setAttribute("aria-describedby", help.id);'):
+        assert line in text
+    # after the plugin's fields are drawn (the box's opening and a change of type): the core's and the plugin's
+    assert "  processFields(box);\n  nameFields(box, role);\n}" in text
+
+
+# SRV-06: the cells of the repositories had no name; SRV-15: their column of buttons an empty header
+def test_srv06_the_repository_cells_say_their_column_and_row():
+    text = template("server_form.html")
+    assert 'input.setAttribute("aria-label", {{ _("{column} of repository {n}") | tojson }}' in text
+    assert "del.onclick = () => { tr.remove(); nameRepos(tbody); };" in text
+    assert '<th scope="col"><span class="visually-hidden">{{ _("Actions") }}</span></th>' in text
+    assert ".visually-hidden, .reading-quiet:not(.reading-slow) { position: absolute;" in template("base.html")

@@ -104,7 +104,7 @@
       <h3>{{ _("Repositories") }}</h3>
       <div class="scroll">
       <table class="repos">
-        <thead><tr><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("Path") }}</th><th scope="col">{{ _("Remote") }}</th><th scope="col">{{ _("Branch") }}</th><th scope="col"></th></tr></thead>
+        <thead><tr><th scope="col">{{ _("Name") }}</th><th scope="col">{{ _("Path") }}</th><th scope="col">{{ _("Remote") }}</th><th scope="col">{{ _("Branch") }}</th><th scope="col"><span class="visually-hidden">{{ _("Actions") }}</span></th></tr></thead>
         <tbody></tbody>
       </table>
       </div>
@@ -169,9 +169,21 @@ function repoRow(tbody, repo) {
   read.type = "button"; read.textContent = {{ _("Branches") | tojson }};
   read.title = {{ _("Read the branches of the remote and choose one from a list") | tojson }};
   read.onclick = () => readBranches(tr, read);
-  del.type = "button"; del.textContent = {{ _("Remove") | tojson }}; del.onclick = () => tr.remove();
+  del.type = "button"; del.textContent = {{ _("Remove") | tojson }}; del.onclick = () => { tr.remove(); nameRepos(tbody); };
   del.title = {{ _("Takes this repository off the list of the form: its folder on the disk is not touched. It is saved with the form.") | tojson }};
   td.style.whiteSpace = "nowrap"; td.append(read, " ", del); tr.appendChild(td); tbody.appendChild(tr);
+  nameRepos(tbody);
+}
+
+// the cells of the repositories say their column and their row to a screen reader (SRV-06): «Path of repository 2»
+function nameRepos(tbody) {
+  const heads = [...tbody.closest("table").querySelectorAll("thead th")].map((th) => th.textContent.trim());
+  tbody.querySelectorAll("tr").forEach((tr, row) => {
+    tr.querySelectorAll("[data-r]").forEach((input) => {
+      const column = heads[input.closest("td").cellIndex];
+      input.setAttribute("aria-label", {{ _("{column} of repository {n}") | tojson }}.replace("{column}", column).replace("{n}", row + 1));
+    });
+  });
 }
 
 // The Branch cell becomes a list of the remote's branches; a branch typed
@@ -201,6 +213,7 @@ async function readBranches(tr, button) {
   if (!select.options.length) { omniaSay({{ _("The remote has no branches") | tojson }}); return; }
   select.value = chosen || select.options[0].value;
   select.title = data.note || "";
+  select.setAttribute("aria-label", old.getAttribute("aria-label") || "");
   old.replaceWith(select);
   if (data.note) omniaSay(data.note);
 }
@@ -255,6 +268,21 @@ function pluginFields(box, role, values) {
     grid.append(label, cell);
   }
   processFields(box);
+  nameFields(box, role);
+}
+
+// every label of a role box names its field (SRV-01): the field gets an id of its role and key, the label its for
+// (a click on it reaches the field, a box is ticked), and the help under the field describes it
+function nameFields(box, role) {
+  for (const label of box.querySelectorAll(".form-grid > label")) {
+    const cell = label.nextElementSibling;
+    const input = cell && (cell.matches("[data-k]") ? cell : cell.querySelector("[data-k]"));
+    if (!input) continue;
+    input.id = `${role}-${input.dataset.k.replace(/[^\w-]/g, "-")}`;
+    label.htmlFor = input.id;
+    const help = cell.querySelector(".field-help");
+    if (help) { help.id = input.id + "-help"; input.setAttribute("aria-describedby", help.id); }
+  }
 }
 
 const boxes = {};

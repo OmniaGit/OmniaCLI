@@ -1342,6 +1342,7 @@
  "yes": "sì",
  "{address} ({n})": "{address} ({n})",
  "{bases} full copies, the record of the changes takes {size} ({segments} files).": "Copie complete: {bases}; il registro delle modifiche occupa {size} ({segments} file).",
+ "{column} of repository {n}": "{column} del repository {n}",
  "{count} branches; versions: {versions}": "{count} branch; versioni: {versions}",
  "{count} calls {period}: half within {median}, 1 in 20 over {p95}; the slowest {max}.": "{count} chiamate {period}: metà entro {median}, 1 su 20 oltre {p95}; la più lenta {max}.",
  "{count} calls {period}; the slowest {max}.": "{count} chiamate {period}; la più lenta {max}.",

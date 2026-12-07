@@ -246,7 +246,8 @@ summary { min-height: 24px; }
 .skeleton-block { display: block; height: var(--h, 64px); border-radius: var(--r-sm); background: var(--panel-2);
   animation: skeleton-pulse var(--dur-400) var(--ease-in-out) 12 alternate; }
 @keyframes skeleton-pulse { from { opacity: 1; } to { opacity: .6; } }
-.reading-quiet:not(.reading-slow) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* words for a screen reader only (the name of a column of buttons, a «new» the dot shows) */
+.visually-hidden, .reading-quiet:not(.reading-slow) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .status { font-weight: var(--fw-semibold); }
 .status.success { color: var(--ok); } .status.failed, .status.interrupted, .status.stopped, .error { color: var(--err); }
 .status.running, .status.queued, .status.warned { color: var(--warn); }
