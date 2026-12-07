@@ -14,7 +14,7 @@
     {% set typed = _("Type {name} to confirm").split("{name}") %}
     <label>{{ typed[0] }}<b class="mono">{{ server.name }}</b>{{ typed[-1] }}
       <input type="text" class="mono" name="confirm" autocomplete="off" size="30"></label>
-    <p class="error" id="delete-server-error"></p>
+    <p class="error" id="delete-server-error" role="alert"></p>
     <div class="actions">
       <button type="submit" class="danger" id="delete-server-go" disabled>{{ _("Delete") }}</button>
       <button type="button" id="delete-server-cancel">{{ _("Cancel") }}</button>

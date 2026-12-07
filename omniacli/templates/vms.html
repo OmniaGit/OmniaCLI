@@ -12,7 +12,7 @@
 <p class="muted">{{ _("The VirtualBox machines of OmniaCLI's user on this machine. A VM you prepared (OmniaCLI installed in it, Guest Additions, a host-only adapter, a VDI disk with root as its last partition:") }} <span class="mono">docs/vms.md</span>)
 {{ _("is marked as a") }} <strong>{{ _("template") }}</strong>{{ _("; a new VM is a copy of it, with the disk, CPUs and memory you ask, its own machine-id, SSH keys and root password, and a link through SSH to its OmniaCLI: its servers are then on the Dashboard.") }}
 {{ _("Root's passwords are kept in") }} <span class="mono">{{ passwords_file }}</span>{{ _(", readable by its owner only.") }}</p>
-<div id="error" class="banner" {% if not error %}hidden{% endif %}>{{ tr(error) }}</div>
+<div id="error" class="banner" role="alert" {% if not error %}hidden{% endif %}>{{ tr(error) }}</div>
 
 <div class="panel">
   <h2>{{ _("New VM from a template") }}</h2>
@@ -77,7 +77,7 @@
       <label for="template-password">{{ _("Root's password") }}</label>
       <div><input type="password" id="template-password" autocomplete="off"></div>
     </div>
-    <p class="error" id="template-error"></p>
+    <p class="error" id="template-error" role="alert"></p>
     <div class="actions">
       <button type="submit" value="save">{{ _("Save") }}</button>
       <button type="button" id="template-cancel">{{ _("Cancel") }}</button>

@@ -26,7 +26,7 @@
       <label style="display: block"><input type="radio" name="data" value="empty" {% if form.copy_problem %}checked{% endif %}>
         {{ _("An empty database (Odoo's base module, user admin, password admin)") }}</label>
     </fieldset>
-    <p class="error" id="child-error"></p>
+    <p class="error" id="child-error" role="alert"></p>
     <div class="actions">
       <button type="submit" id="child-create">{{ _("Create") }}</button>
       <button type="button" id="child-cancel">{{ _("Cancel") }}</button>
