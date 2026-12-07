@@ -66,6 +66,11 @@ V1_WORKSPACE_TOOLS = {
     ("POST", "/api/v1/instances/{server}/{role}/pitr/enable"): ("pitr_enable",),
     ("POST", "/api/v1/instances/{server}/{role}/pitr/disable"): ("pitr_disable",),
     ("POST", "/api/v1/instances/{server}/{role}/pitr/settings"): ("set_pitr_days",),
+    # the instances of a workspace made and deleted by a token (Carlo, 07/12/2026: an IT agent's test instances): one
+    # from a template, one from a database (its template asked or of its version), a neutralized copy deleted
+    ("POST", "/api/v1/workspaces/{workspace}/instances"): ("create_instance",),
+    ("POST", "/api/v1/workspaces/{workspace}/instances/restore"): ("restore_new_instance",),
+    ("POST", "/api/v1/instances/{server}/delete"): ("delete_instance",),
 }
 # the handover of a workspace to a customer's OmniaCLI and the move of an instance to another machine (AD-008 §9
 # step 10, UX-014 A13 and B6): the machine's admin tokens only, never a workspace's (not in WORKSPACE_ROUTES)
@@ -178,8 +183,9 @@ class _Model(BaseModel):
 class ErrorDetail(BaseModel):
     code: str = Field(description="A stable code for programs: unauthorized, read_only_token, forbidden, "
                                   "not_found, invalid_request, refused, confirm_required, production_by_hand, "
-                                  "production_level_required, machine_token_required, rate_limited, "
-                                  "idempotency_conflict, invalid_idempotency_key, failed")
+                                  "production_level_required, machine_token_required, neutralized_only, "
+                                  "not_a_neutralized_copy, rate_limited, idempotency_conflict, "
+                                  "invalid_idempotency_key, failed")
     message: str = Field(description="What happened and what to do, in English, for a person")
 
 
@@ -414,6 +420,68 @@ class WorkspaceTokenMade(BaseModel):
                                                    "Authorization: Bearer <token> for /mcp and /api/v1. null in a "
                                                    "dry run and in a repeated answer")
     note: Optional[str] = Field(None, description="Why token is null in a repeated answer")
+
+
+class InstanceBody(_Model):
+    instance: str = Field("", description="The new instance's name in the workspace: 1-32 lower case letters, digits "
+                                          "and -; its server is <workspace>-<instance>")
+    template: str = Field("", description="The template it is made from, a name of Templates (e.g. odoo-18)")
+    values: Dict[str, str] = Field({}, description="The template's fields, {name: value}; left out: their defaults")
+    dry_run: bool = Field(True, description="true (the default): every check of the page, nothing made")
+
+
+class InstanceCreated(BaseModel):
+    dry_run: bool = Field(description="true: nothing was made")
+    workspace: Optional[str] = Field(None, description="The workspace that holds it")
+    instance: Optional[str] = Field(None, description="Its name in the workspace")
+    server: str = Field(description="Its server's name: <workspace>-<instance>")
+    template: str = Field(description="The template it is (or would be) made from")
+    template_label: Optional[str] = Field(None, description="The template's label")
+    values: Optional[List[str]] = Field(None, description="The names of the fields given (never their values)")
+    instances_left: Optional[int] = Field(None, description="How many more the workspace may hold after it; null: "
+                                                            "not limited")
+    job: Optional[JobRow] = Field(None, description="The job that makes it (dry_run false)")
+    follow: Optional[str] = Field(None, description="Where to follow the job: GET this path")
+    log: Optional[str] = Field(None, description="Where to read its log from an offset: GET this path")
+
+
+class RestoreNewBody(_Model):
+    file: str = Field("", description="The database: a file name of the workspace's import area (MCP's upload_backup), "
+                                  "or with backup_of a backup of that server")
+    backup_of: str = Field("", description="Empty: the import area; <server> or <server>/test: a backup of that server "
+                                           "of the workspace")
+    name: str = Field("", description="The new instance's name; empty: from the database's")
+    neutralize: bool = Field(True, description="No scheduled actions, no outgoing mail: a neutralized copy. False "
+                                               "makes a production, refused to a token of neutralized copies only")
+    staging_of: str = Field("", description="A production of the workspace: a staging of it instead of a new "
+                                            "instance (its template, never template)")
+    template: str = Field("", description="The template of the new instance instead of the one of the database's "
+                                          "version; refused when its Odoo series is not the database's")
+    add_repositories: bool = Field(False, description="Add the OCA repositories that have its missing modules")
+    allow_missing: bool = Field(False, description="Restore even with modules that have no code here")
+    dry_run: bool = Field(True, description="true (the default): the plan only, nothing started")
+
+
+class DeleteInstanceBody(_Model):
+    dry_run: bool = Field(True, description="true (the default): what would be deleted and kept, nothing deleted")
+    confirm: Optional[str] = Field(None, description="With dry_run false: the server's name, given once the token's "
+                                                     "owner agreed to delete it")
+
+
+class InstanceDeleted(BaseModel):
+    dry_run: bool = Field(description="true: nothing was deleted")
+    server: str = Field(description="The copy's server")
+    workspace: str = Field(description="Its workspace")
+    kind: Optional[str] = Field(None, description="neutralized_copy: the only kind deleted here (one "
+                                                     "restore_new_instance made new)")
+    removes: Optional[Dict[str, Any]] = Field(None, description="What the deletion removes: compose_projects, "
+                                                                "containers, networks, volumes, databases, folder, "
+                                                                "records")
+    keeps: Dict[str, Any] = Field(description="What it keeps: its backups by role (the page's Remove keeps them)")
+    next: Optional[str] = Field(None, description="What to call next")
+    job: Optional[JobRow] = Field(None, description="The job that deletes it (dry_run false)")
+    follow: Optional[str] = Field(None, description="Where to follow the job: GET this path")
+    log: Optional[str] = Field(None, description="Where to read its log from an offset: GET this path")
 
 
 class ConfirmBody(_Model):

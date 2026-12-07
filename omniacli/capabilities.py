@@ -226,6 +226,8 @@ ROUTES = {
         ("POST", "/api/servers/{server}/pitr/restore"), ("PUT", "/api/uploads/{ticket}"),
         # a database of the import area into an instance's production, as MCP's restore_into_production
         ("POST", "/api/v1/instances/{server}/production/restore"),
+        # a new instance from a database by a token, as MCP's restore_new_instance
+        ("POST", "/api/v1/workspaces/{workspace}/instances/restore"),
         # a database uploaded from the Backups page into the workspace's import area, as upload_backup's
         ("GET", "/api/workspaces/{workspace}/imports/upload"), ("POST", "/api/workspaces/{workspace}/imports/upload"),
         ("POST", "/api/workspaces/{workspace}/imports/delete"))},
@@ -234,6 +236,9 @@ ROUTES = {
         ("GET", "/api/servers/{server}/stagings/elsewhere"), ("POST", "/api/servers/{server}/stagings"),
         ("POST", "/api/servers/{server}/stagings/refresh"), ("POST", "/api/servers/{server}/stagings/from-backup"),
         ("POST", "/api/v1/instances/{server}/stagings"),
+        # a neutralized copy deleted by a token (MCP's delete_instance): a copy is deleted as a staging is, with Make
+        # and delete stagings (the page's Remove of an instance in stagings.json)
+        ("POST", "/api/v1/instances/{server}/delete"),
         # production copied to test (MCP's copy_production_to_test): a copy of it, as a staging
         ("POST", "/api/v1/instances/{server}/test/copy-production"))},
     **{(m, p): "modules" for m, p in (
@@ -271,7 +276,9 @@ ROUTES = {
         ("POST", "/api/workspaces/{workspace}/instances/from-archive"),
         # a new instance from a backup (the Backups page): its plan and its job
         ("GET", "/api/workspaces/{workspace}/instances/from-backup"),
-        ("POST", "/api/workspaces/{workspace}/instances/from-backup"))},
+        ("POST", "/api/workspaces/{workspace}/instances/from-backup"),
+        # New instance by a token (MCP's create_instance)
+        ("POST", "/api/v1/workspaces/{workspace}/instances"))},
     **{(m, p): "people" for m, p in (
         ("POST", "/api/workspaces/{workspace}/members/save"), ("POST", "/api/workspaces/{workspace}/members/delete"),
         ("POST", "/api/workspaces/{workspace}/members/invitation/resend"),
@@ -298,12 +305,15 @@ TOOLS = {"read_log": "logs", "database_report": "logs", "instance_monitor_page":
          # REST API; the server page's button is an admin's, RESTORING_ACTIONS); a branch of test: its code
          "copy_production_to_test": "stagings", "switch_test_branch": "code",
          # «Add a repository»: the dialog's capability
-         "add_repository": "modules"}
+         "add_repository": "modules",
+         # an instance from a template and a neutralized copy deleted (Carlo, 07/12/2026): the page's New instance,
+         # and its Remove of a copy (recorded in stagings.json, deleted with Make and delete stagings)
+         "create_instance": "instances", "delete_instance": "stagings"}
 
 
 # the MCP tools that make something in the workspace as a whole (a new instance): not for a token limited to
 # some instances, as the routes of the whole workspace are not
-WHOLE_TOOLS = frozenset({"upload_backup", "restore_new_instance"})
+WHOLE_TOOLS = frozenset({"upload_backup", "restore_new_instance", "create_instance"})
 
 
 def of_route(method: str, path: str | None) -> str | None:

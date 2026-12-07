@@ -36,11 +36,12 @@ import types
 import zipfile
 from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlencode, urlsplit
 
 import httpx
 import jinja2
+import yaml
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketException, status
 from fastapi import Path as PathParam
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
@@ -164,7 +165,8 @@ from .config import (
 from . import odoohelper, odooservers
 from .jobs import FINISHED, INTERRUPTED, STARTED as JOBS_STARTED, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, ServicePlugin, copy_params, instance_off,
-                         needs_vector, neutralized_copy, restore_fetched, vector_refusal)
+                         needs_vector, neutralized_copy, restore_fetched, restored_copy,
+                         vector_refusal)
 from .pullcrypto import PullerCryptoError, new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .monitor import FILE as MONITOR_FILE, Monitor
@@ -464,6 +466,10 @@ WORKSPACE_ROUTES = frozenset({
     "/api/workspaces/{workspace}/members/delete", "/api/workspaces/{workspace}/members/invitation/resend",
     "/api/workspaces/{workspace}/members/invitation/revoke", "/api/workspaces/{workspace}/instances/create",
     "/api/workspaces/{workspace}/instances/delete", "/api/workspaces/{workspace}/web/save",
+    # the same through the REST API (MCP's create_instance, restore_new_instance, delete_instance), its rules in the
+    # route (instance_tool_act, restore_new)
+    "/api/v1/workspaces/{workspace}/instances", "/api/v1/workspaces/{workspace}/instances/restore",
+    "/api/v1/instances/{server}/delete",
     "/api/workspaces/{workspace}/web/publish", "/api/workspaces/{workspace}/web/certificate",
     "/api/workspaces/{workspace}/credentials/save", "/api/workspaces/{workspace}/credentials/delete",
     # its GitHub token, and Add a repository «From GitHub» with it (README, GitHub)
@@ -1856,6 +1862,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                              "machine": lambda *a, **k: api_hooks["machine"](*a, **k),
                                              # a workspace and its token made by a token: the pages' Save
                                              "workspace_admin": lambda *a, **k: api_hooks["workspace_admin"](*a, **k),
+                                             # an instance from a template, a neutralized copy deleted: the page's
+                                             # New instance and Remove
+                                             "instance_tools": lambda *a, **k: api_hooks["instance_tools"](*a, **k),
                                              # the protection of this panel (AD-017 slice 7): the pages' code
                                              "central_backup": lambda *a, **k: api_hooks["central_backup"](*a, **k),
                                              # the destinations of the backups (AD-016 §16.1): the pages' code
@@ -7743,6 +7752,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """A new instance of the workspace, production and test, from a
         template: a job (the disk, the projects, the databases); then the
         server, of type docker, is the workspace's."""
+        found = await instance_create_act(workspace, payload, me, f"manual: {me}")
+        return found if isinstance(found, Response) else {"job": found["job"]}
+
+    async def instance_create_act(workspace: str, payload: dict, me: Principal, source: str, dry_run: bool = False):
+        """The page's New instance (instance_create), and MCP's create_instance and POST
+        /api/v1/workspaces/{workspace}/instances with it: every check of the page, then the job started by source
+        ({"job", "server"}); dry_run: every check, nothing written nor started ({"dry_run", "server", "template"...});
+        a refusal: the page's JSONResponse."""
         ws = a_workspace(workspace)
         if workspaceops.docker_missing():
             return refuse(workspaceops.docker_missing())
@@ -7804,6 +7821,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             mine = [n for n in ws.servers if n in settings.servers]
             if ws.limits.get("instances") and len(mine) >= ws.limits["instances"]:
                 return refuse(f"Workspace {ws.name} has its {int(ws.limits['instances'])} instances already")
+            if dry_run:
+                # every check made, nothing written: what would be made (the values' names only, never a value)
+                return {"dry_run": True, "workspace": ws.name, "instance": instance, "server": name,
+                        "template": template.name, "template_label": template.label,
+                        "values": sorted(str(k) for k in (payload.get("values") or {})),
+                        "instances_left": None if not ws.limits.get("instances")
+                        else int(ws.limits["instances"]) - len(mine) - 1}
             # the server is the workspace's from now: its job is seen there
             refused = await store_workspaces({**settings.workspaces, ws.name: dataclasses.replace(
                 ws, servers=[*(n for n in ws.servers if n != name), name])})
@@ -7816,8 +7840,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             await make_instance(job, ws, instance, template, values, setup or None, linked)
 
         job = jobs.submit(f"Create {name} from {template.name}", [f"{name}/production", f"{name}/test"],
-                          f"manual: {me}", action, workspace=ws.name)
-        return {"job": job.id}
+                          source, action, workspace=ws.name)
+        return {"job": job.id, "server": name, "template": template.name}
 
     # --- a new instance from a full archive (instancearchive.py) --------------
 
@@ -8347,6 +8371,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # what the helper is given to make a neutralized copy (UX-019 D1, D4): marked in its instance.json, its mail
     # caught as a staging's
     COPY_VALUES = {workspacehelper.MAIL_KEY: True, workspacehelper.COPY_KEY: True}
+    # a copy made new by restore_new_instance: the one kind delete_instance deletes (never a production restored
+    # neutralized, which copy-mark marks with COPY_KEY's meta only)
+    RESTORED_VALUES = {**COPY_VALUES, workspacehelper.RESTORED_KEY: True}
 
     async def record_copy(server: str, backup: str) -> None:
         """server recorded a neutralized copy of backup, made now."""
@@ -9688,8 +9715,28 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def instance_delete(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
         """An instance of the workspace removed: its containers, data and
         folders, then its server."""
+        found = await instance_delete_act(workspace, str(payload.get("server") or ""), me, f"manual: {me}")
+        return found if isinstance(found, Response) else {"job": found["job"]}
+
+    async def instance_delete_act(workspace: str, name: str, me: Principal, source: str):
+        """The page's Remove (instance_delete), and MCP's delete_instance and POST
+        /api/v1/instances/{server}/delete with it: every check of the page, then the job started by source
+        ({"job"}); a refusal: the page's JSONResponse."""
         ws = a_workspace(workspace)
-        name = str(payload.get("server") or "")
+        refused = instance_delete_refusal(ws, name, me)
+        if refused is not None:
+            return refused
+
+        async def action(job):
+            await instance_removed(job, ws, name, me.on_behalf or me.name, me.role)
+
+        job = jobs.submit(f"Remove {name}", [f"{name}/production", f"{name}/test"], source, action,
+                          workspace=ws.name)
+        return {"job": job.id}
+
+    def instance_delete_refusal(ws: Workspace, name: str, me: Principal):
+        """Every check of the page's Remove of name in ws (the refusal, a JSONResponse; None: it may): the dry run
+        of delete_instance asks it too, so it never says yes to what the real call refuses."""
         prefix = f"{ws.name}-"
         if name in ws.servers and moves.host_of(name) and not refusal(me, None, ws.name, [name]):
             # an instance placed on another machine (AD-014): deleted there by the provider, not from here
@@ -9705,13 +9752,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"A job is running on {name}: try again when it ends")
         if handover_frozen(name):
             return refuse(handover_frozen(name))
-
-        async def action(job):
-            await instance_removed(job, ws, name, me.on_behalf or me.name, me.role)
-
-        job = jobs.submit(f"Remove {name}", [f"{name}/production", f"{name}/test"], f"manual: {me}", action,
-                          workspace=ws.name)
-        return {"job": job.id}
+        return None
 
     @app.post("/api/workspaces/{workspace}/web/save", dependencies=[Depends(admin)])
     async def web_save(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
@@ -22867,7 +22908,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                           backup_of: str = "", name: str = "", neutralize: bool = True, staging_of: str = "",
                           dry_run: bool = True, add_repositories_: bool = False, allow_missing: bool = False,
                           source: str = "", backup_any: bool = False, offsite: dict | None = None,
-                          reaches=None) -> dict:
+                          reaches=None, template_name: str = "") -> dict:
         """restore_new_instance: the plan (dry_run), or the job of a new
         instance of workspace loaded with file (ActionRefused: why not).
         The Backups page's New instance (from_backup_plan) calls it too:
@@ -22877,7 +22918,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         {info (offsiterestore.info_of its facts), sealed (the bytes of the
         encrypted copy), fetch (job -> the backup's path, brought into a folder
         of the job's own), done (path -> its folder removed)}: the plan is made
-        from the facts, nothing read here; the job brings the file first."""
+        from the facts, nothing read here; the job brings the file first.
+        template_name: the template of the new instance instead of the one of
+        the database's version (template_of_series), refused when its series
+        is not the dump's; never for a staging (its production's)."""
         me = Principal(who, role, "token")
         job_source = source or mcp_source(who)
         workspace = str(workspace or "").strip() or scope
@@ -22923,6 +22967,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         said = dumpinfo.label(series)
         # the template: the production's of staging_of, else the one of its version
         parent = None
+        template_name = str(template_name or "").strip()
+        if template_name and staging_of:
+            raise ActionRefused(f"template: a staging is made from the template of its production {staging_of}, "
+                                "never from another one")
         if staging_of:
             if staging_of not in ws.servers:
                 raise ActionRefused(f"staging_of: a production of workspace {ws.name}")
@@ -22936,6 +22984,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if modulecatalog.odoo_series(template.name, template.label) not in (None, series):
                 raise ActionRefused(f"{file} is a database of Odoo {said}, {staging_of} runs another version "
                                     f"({template.label}): a staging of it cannot hold it")
+        elif template_name:
+            # the template asked (an agent's test instance of another image of the same version), of the dump's series
+            # only: a database is never loaded into another version
+            template = (await asyncio.to_thread(workspaceops.templates)).get(template_name)
+            if template is None:
+                raise ActionRefused(f"No template {template_name!r} on this machine (Templates)")
+            theirs = modulecatalog.odoo_series(template.name, template.label)
+            if theirs != series:
+                raise ActionRefused(f"{file} is a database of Odoo {said}, the template {template_name} is of "
+                                    + (f"Odoo {dumpinfo.label(theirs)}" if theirs else "no Odoo version it names")
+                                    + ": a database is not loaded into another version")
+            if template.on_remote:
+                # its database on another machine: the page's New instance of a machine's admin, with its address
+                raise ActionRefused(f"The template {template_name} keeps its database on another machine: a new "
+                                    "instance from a database takes a template with a database of its own")
+            try:
+                # the job makes it with the template's defaults: a field without one is said now, not in the job
+                template.values({})
+            except stacktemplates.TemplateError as exc:
+                raise ActionRefused(f"The template {template_name}: {exc}") from None
         else:
             template = await asyncio.to_thread(template_of_series, series)
             if template is None:
@@ -22983,6 +23051,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "filestore": info["filestore"] if info["kind"] == "zip" else False,
             "installed_modules": len(installed) if info["modules"] is not None else None,
             # neutralized and no staging: a neutralized copy (UX-019), its mail caught as a staging's
+            # template: the one asked (template_name), its production's for a staging, else the one of its version
             "new_instance": {"workspace": ws.name, "server": server, "template": template.name,
                              "neutralize": True if parent else bool(neutralize),
                              "staging_of": staging_of or None,
@@ -23024,7 +23093,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         blocking = list(not_found) if not allow_missing else []
         oca_blocking = oca if not (add_repositories_ or allow_missing) else []
         if dry_run:
-            parts = [f"{file}: an Odoo {series} database ({report['installed_modules']} modules installed)"]
+            parts = [f"{file}: an Odoo {series} database ({report['installed_modules']} modules installed)",
+                     f"the new instance is made from the template {template.name}"
+                     + (" (asked)" if template_name else "")]
             if oca:
                 parts.append(f"{sum(len(r['modules']) for r in oca)} of its modules are in the OCA repositories "
                              f"{', '.join(r['repository'] for r in oca)} (branch {series}): add_repositories=true adds them")
@@ -23161,7 +23232,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             try:
                 # neutralized: marked a copy in its instance.json and its mail caught (UX-019 D1, D4)
                 made = await make_instance(job, settings.workspaces[ws.name], instance, template,
-                                           {**template.values({}), **(COPY_VALUES if neutralize else {})})
+                                           {**template.values({}), **(RESTORED_VALUES if neutralize else {})})
                 await load(job, settings.servers[server].production)
                 if neutralize:
                     await record_copy(server, file)
@@ -36510,6 +36581,209 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     api_hooks["workspace_admin"] = workspace_admin_act
 
+    # --- the instances of a workspace made and deleted by a token (Carlo, 07/12/2026: an IT agent makes test instances
+    # for other agents and deletes them when they are done): the page's New instance (instance_create_act) and Remove
+    # (instance_delete_act), called by the REST API and MCP alike (instance_tool_act), with their rules first. A
+    # deletion reaches neutralized copies only, by the mark of their instance.json, never by stagings.json alone.
+
+    def instance_tool_refusal(op: str, me: Principal, workspace: str) -> ApiError | None:
+        """Why me may not make (create_instance) or delete (delete_instance) an instance of workspace (None: it may):
+        the role admin, as the page's; a workspace's token in its own workspace only; making one: never a token
+        limited to some servers nor one of neutralized copies only (an instance from a template is no copy)."""
+        if not me.can("admin"):
+            return ApiError(403, "forbidden", f"{op} needs a token with the role admin, as the page's New instance and "
+                                              f"Remove; this one is {me.role}")
+        if me.ci or (me.kind == "token" and settings.token_ci(me.name)):
+            # as create_workspace: a CI's token makes and deletes no instance, whatever its role
+            return ApiError(403, "forbidden", f"A CI token never makes nor deletes an instance ({op})")
+        if me.scoped and workspace not in {name for name, _role in me.workspaces}:
+            return ApiError(403, "forbidden", f"This token is of workspace {', '.join(n for n, _r in me.workspaces)}: "
+                                              f"it {'makes' if op == 'create_instance' else 'deletes'} instances there "
+                                              "only")
+        if op == "create_instance":
+            if me.kind == "token" and settings.token_servers(me.name):
+                return ApiError(403, "forbidden", "This token reaches some servers only: a new instance is made with a "
+                                                  "token of the whole workspace or machine")
+            if apiguard.neutralize_required(settings, me):
+                return ApiError(403, "neutralized_only", f"The token {me.name} makes neutralized copies only: an "
+                                                         "instance from a template is no copy; restore_new_instance "
+                                                         "makes one (with template to choose its template)")
+            why = refusal(me, "instances", workspace, whole=True)
+            if why:
+                return ApiError(403, "forbidden", why)
+        return None
+
+    def copy_of(server: str):
+        """(workspace, instance) of a copy restore_new_instance made new from a backup (its production's
+        instance.json marked so, plugin_api.restored_copy), or the ApiError that refuses its deletion: a production
+        (restored neutralized too: still the customer's production), a test or develop server, a staging, a copy
+        made before the mark existed or anything else without it is never deleted here, whatever the token."""
+        srv = settings.servers.get(server)
+        found = workspace_of(server)
+        if srv is None or found is None:
+            return ApiError(404, "not_found", f"No instance {server} of a workspace for this token")
+        if srv.production is None or not neutralized_copy(srv.production):
+            kind = instance_kind(srv.production) if srv.production is not None else srv.stage
+            return ApiError(403, "not_a_neutralized_copy",
+                            f"{server} is not a neutralized copy (its instance.json has no mark of one; it is a "
+                            f"{kind}): delete_instance deletes neutralized copies only. A production, a test or a "
+                            "staging is deleted by a person from its workspace's page")
+        if not restored_copy(srv.production):
+            # a production restored neutralized has COPY_META alone (copy-mark), and so has a copy made before
+            # RESTORED_META: nothing else this panel keeps tells the two apart for sure (a stagings.json row is
+            # lost or rewritten with the panel's state, a server's stage says nothing of it), so both are refused
+            return ApiError(403, "not_a_neutralized_copy",
+                            f"{server} is marked a neutralized copy, but not one restore_new_instance made new from a "
+                            "backup: a production restored neutralized is still the customer's production, and a copy "
+                            "made before this release has no mark that tells it from one. A person deletes it with "
+                            "Remove on its workspace's page")
+        # belt and braces: one that other servers follow (its test or develop servers, its stagings) is no
+        # throwaway copy, and a person deletes it
+        followers = sorted({c.name for c in settings.children(server)}
+                           | {n for n, info in stagings.load(stagings_file).items() if info.get("parent") == server})
+        if followers:
+            return ApiError(403, "not_a_neutralized_copy",
+                            f"{server} is marked a neutralized copy, but {', '.join(followers)} follow it (its test "
+                            "or develop servers, its stagings): delete_instance deletes a copy nothing depends on; a "
+                            "person deletes it from its workspace's page")
+        return found
+
+    def deletion_plan(server: str, ws: Workspace, instance: str, scoped: bool) -> dict:
+        """What the page's Remove deletes of a copy (workspacehelper.remove, then instance_removed), and what it keeps:
+        the backups. scoped (a workspace's token): no folder of this machine named."""
+        srv = settings.servers[server]
+        roles = [r for r in ROLES if getattr(srv, r) is not None]
+        template = instance_template(ws, instance)
+        folder = workspaceops.storage_path(ws) / ws.name / instance
+
+        def compose_of(role: str) -> tuple[dict, str]:
+            """The role's own compose file (what docker compose down reads), else its template's."""
+            for name in workspacehelper.composehelper.COMPOSE_FILES:
+                try:
+                    return yaml.safe_load((folder / role / name).read_text(encoding="utf-8")) or {}, "instance"
+                except (OSError, yaml.YAMLError):
+                    continue
+            try:
+                return (yaml.safe_load(template.compose) or {}) if template is not None else {}, "template"
+            except yaml.YAMLError:
+                return {}, "template"
+        containers, volumes, read_from = [], [], set()
+        for role in roles:
+            compose, source = compose_of(role)
+            compose = compose if isinstance(compose, dict) else {}
+            read_from.add(source)
+            containers += [f"{server}-{role}-{svc}-1" for svc in sorted(compose.get("services") or {})]
+            volumes += [f"{server}-{role}_{v}" for v in sorted(compose.get("volumes") or {})]
+        # the PostgreSQL that follows a database coming back or arriving (workspacehelper.remove takes it down first)
+        dedicated = folder / "production" / machinedb.DEDICATED_FOLDER
+        following = [p.name for p in (dedicated / managedreplica.BACK_FOLDER, dedicated / managedreplica.ARRIVE_FOLDER)
+                     if (p / "compose.yaml").is_file()]
+        projects = [f"{server}-{r}" for r in roles]
+        where = {"dedicated": "its own PostgreSQL container, its data in the instance's folder: dropped with it",
+                 "machine": "the machine's PostgreSQL cluster: its database, its role and its line of pg_hba dropped",
+                 "remote": "a database of another machine: it stays there (not this machine's to drop)"}
+        databases = []
+        for role in roles:
+            inst = getattr(srv, role)
+            text = where.get(template.database if template is not None else "dedicated", where["dedicated"])
+            if on_remote_db(inst) and linked_database(inst) is not None:
+                text = "the cluster of a linked machine: given back to it, which drops it"
+            databases.append({"role": role, "database": inst.options.database, "where": text})
+        backups = {}
+        for role in roles:
+            kept = settings.backup_dir / server / role
+            count = len(list(kept.glob("*.zip"))) if kept.is_dir() else 0
+            if count:
+                backups[role] = count
+        return {
+            "removes": {
+                # docker compose down -v --remove-orphans of each project (workspacehelper.remove)
+                "compose_projects": projects,
+                "containers": containers,
+                "networks": [f"{p}_default" for p in projects],
+                "volumes": volumes,
+                # where the services were read: the instance's own compose files, or its template's when unreadable
+                "read_from": sorted(read_from),
+                **({"following_databases": following} if following else {}),
+                "databases": databases,
+                "folder": (f"the folder of {instance} on the disk of workspace {ws.name} (code, filestore, database "
+                           "data, configuration)") if scoped else str(folder),
+                "records": [f"the server {server} in the servers file and in workspace {ws.name}",
+                            "its record of a neutralized copy", "its CI webhooks", "its names, published again"],
+            },
+            "keeps": {
+                "backups": backups,
+                "note": ("Its backups are kept, as the page's Remove keeps them: they stay on this machine until they "
+                         "are deleted from the Backups page" if backups else "It has no backup on this machine"),
+            },
+        }
+
+    async def instance_tool_act(op: str, me: Principal, ip: str, source: str, *, workspace: str = "",
+                                server: str = "", body: Optional[dict] = None, dry_run: bool = True,
+                                confirm: Optional[str] = None) -> tuple[int, dict]:
+        """(status, answer) of create_instance or delete_instance ({"error", "code"} for a refusal), each call and
+        each refusal in the access log (NIS 2). The caller checked that me reaches server (MCP's sees, the REST
+        API's api_instance)."""
+        body = dict(body or {})
+        found = None
+        if op == "delete_instance":
+            found = copy_of(server)
+            workspace = found[0].name if isinstance(found, tuple) else workspace
+        refused = instance_tool_refusal(op, me, workspace)
+        if refused is None and isinstance(found, ApiError):
+            refused = found
+        if refused is None and op == "delete_instance" and not dry_run and (confirm or "").strip() != server:
+            refused = ApiError(400, "confirm_required", f"Deleting {server} deletes its containers, its database and "
+                                                        f"its folder: give confirm={server!r}, once the token's owner "
+                                                        "has agreed to it")
+        what = (f"{op} {server or (workspace + '/' + str(body.get('instance') or ''))}"
+                + (" (dry run)" if dry_run else ""))
+        if refused is not None:
+            access_log.record("action", me.kind, me.name, ip, f"refused: {what} ({refused.code})"[:300],
+                              status=refused.status, **({"workspace": workspace} if workspace else {}))
+            return refused.status, {"error": refused.message, "code": refused.code}
+        try:
+            if op == "create_instance":
+                payload = {"instance": body.get("instance"), "template": body.get("template"),
+                           "values": body.get("values") or {}}
+                answer = await instance_create_act(workspace, payload, me, source, dry_run)
+            else:
+                ws, instance = found
+                if server not in stagings.load(stagings_file):
+                    # a marked copy not recorded yet: recorded now, so the page's rule is a copy's (Make and delete
+                    # stagings, capabilities.TOOLS) and the same in the dry run and in the real call
+                    await copy_marks_sync()
+                plan = await asyncio.to_thread(deletion_plan, server, ws, instance, me.scoped)
+                answer = instance_delete_refusal(ws, server, me) if dry_run else None
+                if answer is not None:
+                    pass
+                elif dry_run:
+                    answer = {"dry_run": True, "server": server, "workspace": ws.name, "kind": "neutralized_copy",
+                              **plan, "next": "Nothing was deleted. Ask the user, then call again with dry_run=false "
+                                              f"and confirm={server!r}"}
+                else:
+                    answer = await instance_delete_act(ws.name, server, me, source)
+                    if not isinstance(answer, Response):
+                        answer = {**answer, "dry_run": False, "server": server, "workspace": ws.name,
+                                  "keeps": plan["keeps"]}
+        except HTTPException as exc:
+            answer = refuse(str(exc.detail), exc.status_code)
+        if isinstance(answer, Response):
+            try:
+                data = json.loads(answer.body)
+            except ValueError:
+                data = {}
+            data = data if isinstance(data, dict) else {}
+            data.setdefault("error", "Refused")
+            access_log.record("action", me.kind, me.name, ip, f"refused: {what}: {data['error']}"[:300],
+                              status=answer.status_code, **({"workspace": workspace} if workspace else {}))
+            return answer.status_code, data
+        done = f"job {answer['job']}" if answer.get("job") else "checked, nothing done"
+        access_log.record("action", me.kind, me.name, ip, f"{what}: {done}"[:300], workspace=workspace)
+        return 200, answer
+
+    api_hooks["instance_tools"] = instance_tool_act
+
     def api_workspace_answer(status_code: int, data: dict) -> dict:
         if status_code >= 400:
             message = data.get("error") if isinstance(data.get("error"), str) else "Refused"
@@ -36549,6 +36823,114 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "create_workspace_token", me, api_ip(request), body.model_dump(), body.dry_run,
                 workspace=workspace))
         return await api_once(request, me, idempotency_key, run, status_code=200, keep=apiguard.token_replayed)
+
+    # --- the instances of a workspace made, restored and deleted by a token (MCP's create_instance,
+    # restore_new_instance, delete_instance): the pages' code (instance_tool_act, restore_new)
+
+    def api_admin_first(me: Principal, what: str, body) -> None:
+        """The role admin first (as the page's New instance), then a body: a token below it is refused whatever it
+        sent, the same for a person's token and for a role's (capabilities: the presets are today's roles)."""
+        if not me.can("admin"):
+            refused = ApiError(403, "forbidden", f"{what} needs a token with the role admin; this one is {me.role}")
+            access_log.record("action", me.kind, me.name, "", f"refused: {what} ({refused.code})", status=403)
+            raise refused
+        if body is None:
+            raise ApiError(422, "invalid_request", "The request has no body: see the API's document")
+
+    def api_instance_answer(request: Request, status_code: int, data: dict) -> dict:
+        """An answer of instance_tool_act as the API gives it: a refusal raised, a job as the job to follow."""
+        if status_code >= 400:
+            message = data.get("error") if isinstance(data.get("error"), str) else "Refused"
+            raise ApiError(status_code, data.get("code") or apiv1.code_of(status_code), message)
+        job = jobs.get(str(data.get("job") or "")) if data.get("job") else None
+        if job is None:
+            return {**data, "job": None}
+        return {**data, "job": api_job(request, job), "follow": f"{P}/jobs/{job.id}", "log": f"{P}/jobs/{job.id}/log"}
+
+    @api_router.post(P + "/workspaces/{workspace}/instances", response_model=apiv1.InstanceCreated,
+                     summary="Make an instance from a template",
+                     description="The workspace's New instance: production and test from a template of this machine "
+                                 "(Templates), with every check of the page. With dry_run true (the default) checked "
+                                 "only, nothing made; with dry_run false a job (follow it), server in the answer. The "
+                                 "role admin; a workspace's token in its workspace only; never a token limited to some "
+                                 "servers nor one of neutralized copies only.")
+    async def api_create_instance(request: Request, body: Optional[apiv1.InstanceBody] = None,
+                                  workspace: str = PathParam(description="The workspace's name"),
+                                  idempotency_key: Optional[str] = IDEMPOTENCY_HEADER,
+                                  me: Principal = Depends(api_token)):
+        # who may first, then what is asked: a token below admin is refused whatever its body
+        api_admin_first(me, "A new instance", body)
+
+        async def run():
+            return api_instance_answer(request, *await instance_tool_act(
+                "create_instance", me, api_ip(request), f"api: {me}", workspace=workspace,
+                body=body.model_dump(), dry_run=body.dry_run))
+        return await api_once(request, me, idempotency_key, run, status_code=200)
+
+    @api_router.post(P + "/workspaces/{workspace}/instances/restore", response_model=Dict[str, Any],
+                     summary="Make an instance from a database",
+                     description="MCP's restore_new_instance: a new instance of the workspace from the template of the "
+                                 "database's Odoo version, or from template (of the same series only), the file "
+                                 "restored into it neutralized by default (a neutralized copy). file: a file of the "
+                                 "workspace's import area (MCP's upload_backup) or, with backup_of, a backup of a "
+                                 "server of the workspace. With dry_run true (the default) the plan: the Odoo version, "
+                                 "the template it uses, the modules without code, the room; with dry_run false a job "
+                                 "(job, follow). The role admin; neutralize false refused to a token of neutralized "
+                                 "copies only.")
+    async def api_restore_new_instance(request: Request, body: Optional[apiv1.RestoreNewBody] = None,
+                                       workspace: str = PathParam(description="The workspace's name"),
+                                       idempotency_key: Optional[str] = IDEMPOTENCY_HEADER,
+                                       me: Principal = Depends(api_token)):
+        api_admin_first(me, "A new instance from a database", body)
+
+        async def run():
+            ip = api_ip(request)
+            refused = neutralize_refused(me, body.neutralize, "restore_new_instance", ip)
+            if refused is not None:
+                raise refused
+            why = refusal(me, "restore", workspace, whole=True)
+            if why:
+                raise ApiError(403, "forbidden", why)
+
+            def reaches(name: str) -> bool:
+                return api_reaches(me, name) and capabilities.refusal(
+                    me.grant(settings.workspace_of(name)), "restore", [name]) is None
+            scope = workspace if me.scoped else ""
+            try:
+                answer = await restore_new(me.name, me.role, scope, workspace=workspace, file=body.file,
+                                           backup_of=body.backup_of, name=body.name, neutralize=body.neutralize,
+                                           staging_of=body.staging_of, dry_run=body.dry_run,
+                                           add_repositories_=body.add_repositories, allow_missing=body.allow_missing,
+                                           source=f"api: {me}", reaches=reaches, template_name=body.template)
+            except ActionRefused as exc:
+                raise ApiError(400, "refused", str(exc)) from None
+            job = jobs.get(str(answer.get("job") or "")) if not body.dry_run else None
+            if job is not None:
+                answer = {**answer, "job": api_job(request, job), "follow": f"{P}/jobs/{job.id}",
+                          "log": f"{P}/jobs/{job.id}/log"}
+            return answer
+        return await api_once(request, me, idempotency_key, run, status_code=200)
+
+    @api_router.post(P + "/instances/{server}/delete", response_model=apiv1.InstanceDeleted,
+                     summary="Delete a neutralized copy",
+                     description="The workspace's Remove of an instance, for a neutralized copy only (the mark of its "
+                                 "instance.json, UX-019): a production, a test, a staging or anything unmarked is "
+                                 "refused, whatever the token. With dry_run true (the default) what would be deleted "
+                                 "(containers, networks, volumes, databases, folder) and what is kept (its backups); "
+                                 "with dry_run false and confirm = the server's name a job. The role admin; a "
+                                 "workspace's token in its workspace only; a token of neutralized copies only may.")
+    async def api_delete_instance(request: Request, body: Optional[apiv1.DeleteInstanceBody] = None,
+                                  server: str = PathParam(description="The copy's server"),
+                                  idempotency_key: Optional[str] = IDEMPOTENCY_HEADER,
+                                  me: Principal = Depends(api_token)):
+        api_instance(me, server, "production")
+        body = body or apiv1.DeleteInstanceBody()
+
+        async def run():
+            return api_instance_answer(request, *await instance_tool_act(
+                "delete_instance", me, api_ip(request), f"api: {me}", server=server, dry_run=body.dry_run,
+                confirm=body.confirm))
+        return await api_once(request, me, idempotency_key, run, status_code=200)
 
     def api_machine_answer(request: Request, status_code: int, data: dict, **extra) -> dict:
         """A step's answer as the API gives it: a refusal raised, a job as the job to follow."""

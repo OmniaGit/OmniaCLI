@@ -1718,6 +1718,12 @@ MAIL_KEY = "_mail_capture"
 # neutralized (plugin_api.neutralized_copy)
 COPY_KEY = "_neutralized_copy"
 COPY_META = "neutralized_copy"
+# the key that marks a neutralized copy made as a new instance from a backup
+# (restore_new_instance), kept in instance.json as RESTORED_META: never set
+# on a production restored neutralized (copy-mark), so delete_instance reads
+# it to tell a throwaway copy from a customer's production
+RESTORED_KEY = "_restored_copy"
+RESTORED_META = "restored_copy"
 # the database of another machine an instance of a remote template uses
 # (AD-003): {"host", "port", "user", "password", "database", "ca"}
 REMOTE_KEY = "_remote"
@@ -1909,6 +1915,8 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
                           "of another machine")
     mail = given.pop(MAIL_KEY, False) in (True, "1", "true") and template.captures_mail()
     neutral_copy = given.pop(COPY_KEY, False) in (True, "1", "true")
+    restored_copy = neutral_copy and given.pop(RESTORED_KEY, False) in (True, "1", "true")
+    given.pop(RESTORED_KEY, None)
     inbox = mail and template.receives_mail()
     # a staging of an Enterprise production is Enterprise from its first start (UX-012)
     odoo_enterprise = _enterprise_asked(template, given.pop(enterprise.CREATE_KEY, ""))
@@ -1947,7 +1955,7 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
             "database_mode": template.database}
     meta = {"template": template.name, "version": template.version, "database": database,
             **({MAIL_META: True} if mail else {}), **({INBOX_META: True} if inbox else {}),
-            **({COPY_META: True} if neutral_copy else {}),
+            **({COPY_META: True} if neutral_copy else {}), **({RESTORED_META: True} if restored_copy else {}),
             # where its database is, for the pages (no password here: the file is read by OmniaCLI's user)
             **({"database_on": f"{remote['host']}:{remote['port']}"} if remote else {}),
             **({"replica_on": "%s:%d" % remote["replica"]} if remote and remote.get("replica") else {}),

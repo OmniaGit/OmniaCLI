@@ -71,7 +71,14 @@ To restore a database from outside as a new instance ("restore the database
 X on the server Y creating a new neutralized instance"): upload_backup gives
 a URL to PUT the file to (with link=<machine> it is sent on there), then
 restore_new_instance, first with dry_run=true: it tells the modules without
-code, which you report to the user before restoring with dry_run=false.
+code, which you report to the user before restoring with dry_run=false
+(template=<name> makes it from another template of the same Odoo series).
+Test instances for other agents (admin token; a workspace's token in its
+workspace): create_instance makes an instance from a template (first
+dry_run=true), and delete_instance deletes only a neutralized copy that
+restore_new_instance made new (first dry_run=true, which lists what goes and
+what is kept, then confirm=<server name>): a production, restored
+neutralized or not, or a test is never deleted here.
 To load it again into an instance that exists: restore_into_production
 (admin token, confirm=<server name>, neutralize said: true makes a
 production a neutralized copy). Then, with a developer
@@ -143,6 +150,9 @@ def _instructions() -> str:
 # a workspace and a workspace's token made by a token (Carlo, 04/12/2026: an agent drives OmniaCLI with one token per
 # workspace): an admin token of the machine only, never a workspace's, a CI's or one limited to some servers
 WORKSPACE_ADMIN_TOOLS = frozenset({"create_workspace", "create_workspace_token"})
+# the instances of a workspace made from a template and deleted when they are neutralized copies (Carlo, 07/12/2026:
+# an IT agent makes test instances for other agents and deletes them when they are done)
+INSTANCE_TOOLS = frozenset({"create_instance", "delete_instance"})
 # the role an MCP token needs for a tool; the others: any token
 TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               # a production's backup asks the admin role, never a CI token's (apiguard.production_refusal)
@@ -195,7 +205,10 @@ TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               "instance_monitor_page": "developer",
               **{t: "admin" for t in ("profiling_status", "profiling_open", "profiling_close")},
               # a workspace and a workspace's token made by a token (Carlo, 04/12/2026): the machine's admins only
-              **{t: "admin" for t in WORKSPACE_ADMIN_TOOLS}}
+              **{t: "admin" for t in WORKSPACE_ADMIN_TOOLS},
+              # an instance from a template and a neutralized copy deleted (Carlo, 07/12/2026: an IT agent's test
+              # instances): the role of the page's New instance and Remove, a workspace's token in its workspace
+              **{t: "admin" for t in INSTANCE_TOOLS}}
 CENTRAL_TOOLS = {"central_backup_status", "central_backup_configure", "central_backup_new_key",
                  "central_backup_confirm_key", "central_backup_run",
                  "agent_relay_status", "agent_relay_publish", "agent_relay_remove", "link_relay",
@@ -215,7 +228,7 @@ WRITE_TOOLS = {"update_test", "backup_test", "backup", "add_draft_server", "rest
                "portal_publish",
                "portal_passkeys", "portal_panel_second_factor", "set_instance_destination", "set_default_destination",
                "set_pitr_days", "pitr_enable", "pitr_disable", "profiling_open", "profiling_close",
-               "keep_link_destinations", "restore_offsite_copy", *WORKSPACE_ADMIN_TOOLS}
+               "keep_link_destinations", "restore_offsite_copy", *WORKSPACE_ADMIN_TOOLS, *INSTANCE_TOOLS}
 # the tools of the machine's tokens only: a workspace's token never reaches them
 MACHINE_TOOLS = {"read_server", "add_draft_server", "list_links", "linked_tools", "call_linked",
                  "handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
@@ -230,11 +243,13 @@ HOME_TOOLS = {"move_status", "move_instance", "move_back"}
 NOT_FOR_CI = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
               "move_status", "move_instance", "move_back", *CENTRAL_TOOLS, "destinations_status",
               "set_default_destination", "profiling_status", "profiling_open", "profiling_close",
-              "list_links", "linked_tools", "call_linked", *WORKSPACE_ADMIN_TOOLS}
+              "list_links", "linked_tools", "call_linked", *WORKSPACE_ADMIN_TOOLS, *INSTANCE_TOOLS}
 # the tools that act on a whole workspace or on the machine (a handover, a reception, a switch): never for a token
 # limited to some servers, which reaches the move of its own servers only (app.machine_act says why)
 NOT_FOR_LIMITED = {"handover_status", "prepare_handover", "receive_workspace", "reception_status", "switch_workspace",
-                   *CENTRAL_TOOLS, *WORKSPACE_ADMIN_TOOLS}
+                   *CENTRAL_TOOLS, *WORKSPACE_ADMIN_TOOLS,
+                   # a new instance is the whole workspace's (the page's New instance, capabilities.WHOLE_TOOLS)
+                   "create_instance"}
 # the role of the token of the request being served, for the list of tools,
 # and the workspace it is bound to (empty: the machine's)
 _ROLE = contextvars.ContextVar("omniacli_mcp_role", default="user")
@@ -940,7 +955,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if refused is not None:
             raise ToolError(f"{refused.code}: {refused.message}")
 
-    async def once(ctx: Context, tool: str, key: str, arguments: dict, run, keep=None) -> dict:
+    async def once(ctx: Context, tool: str, key: str, arguments: dict, run, keep=None, whole: bool = False) -> dict:
         """A tool that starts a job, with its idempotency_key: the same key with the same arguments
         within 24 hours answers the job of the first call (shared with the REST API's keys). keep(answer): what
         is kept of an answer that is not a job's (a secret it gives once taken out), answered again as it is."""
@@ -958,6 +973,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                 raise ToolError(f"{exc.code}: {exc.message}") from None
             if before is not None:
                 job = jobs.get(str((before["body"] or {}).get("id") or ""))
+                if whole:
+                    # an answer with its job inside (create_instance, delete_instance): the same shape again
+                    kept = {k: v for k, v in (before["body"] or {}).items() if k != "id"}
+                    return {**kept, "job": job_dict(ctx, job, tail=30) if job is not None else None}
                 return job_dict(ctx, job, tail=30) if job is not None else before["body"]
             answer = await run()
             guard.idempotency.remember(who, key, print_, 200, keep(answer) if keep else {"id": answer.get("id")},
@@ -1991,7 +2010,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     async def restore_new_instance(ctx: Context, file: str, workspace: str = "", dry_run: bool = True,
                                    name: str = "", neutralize: bool = True, staging_of: str = "",
                                    backup_of: str = "", add_repositories: bool = False,
-                                   allow_missing: bool = False, wait_seconds: int = 0) -> dict:
+                                   allow_missing: bool = False, wait_seconds: int = 0, template: str = "") -> dict:
         """(admin token) Step 2 of "restore the database X on the server Y as a
         new neutralized instance": a new instance of workspace made from the
         template of the database's Odoo version, the file restored into it,
@@ -2011,7 +2030,11 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         missing modules, allow_missing=true): it answers a job (get_job).
         name: the new instance's name (default: the database's);
         staging_of=<a production of the workspace> makes it a staging of it
-        (dated, its mail caught). For a linked machine: call_linked(link,
+        (dated, its mail caught). template: a template of this machine
+        (e.g. odooplm-20) instead of the one of the database's version,
+        refused when its Odoo series is not the database's (never with
+        staging_of); the dry run's new_instance.template says which one it
+        uses. For a linked machine: call_linked(link,
         "restore_new_instance", {...}). Example: restore_new_instance(
         file="acme.zip", workspace="acme") then restore_new_instance(
         file="acme.zip", workspace="acme", dry_run=false,
@@ -2025,7 +2048,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                                                file=file, backup_of=backup_of, name=name, neutralize=neutralize,
                                                staging_of=staging_of, dry_run=dry_run,
                                                add_repositories_=add_repositories, allow_missing=allow_missing,
-                                               reaches=lambda s: sees(ctx, s))
+                                               reaches=lambda s: sees(ctx, s), template_name=template)
         except ActionRefused as exc:
             raise ToolError(str(exc)) from exc
         job = jobs.get(answer.get("job") or "") if not dry_run else None
@@ -2233,6 +2256,93 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         return await once(ctx, "create_workspace_token", idempotency_key, {"workspace": workspace, **body},
                           lambda: workspace_admin(ctx, "create_workspace_token", body, False, workspace),
                           keep=apiguard.token_replayed)
+
+    # --- the instances of a workspace made from a template and deleted when they are neutralized copies (Carlo,
+    # 07/12/2026: an IT agent makes test instances for other agents and deletes them when they are done): the page's
+    # New instance and Remove (app.instance_tool_act), as POST /api/v1/workspaces/{workspace}/instances and
+    # /api/v1/instances/{server}/delete
+
+    def instance_need(ctx: Context, op: str) -> None:
+        """need(), its refusal in the access log too (NIS 2: every call of these tools, refused ones included)."""
+        try:
+            need(ctx, op)
+        except ToolError as exc:
+            request = getattr(ctx.request_context, "request", None)
+            ip = (getattr(getattr(request, "client", None), "host", "") or "") if request is not None else ""
+            access_log.record("action", "token", caller(ctx), ip, f"refused: {op}: {exc}"[:300], status=403)
+            raise
+
+    def instance_kept(answer: dict) -> dict:
+        """What the idempotency keys keep of an answer with its job inside: the job's id and the rest as it is."""
+        return {"id": (answer.get("job") or {}).get("id"), **{k: v for k, v in answer.items() if k != "job"}}
+
+    async def instance_tool(ctx: Context, op: str, wait_seconds: int, **kwargs) -> dict:
+        instance_need(ctx, op)
+        if api.get("instance_tools") is None:
+            raise ToolError(f"This OmniaCLI does not {op.replace('_', ' ')} through MCP")
+        request = getattr(ctx.request_context, "request", None)
+        ip = (getattr(getattr(request, "client", None), "host", "") or "") if request is not None else ""
+        code, data = await api["instance_tools"](op, as_principal(ctx), ip, source_of(ctx), **kwargs)
+        if code >= 400:
+            raise ToolError(f"{data.get('code') or apiv1.code_of(code)}: {data.get('error') or 'Refused'}")
+        job = jobs.get(str(data.get("job") or "")) if data.get("job") else None
+        if job is not None:
+            await _wait(job, wait_seconds)
+            data = {**data, "job": job_dict(ctx, job, tail=30)}
+        return data
+
+    @server.tool()
+    async def create_instance(workspace: str, instance: str, template: str, ctx: Context,
+                              values: dict[str, str] | None = None, dry_run: bool = True, wait_seconds: int = 0,
+                              idempotency_key: str = "") -> dict:
+        """(admin token; a workspace's token in its own workspace) Make a new
+        instance of a workspace, production and test, from a template of this
+        machine (e.g. odoo-18-wireguard), as the workspace's New instance with
+        the same checks and refusals. FIRST with dry_run=true (the default):
+        checked only, nothing made; the answer names its server
+        (<workspace>-<instance>) and the template. Then dry_run=false: the
+        answer is the job (get_job). instance: 1-32 a-z 0-9 -; values: the
+        template's fields {name: value} (left out: their defaults). Never a
+        CI's token, one limited to some servers nor one of neutralized copies only
+        (restore_new_instance makes copies, with template). idempotency_key:
+        the same key with the same arguments within 24 hours answers the same
+        job. Example: create_instance(workspace="acme", instance="qa1",
+        template="odoo-18")."""
+        body = {"instance": instance, "template": template, "values": dict(values or {})}
+        if dry_run:
+            return await instance_tool(ctx, "create_instance", 0, workspace=workspace, body=body, dry_run=True)
+        return await once(ctx, "create_instance", idempotency_key, {"workspace": workspace, **body},
+                          lambda: instance_tool(ctx, "create_instance", wait_seconds, workspace=workspace, body=body,
+                                                dry_run=False),
+                          keep=instance_kept, whole=True)
+
+    @server.tool()
+    async def delete_instance(server_name: str, ctx: Context, dry_run: bool = True, confirm: str = "",
+                              wait_seconds: int = 0, idempotency_key: str = "") -> dict:
+        """(admin token; a workspace's token for its workspace's copies; a
+        token of neutralized copies only too) Delete a NEUTRALIZED COPY of a
+        workspace that restore_new_instance made new from a backup (marked so
+        in its instance.json), as the workspace's Remove does: its containers,
+        networks, volumes, database and folder, then its server. A production
+        (restored neutralized too: still the customer's), a test, a staging,
+        a copy made before this release or any instance without the mark is
+        refused, whatever the token, and so is a copy other servers follow:
+        a person deletes those with Remove on the page. Never a CI's token.
+        FIRST with dry_run=true (the default): what would be deleted, and what
+        is kept (its backups: the page's Remove keeps them). Then, once the
+        user agreed, dry_run=false with confirm=<server name>: the answer is
+        the job (get_job). Both calls are in the access log. Example:
+        delete_instance(server_name="acme-qa1") then
+        delete_instance(server_name="acme-qa1", dry_run=false,
+        confirm="acme-qa1")."""
+        instance_need(ctx, "delete_instance")
+        instance(server_name, "production", ctx)
+        if dry_run:
+            return await instance_tool(ctx, "delete_instance", 0, server=server_name, dry_run=True)
+        return await once(ctx, "delete_instance", idempotency_key, {"server_name": server_name, "confirm": confirm},
+                          lambda: instance_tool(ctx, "delete_instance", wait_seconds, server=server_name,
+                                                dry_run=False, confirm=confirm),
+                          keep=instance_kept, whole=True)
 
     server.streamable_http_app(
         streamable_http_path="/mcp", stateless_http=True, json_response=True,
