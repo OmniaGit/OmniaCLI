@@ -165,7 +165,8 @@ async def test_backup_download_streams_through(mine, env):
 
 async def test_link_failures(mine):
     resp = await mine.get("/links/down/", headers=as_user("admin"))
-    assert resp.status_code == 502 and "did not answer: cannot connect" in resp.text
+    # SHL-15: a refused connection says what to do; the raw text under Technical details
+    assert resp.status_code == 502 and "Nothing answers at https://down.test" in resp.text and "cannot connect (connection refused)" in resp.text
     resp = await mine.get("/links/down/api/metrics", headers={"Authorization": basic("admin")})
     assert resp.status_code == 502 and resp.json()["error"].startswith("link down: cannot connect")
     assert (await mine.get("/links/nope/", headers=as_user("admin"))).status_code == 404
