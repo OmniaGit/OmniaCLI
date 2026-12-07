@@ -47,7 +47,8 @@
   const progress = document.getElementById("restore-progress");
   const go = document.getElementById("restore-go");
   const what = document.getElementById("restore-what");
-  let target = null, key = "", sending = null;
+  // closed: the dialog was closed (Cancel, its X or Esc) after it opened; a restore that was on its way stops
+  let target = null, key = "", sending = null, closed = false;
   const T = {
     title: {{ _("Restore into {key}") | tojson }}, choose: {{ _("Choose a zip, or one of the backups.") | tojson }},
     chooseBackup: {{ _("Choose one of the backups.") | tojson }},
@@ -91,7 +92,9 @@
                                                      progress: (p) => { progress.value = p; }});
     return (await sending).file;
   }
-  document.getElementById("restore-cancel").onclick = () => { if (sending) sending.abort(); dialog.close(); };
+  document.getElementById("restore-cancel").onclick = () => dialog.close();
+  // Cancel, the X and Esc all close the dialog: an upload going is interrupted, and no restore starts after it (BKP-01)
+  dialog.addEventListener("close", () => { closed = true; if (sending) sending.abort(); });
   // the dialog for target (a button's data-restore-file) of the instance key; pick: the backup chosen at
   // its opening (Deploys: the backup of then, _deploys.html)
   window.omniaRestoreOpen = (chosen, instanceKey, pick) => {
@@ -111,7 +114,7 @@
       // starts unticked there (a customer restoring their own Odoo would stop its crons)
       const neutral = document.querySelector('[data-restore-option="neutralize"]');
       if (neutral && /\/production\//.test(String(target.url || ""))) neutral.checked = false;
-      errorBox.textContent = ""; progress.hidden = true; go.disabled = false;
+      errorBox.textContent = ""; progress.hidden = true; go.disabled = false; closed = false;
       dialog.showModal();
       load().then(() => {
         const radio = pick ? [...list.querySelectorAll("input[name=restore-source]")].find((r) => r.value === pick) : null;
@@ -143,6 +146,7 @@
         progress.hidden = false; progress.value = 0;
         backup = await upload(file);
       }
+      if (closed) return;
       const resp = await fetch(target.url, {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...body, backup}),
       });
@@ -151,7 +155,7 @@
       location.href = "{{ prefix }}/jobs/" + data.job;
     } catch (e) {
       errorBox.textContent = e.message; go.disabled = false; progress.hidden = true;
-      await load();
+      if (!closed) await load();
     } finally { sending = null; }
   });
 })();
