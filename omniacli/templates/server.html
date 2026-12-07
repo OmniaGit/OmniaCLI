@@ -302,10 +302,10 @@ dialog.sd { --dialog-w: 560px; }
         <div class="more-title danger-title">{{ _("Replace the database") if from_link[inst.key] or restore_file[inst.key] else _("Danger") }}</div>
         {% if server_wide %}{% for group, found in server_buttons.items() %}{% for b in found %}{{ action_button(b, "disabled" if busy.values() | select | list else "", "danger") }}{% endfor %}{% endfor %}{% endif %}
         {% if from_link[inst.key] and from_link[inst.key].disabled %}
-        <span title="{{ tr(from_link[inst.key].disabled) }}"><button type="button" class="danger" disabled>{{ icon("download") }}{{ _("Copy from link") }}</button></span>
+        <span title="{{ tr(from_link[inst.key].disabled) }}"><button type="button" class="danger" disabled>{{ icon("download") }}{{ _("Copy from link…") }}</button></span>
         {% elif from_link[inst.key] %}
         <button type="button" class="danger" {{ off }} data-from-link='{{ from_link[inst.key] | tojson }}' data-key="{{ inst.key }}"
-                title="{{ _('Back up {label}, download it and restore it into {key}', label=from_link[inst.key].label, key=inst.key) }}">{{ icon("download") }}{{ _("Copy from link") }}</button>
+                title="{{ _('Back up {label}, download it and restore it into {key}', label=from_link[inst.key].label, key=inst.key) }}">{{ icon("download") }}{{ _("Copy from link…") }}</button>
         {% endif %}
         {% if restore_file[inst.key] and restore_file[inst.key].disabled %}
         {{ refused("restore", icon("backup") ~ _("Restore a backup…"), "danger") }}
@@ -629,10 +629,10 @@ dialog.sd { --dialog-w: 560px; }
     </form>
   </details>
   {% endif %}
-  <div class="backup-list"><p class="muted" data-skeleton="3">{{ _("Loading…") }}</p></div>
+  <div class="backup-list"><p class="muted" data-skeleton="3">{{ _("Reading the backups…") }}</p></div>
   <details class="remote-list" hidden>
     <summary title="{{ _('The copies of the backups kept in the destination: one can be brought back among the backups of this machine') }}">{{ _("Copies in") }} <span class="rl-name"></span> <span class="rl-count"></span></summary>
-    <div class="rl-body muted">{{ _("Loading…") }}</div>
+    <div class="rl-body muted">{{ _("Reading the copies…") }}</div>
   </details>
   {% if inst.role == "production" and stagings and stagings.workspace and inst.restart.type == "compose" and not is_staging %}
   {# the database as it was at a minute, in a new staging (UX-006: no words of PostgreSQL on the screen) #}
@@ -904,13 +904,14 @@ dialog.sd { --dialog-w: 560px; }
   <div class="scroll">
   <table class="addons-table">
     <tr><th scope="col">{{ _("Type") }}</th><th scope="col">{{ _("Repository") }}</th><th scope="col">{{ _("Branch") }}</th><th scope="col" class="hide-sm">{{ _("Last commit") }}</th>
-      <th scope="col" title="{{ _('Whether the branch has commits not brought here yet, asked of its remote when this tab opens: it only informs, a production is still updated by hand') }}">{{ _("State") }}</th><th scope="col"></th></tr>
+      <th scope="col" title="{{ _('Whether the branch has commits not brought here yet, asked of its remote when this tab opens: it only informs, a production is still updated by hand') }}">{{ _("State") }}</th><th scope="col"><span class="visually-hidden">{{ _("Actions") }}</span></th></tr>
     {% for repo in inst.repositories %}
     {% set rs = repo_status[inst.key][loop.index0] %}
     <tr data-repo="{{ repo.name }}">
       <td>Git</td>
       <td><span class="mono">{{ repo_urls.get(repo.name) or repo.name }}</span>
-        {% if repo_urls.get(repo.name, "").startswith("https://") %}<a href="{{ repo_urls[repo.name] }}" target="_blank" rel="noopener" title="{{ _('Opens the repository in a new tab') }}" aria-label="{{ _('Opens the repository in a new tab') }}">{{ icon("external-link") }}</a>{% endif %}</td>
+        {% if repo_urls.get(repo.name, "").startswith("https://") %}<a href="{{ repo_urls[repo.name] }}" target="_blank" rel="noopener" title="{{ _('Opens the repository in a new tab') }}" aria-label="{{ _('Opens the repository in a new tab') }}">{{ icon("external-link") }}</a>{% endif %}
+        {% if rs.error %}<br><span class="error show-sm">{{ tr(rs.error) }}</span>{% endif %}</td>
       {% set off_branch = not rs.error and rs.branch and rs.branch != repo.branch %}
       <td class="mono {{ 'error' if off_branch }}" {% if off_branch %}title="{{ _('expected {branch}', branch=repo.branch) }}"{% endif %}>{{ rs.branch if off_branch else repo.branch }}</td>
       <td class="hide-sm">{% if rs.error %}<span class="error">{{ tr(rs.error) }}</span>{% else %}<span class="mono">{{ rs.sha }}</span> <span class="muted">{{ rs.date }}</span>{% if rs.subject %}<br><span title="{{ rs.subject }}">{{ rs.subject | truncate(80, true, "…") }}</span>{% endif %}{% endif %}</td>
@@ -2466,7 +2467,7 @@ dialog.sd { --dialog-w: 560px; }
     abNoRight: {{ _("An admin changes them.") | tojson }},
     abUnread: {{ _("The automatic backups cannot be read now: open this tab again in a moment.") | tojson }},
     abZone: {{ _("by your clock") | tojson }},
-    loading: {{ _("Loading…") | tojson }},
+    loading: {{ _("Reading the copies…") | tojson }},
     offDefault: {{ _("Server's default: {name}") | tojson }}, offDefaultHidden: {{ _("Server's default") | tojson }},
     offNone: {{ _("No destination") | tojson }}, offWorkspace: {{ _("of the workspace: {name}") | tojson }},
     offServer: {{ _("A destination of the server") | tojson }}, offNext: {{ _("From the next backup.") | tojson }},
@@ -3856,8 +3857,10 @@ dialog.sd { --dialog-w: 560px; }
     if (!destination) return;
     const body = wrap.querySelector(".rl-body");
     body.textContent = T.loading;
+    body.setAttribute("aria-busy", "true");
     const resp = await fetch(`${box.dataset.api}/remote-backups`).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
+    body.removeAttribute("aria-busy");
     if (!resp || !resp.ok) { body.textContent = data.error || data.detail || T.refused; body.className = "rl-body error"; return; }
     wrap.querySelector(".rl-name").textContent = data.destination.name ? `${data.destination.label} ${data.destination.name}` : T.offOfServer;
     wrap.querySelector(".rl-count").textContent = `(${data.files.length})`;

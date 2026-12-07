@@ -270,3 +270,54 @@ def test_shl15_the_link_error_says_the_cause():
     assert '{% set refused = "Errno 111" in raw or "onnection refused" in raw %}' in text
     assert "Nothing answers at {url}" in text and "The certificate of {url} is not trusted" in text
     assert '<details class="muted"><summary>{{ _("Technical details") }}</summary><pre class="mono">{{ raw }}</pre></details>' in text
+
+
+# SRV-09 / BKP-08: a search that found nothing left a table of headings only
+def test_srv09_bkp08_a_search_that_finds_nothing_says_so():
+    for name, key in (("instances.html", "inst"), ("backups.html", "bk")):
+        text = template(name)
+        assert f'<p class="muted list-empty" id="{key}-none" role="status" hidden>' in text, name
+        assert "none.hidden = !(words.length && all.length && !shown.length);" in text, name
+        assert f'document.getElementById("{key}-none-clear").addEventListener("click", () => {{ search.value = ""; page = 0; draw(); search.focus(); }});' in text, name
+
+
+# BKP-07: a refused delete wrote over the counts and filters of the head
+def test_bkp07_a_refused_delete_has_its_own_alert():
+    text = template("backups.html")
+    assert '<div id="bk-error" class="banner" role="alert" hidden></div>' in text
+    assert "counts.textContent = data.error || data.detail || T.refused" not in text
+    assert 'omniaFailShow(document.getElementById("bk-error"), resp, data); return; }' in text
+
+
+# SRV-10: the repository's error only in Last commit, hidden on a phone
+def test_srv10_the_repository_error_on_a_phone():
+    assert '{% if rs.error %}<br><span class="error show-sm">{{ tr(rs.error) }}</span>{% endif %}</td>' in template("server.html")
+    assert ".show-sm { display: none; } @media (max-width: 767.98px) { .show-sm { display: inline; } }" in template("base.html")
+
+
+# SRV-12: a generic «Loading…» where the panel reads something
+def test_srv12_what_is_read_is_named():
+    for name in ("instances.html", "backups.html", "index.html", "disks.html"):
+        assert '{{ _("Loading…") }}' not in template(name), name
+    server = template("server.html")
+    assert '<p class="muted" data-skeleton="3">{{ _("Reading the backups…") }}</p>' in server
+    assert 'body.setAttribute("aria-busy", "true");' in server
+    assert 'data-skeleton="2">{{ _("Reading the disks…") }}' in template("index.html")
+
+
+# SRV-13: Rename and Copy from link open a dialog without «…»; SRV-15: an actions column with an empty heading
+def test_srv13_srv15_labels():
+    index = template("index.html")
+    assert '{{ _("Rename…") }}</button>' in index and 'button.textContent.trim().replace(/…$/, "")' in index
+    assert template("server.html").count('{{ _("Copy from link…") }}</button>') == 2
+    assert '<th scope="col" class="hide-sm"><span class="visually-hidden">{{ _("Actions") }}</span></th>' in template("instances.html")
+    assert '<th scope="col"><span class="visually-hidden">{{ _("Actions") }}</span></th></tr>' in template("server.html")
+
+
+# BKP-14: the jobs' Search was the primary; BKP-15: the production's badge in the green of a success
+def test_bkp14_bkp15():
+    jobs = template("jobs.html")
+    assert 'class="primary" title="{{ _(\'Shows the jobs' not in jobs and "aria-label=\"{{ _('Search the jobs') }}\"" in jobs
+    envs = template("_environments.html")
+    assert '<span class="badge ok" title="{{ _(\'The instance its users work on\') }}">' not in envs
+    assert '<span class="role production" title="{{ _(\'The instance its users work on\') }}">{{ icon("production") }}' in envs

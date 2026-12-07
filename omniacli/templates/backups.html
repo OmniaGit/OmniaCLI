@@ -69,11 +69,12 @@
 </style>
 <div class="page-head">
   <div><h1>{{ _("Backups") }}</h1>
-    <p class="bk-counts" id="bk-counts" role="status">{{ _("Loading…") }}</p></div>
+    <p class="bk-counts" id="bk-counts" role="status">{{ _("Reading the backups…") }}</p></div>
   {% if upload_here or upload_links %}
   <div><button type="button" id="bk-upload" title="{{ _('Sends an Odoo backup or a plain SQL dump from this computer to a server (POST …/imports/upload, in parts that resume): it stays there 30 days, with an encrypted copy in its default destination. From its row you make a staging or an instance.') }}">{{ _("Upload a backup…") }}</button></div>
   {% endif %}
 </div>
+<div id="bk-error" class="banner" role="alert" hidden></div>
 <section class="panel">
   <div class="bk-search" id="bk-search-box" hidden>
     <input type="search" id="bk-search" placeholder="{{ _('Search instance, server, file…') }}" aria-label="{{ _('Search instance, server, file…') }}">
@@ -85,6 +86,8 @@
     <tbody id="bk-rows"><tr aria-hidden="true"><td colspan="7"><span class="skeleton-line w-80"></span><span class="skeleton-line w-60"></span><span class="skeleton-line w-80"></span><span class="skeleton-line w-40"></span></td></tr></tbody>
   </table>
   </div>
+  <p class="muted list-empty" id="bk-none" role="status" hidden><span data-text="{{ _('No backup matches “{query}”.') }}"></span>
+    <button type="button" class="small" id="bk-none-clear" title="{{ _('Empties the search box: every row again') }}">{{ _("Clear the search") }}</button></p>
   <p class="muted" id="bk-empty" hidden>{{ _("No backup on any machine. The automatic backups are switched on in the Backups tab of each instance.") }}</p>
   <div class="bk-pager" id="bk-pager" hidden>
     <button type="button" class="small" id="bk-prev" title="{{ _('Shows the 50 backups newer than these') }}">‹ {{ _("Previous") }}</button>
@@ -557,6 +560,10 @@
     const slice = shown.slice(page * PAGE, page * PAGE + PAGE);
     body.replaceChildren(...slice.map(backupRow), ...extra);
     document.getElementById("bk-empty").hidden = !!(all.length || extra.length) || words.length > 0;
+    // a search that finds nothing says so, with the way back (BKP-08)
+    const none = document.getElementById("bk-none"), noneText = none.querySelector("[data-text]");
+    none.hidden = !(words.length && all.length && !shown.length);
+    noneText.textContent = none.hidden ? "" : noneText.dataset.text.replace("{query}", search.value.trim());
     document.getElementById("bk-pager").hidden = shown.length <= PAGE;
     document.getElementById("bk-page").textContent = T.page.replace("{from}", shown.length ? page * PAGE + 1 : 0)
       .replace("{to}", page * PAGE + slice.length).replace("{all}", shown.length);
@@ -580,6 +587,7 @@
     if (!wait && found[machine.name] && found[machine.name].places_pending) load(machine, true);
   }
   search.addEventListener("input", () => { page = 0; draw(); });
+  document.getElementById("bk-none-clear").addEventListener("click", () => { search.value = ""; page = 0; draw(); search.focus(); });
   document.getElementById("bk-prev").addEventListener("click", () => { page -= 1; draw(); });
   document.getElementById("bk-next").addEventListener("click", () => { page += 1; draw(); });
   draw();
@@ -610,7 +618,8 @@
     const resp = await fetch(url, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: r.file, ...(offsite ? {offsite: true} : {})})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { counts.textContent = data.error || data.detail || T.refused; return; }
+    if (!resp || !resp.ok) { omniaFailShow(document.getElementById("bk-error"), resp, data); return; }
+    document.getElementById("bk-error").hidden = true;
     // with the copy off site: a job (it says what it deleted, and where it stopped)
     if (data.job) { location.href = `${r.base}/jobs/${encodeURIComponent(data.job)}`; return; }
     load(r.machine);

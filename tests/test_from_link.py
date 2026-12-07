@@ -243,7 +243,7 @@ async def test_a_server_unknown_there(here, env):
 
 async def test_the_button_disabled_says_how_to_enable_it(here):
     def button(page):
-        return page.split("Copy from link</button>")[0].rsplit("<span", 1)[-1]
+        return page.split("Copy from link…</button>")[0].rsplit("<span", 1)[-1]
 
     # a link that is gone: shown, disabled, no dialog for it
     here.settings.link_targets.clear()

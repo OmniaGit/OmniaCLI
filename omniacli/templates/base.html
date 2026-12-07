@@ -142,6 +142,8 @@ tr.click-row { cursor: pointer; }
 .staging-mark { color: var(--muted); margin-right: 6px; }
 .row-name { font-size: var(--fs-14); margin-left: 6px; line-height: var(--lh-20);}
 @media (max-width: 767.98px) { .hide-sm { display: none; } }
+/* said where a hidden column would have said it (SRV-10) */
+.show-sm { display: none; } @media (max-width: 767.98px) { .show-sm { display: inline; } }
 .ok { color: var(--ok); }
 details.group { margin-bottom: 16px; }
 details.group > summary { cursor: pointer; margin-bottom: 8px; }
