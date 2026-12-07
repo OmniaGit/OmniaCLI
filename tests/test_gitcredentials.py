@@ -242,3 +242,29 @@ def test_what_a_refusal_of_the_git_server_means():
         "fatal: unable to access 'https://github.com/DueEsseTI/Common.git/': The requested URL returned error: 403"])
     assert "Contents: Read" in said
     assert ops.git_failure("https://github.com/a/b.git", ["fatal: not a git repository"]) is None
+
+
+async def test_the_forms_checks_get_them(monkeypatch, client, env, tmp_path):
+    """Save, test & activate checks the server of the form with its git
+    credentials, as the form's check and the Servers page's Test do: without
+    them a private repository answered "could not read Username"."""
+    from omniacli import checks
+    from omniacli.config import server_to_dict
+
+    settings = env["settings"]
+    settings.credentials_file = tmp_path / "credentials.yaml"
+    gitcredentials.save(settings.credentials_file, {"server:srv": creds(("github.com", "bot", "tok"))})
+    seen = []
+
+    async def check_server(server, *args):
+        seen.append({r.git_options for i in (server.production, server.test) if i for r in i.repositories})
+        return []
+    monkeypatch.setattr(checks, "check_server", check_server)
+    server = server_to_dict(settings.servers["srv"])
+    for url, body in (("/api/servers/save", {"original": "srv", "name": "srv", "server": server, "activate": True}),
+                      ("/api/servers/check", {"name": "srv", "server": server})):
+        resp = await client.post(url, headers=POST, json=body)
+        assert resp.status_code == 200, resp.text
+    assert len(seen) == 2
+    for options in seen:
+        assert len(options) == 1 and "credential.helper=" in next(iter(options))

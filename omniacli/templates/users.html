@@ -51,9 +51,12 @@
   <table data-list="users" class="users-table">
     <tr><th scope="col">{{ _("User") }}</th><th scope="col">{{ _("Role") }}</th><th scope="col"></th></tr>
     {% for u in users %}
-    <tr data-user="{{ u.name }}" {{ item(u.name ~ " " ~ u.role) }} data-role="{{ u.role }}">
+    <tr data-user="{{ u.name }}" {{ item(u.name ~ " " ~ u.role ~ (" disabled" if u.disabled else "")) }} data-role="{{ u.role }}"
+        data-disabled="{{ 'yes' if u.disabled }}" data-sandbox="{{ u.sandbox_mb }}" data-links="{{ (links_of or {}).get(u.name, []) | join(", ") }}">
       <td><strong>{{ u.name }}</strong>{% if u.name == account %} <span class="muted">({{ _("you") }})</span>{% endif %}
         {% if u.fixed %} <span class="badge" title="{{ _('It is changed in the main configuration file of the machine, not from here') }}">{{ _("main config") }}</span>{% endif %}
+        {% if u.disabled %} <span class="badge error" title="{{ _('A disabled user cannot log in; its shells close at once and its sandbox disk is kept') }}">{{ _("disabled") }}</span>{% endif %}
+        {% if sandboxes and u.role != "workspace" %} <span class="small-note" title="{{ _('The disk of its shell sandbox on a server ({low}-{high} MB): it grows, it is never made smaller', low=sandbox_limits[0], high=sandbox_limits[1]) }}">{{ _("sandbox {mb} MB", mb=u.sandbox_mb) }}</span>{% endif %}
         {% if u.two_step %} <span class="badge ok" title="{{ _('After the password, the login asks a code of an authenticator app') }}">{{ _("two-step on") }}</span>{% endif %}
         {% if staff_panel and u.role != "workspace" and u.panel_optional %} <span class="badge warn" data-panel-optional title="{{ _('At the staff panel, on the internet, this user logs in with the password alone: a stolen password reaches every machine.') }}">{{ _("panel: second step optional") }}</span>{% if not u.two_step %} <span class="small-note">{{ _("no second step: a stolen password opens the staff panel") }}</span>{% endif %}{% endif %}
         {% if u.invitation and u.invitation.state == "pending" %} <span class="badge warn" title="{{ _('The person has not set a password yet: until then it cannot log in. Invited by {by}.', by=u.invitation.by) }}">{{ _("invitation waiting, until {date}", date=u.invitation.expires) }}</span>
@@ -95,18 +98,20 @@
   <div {{ "hidden" if links | length <= 8 }}>{{ list_search("incoming", _("Search link, role…")) }}</div>
   <div class="scroll">
   <table data-list="incoming" class="users-table">
-    <tr><th scope="col">{{ _("Instance") }}</th><th scope="col">{{ _("Highest role") }}</th><th scope="col"></th></tr>
+    <tr><th scope="col">{{ _("Instance") }}</th><th scope="col">{{ _("Highest role") }}</th>
+      <th scope="col" title="{{ _('The user of this machine the link acts as: at most that user\'s role, and on a server the Shell opens in its sandbox; none: no Shell there') }}">{{ _("Acts as") }}</th><th scope="col"></th></tr>
     {% for l in links %}
-    <tr data-link="{{ l.name }}" {{ item(l.name ~ " " ~ l.role) }} data-role="{{ l.role }}">
+    <tr data-link="{{ l.name }}" {{ item(l.name ~ " " ~ l.role ~ " " ~ l.user) }} data-role="{{ l.role }}" data-user="{{ l.user }}">
       <td><strong>{{ l.name }}</strong>{% if l.fixed %} <span class="badge" title="{{ _('It is changed in the main configuration file of the machine, not from here') }}">{{ _("main config") }}</span>{% endif %}</td>
       <td>{{ role_names.get(l.role, l.role) }}</td>
+      <td>{{ l.user or "—" }}</td>
       <td>{% if not l.fixed %}<div class="actions" style="margin: 0; justify-content: flex-end">
-        <button type="button" class="small" data-edit="links" title="{{ _('Changes the highest role of who comes from that instance. The token stays the same.') }}">{{ _("Edit…") }}</button>
+        <button type="button" class="small" data-edit="links" title="{{ _('Changes the highest role of who comes from that instance, and the user it acts as. The token stays the same.') }}">{{ _("Edit…") }}</button>
         <button type="button" class="small danger" data-delete="links" title="{{ _('Cancels the token: that instance does not get in here any more, and its test of the link will say the token is refused. To let it in again a new token is needed.') }}">{{ _("Revoke…") }}</button>
       </div>{% endif %}</td>
     </tr>
     {% else %}
-    <tr><td colspan="3" class="muted">{{ _("No instance may operate this one. If another OmniaCLI has to, make its token here.") }}</td></tr>
+    <tr><td colspan="4" class="muted">{{ _("No instance may operate this one. If another OmniaCLI has to, make its token here.") }}</td></tr>
     {% endfor %}
   </table>
   </div>
@@ -175,6 +180,14 @@
       <label for="id-password" data-for-password>{{ _("Password") }}</label>
       <div data-for-password><input type="password" id="id-password" autocomplete="new-password" minlength="{{ min_password }}">
         <span class="muted field-help" id="id-password-help"></span></div>
+      <span class="label" data-for-user-edit>{{ _("Active") }}</span>
+      <div data-for-user-edit><label title="{{ _('A disabled user cannot log in; its shells close at once and its sandbox disk is kept') }}"><input type="checkbox" id="id-active"> {{ _("May log in") }}</label></div>
+      {% if sandboxes %}<label for="id-sandbox" data-for-user-sandbox>{{ _("Sandbox (MB)") }}</label>
+      <div data-for-user-sandbox><input type="number" id="id-sandbox" class="mono" style="width: 8em" min="{{ sandbox_limits[0] }}" max="{{ sandbox_limits[1] }}" step="1">
+        <span class="muted field-help">{{ _("The disk of its shell sandbox on a server ({low}-{high} MB): it grows, it is never made smaller", low=sandbox_limits[0], high=sandbox_limits[1]) }}</span></div>{% endif %}
+      <label for="id-acts-as" data-for-link>{{ _("Acts as") }}</label>
+      <div data-for-link><select id="id-acts-as" aria-label="{{ _('User the new link acts as') }}"><option value="">{{ _("none") }}</option>{% for u in link_users %}<option value="{{ u }}">{{ u }}</option>{% endfor %}</select>
+        <span class="muted field-help">{{ _("The user of this machine the link acts as: at most that user's role, and on a server the Shell opens in its sandbox; none: no Shell there") }}</span></div>
       <span class="label" data-for-token>{{ _("Limits") }}</span>
       <div data-for-token class="id-ways"><label title="{{ _('A production is updated by hand only: a CI token never starts, stops, updates, backs up, hands over nor moves one, whatever its level') }}"><input type="checkbox" id="id-ci"> {{ _("A token of a CI: never on a production") }}</label>
         <label title="{{ _('Every instance this token makes or loads from a backup or from a copy of a link is neutralized: neutralize=false is refused (403).') }}"><input type="checkbox" id="id-neutralized-only"> {{ _("Only neutralized copies") }}</label></div>
@@ -247,7 +260,11 @@
       namePlaceholder: {{ _("who uses it, e.g. dev-laptop") | tojson }}, deleteQ: {{ _("Revoke MCP token {name}? It stops working at once.") | tojson }},
       secret: {{ _("Key {name} for an AI assistant") | tojson }}, how: "Authorization: Bearer <token>"},
   };
-  const T = {save: {{ _("Save") | tojson }}, ownRole: {{ _("You cannot change your own role") | tojson }},
+  const T = {save: {{ _("Save") | tojson }},
+             actsAs: {{ _("User the link acts as") | tojson }}, newActsAs: {{ _("User the new link acts as") | tojson }},
+             diskNote: {{ _("Its shell sandbox, where it has one, is deleted too, with its disk ({mb} MB).") | tojson }},
+             linksNote: {{ _("The links {links} act for nobody then: they open no Shell on a server.") | tojson }},
+             disableQ: {{ _("Disable {name}? It cannot log in any more, its open shells close at once; its sandbox disk is kept.") | tojson }}, ownRole: {{ _("You cannot change your own role") | tojson }},
              atLeast: {{ _("at least {count} characters") | tojson }}, keep: {{ _("empty: it stays the one of now") | tojson }},
              here: {{ _("This machine") | tojson }}, loading: {{ _("Loading…") | tojson }},
              choose: {{ _("Choose the workspace") | tojson }}, noWorkspace: {{ _("no workspace") | tojson }},
@@ -305,7 +322,8 @@
   const customer = () => kind === "users" && !editing && $("id-role").value === "workspace";
   const values = () => JSON.stringify([$("id-name").value.trim(), $("id-role").value, $("id-password").value,
                                        $("id-workspace").value, $("id-ws-role").value, way(), $("id-ci").checked,
-                                       $("id-neutralized-only").checked, $("id-servers").value]);
+                                       $("id-neutralized-only").checked, $("id-servers").value, $("id-active").checked,
+                                       $("id-sandbox") ? $("id-sandbox").value : "", $("id-acts-as").value]);
   function layout() {
     const users = kind === "users", isNew = users && !editing, typed = !isNew || way() === "password";
     for (const el of dialog.querySelectorAll("[data-for-customer]")) el.hidden = !customer();
@@ -313,6 +331,11 @@
     for (const el of dialog.querySelectorAll("[data-for-mail]")) el.hidden = !isNew || typed;
     for (const el of dialog.querySelectorAll("[data-for-password]")) el.hidden = !users || !typed;
     for (const el of dialog.querySelectorAll("[data-for-token]")) el.hidden = kind !== "tokens";
+    // a user of the machine (not a customer's): active or disabled, and its sandbox
+    const machineUser = users && !customer() && $("id-role").value !== "workspace";
+    for (const el of dialog.querySelectorAll("[data-for-user-edit]")) el.hidden = !users || !editing || editing === ME;
+    for (const el of dialog.querySelectorAll("[data-for-user-sandbox]")) el.hidden = !machineUser;
+    for (const el of dialog.querySelectorAll("[data-for-link]")) el.hidden = kind !== "links";
     $("id-workspace-help").textContent = T.customer;
     if (customer()) loadChoices();
   }
@@ -343,6 +366,16 @@
     $("id-password").value = ""; if ($("id-email")) $("id-email").value = "";
     $("id-ci").checked = !!(row && row.dataset.ci); $("id-neutralized-only").checked = !!(row && row.dataset.neutralizedOnly);
     $("id-servers").value = row && kind === "tokens" ? row.dataset.servers : "";
+    $("id-active").checked = !(row && kind === "users" && row.dataset.disabled);
+    $("id-active").dataset.was = $("id-active").checked ? "on" : "off";
+    if ($("id-sandbox")) {
+      // never smaller than it is: its disk grows only
+      $("id-sandbox").value = row && kind === "users" ? row.dataset.sandbox : "";
+      $("id-sandbox").min = row && kind === "users" ? row.dataset.sandbox : {{ sandbox_limits[0] | tojson }};
+      $("id-sandbox").placeholder = row ? "" : {{ _("default") | tojson }};
+    }
+    $("id-acts-as").value = row && kind === "links" ? row.dataset.user || "" : "";
+    $("id-acts-as").setAttribute("aria-label", row ? T.actsAs : T.newActsAs);
     $("id-password-help").textContent = T.atLeast.replace("{count}", MIN) + (row ? "; " + T.keep : "");
     $("id-save").textContent = row ? T.save : K.create;
     $("id-save-wrap").title = $("id-save").title = row ? K.saveHelp : K.createHelp;
@@ -369,12 +402,20 @@
     } else {
       const body = {name, role: $("id-role").value};
       if (kind === "users") Object.assign(body, {password: invite ? "" : $("id-password").value, invite, email});
+      if (kind === "users" && editing && editing !== ME) {
+        body.disabled = !$("id-active").checked;
+        if (body.disabled && $("id-active").dataset.was === "on" && !await omniaAsk(T.disableQ.replace("{name}", name), $("id-save"), {danger: true})) return;
+      }
+      if (kind === "users" && $("id-sandbox") && $("id-sandbox").value) body.sandbox_mb = Number($("id-sandbox").value);
+      if (kind === "links") body.user = $("id-acts-as").value;
       if (kind === "tokens") Object.assign(body, {ci: $("id-ci").checked, neutralized_only: $("id-neutralized-only").checked,
                                                   servers: $("id-servers").value});
       if (!editing) body.new = true;
       data = await post(kind + "/save", body, $("id-error"));
     }
     if (!data) return;
+    // what the sandbox's helper could not do, told before the page reloads
+    if (data.warning) await window.omniaSay(data.warning);
     // a customer's user is on its workspace's page, maybe on another machine
     const next = data.page ? omniaPath("{{ prefix }}" + data.page) : null;
     if (data.invite_path) { dialog.close(); OmniaInvite.show(name, data, next, email); return; }
@@ -405,7 +446,10 @@
   for (const button of document.querySelectorAll("[data-delete]")) {
     button.onclick = async () => {
       const K = KINDS[button.dataset.delete], row = button.closest("tr"), name = row.dataset[K.row];
-      if (!await omniaAsk(K.deleteQ.replace("{name}", name), button, {danger: true})) return;
+      // a user's sandbox goes with it, and the links that act as it act for nobody
+      const more = button.dataset.delete !== "users" ? "" : " " + T.diskNote.replace("{mb}", row.dataset.sandbox)
+        + (row.dataset.links ? " " + T.linksNote.replace("{links}", row.dataset.links) : "");
+      if (!await omniaAsk(K.deleteQ.replace("{name}", name) + more, button, {danger: true})) return;
       if (await post(button.dataset.delete + "/delete", {name}, errorBox)) location.reload();
     };
   }

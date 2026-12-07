@@ -29,7 +29,19 @@
       <td class="muted when hide-sm">{% if row.created %}{{ row.created | moment }}{% else %}—{% endif %}</td>
     </tr>
     {% endif %}
-    {% if "test" in row.roles and not row.parent %}
+    {% if "production" not in row.roles and row.stage in ("test", "develop") %}
+    {# a test or develop server of a production (docs/environments.md): under it, as its staging is #}
+    <tr {{ item(row.text ~ " " ~ row.stage) }} data-server="{{ row.name }}" data-href="{{ page }}" class="click-row{{ ' staging-row' if row.parent }}"{% if row.parent %} data-parent="{{ row.parent }}"{% endif %}
+        title="{{ _('Open its page: its environments, backups, log') }}">
+      <td>{% if row.parent %}<span class="staging-mark" aria-hidden="true">↳</span>{% endif %}<a href="{{ page }}"><strong>{{ host(row.web.get("test"), row.label) }}</strong></a>
+        <span class="badge test-badge" title="{{ _('A test server of {name}', name=row.env_parent) if row.stage == 'test' and row.env_parent else _('A develop server of {name}', name=row.env_parent) if row.env_parent else '' }}">{{ _("Test") if row.stage == "test" else _("Develop") }}</span>
+        {% if row.env_parent %}<span class="muted">{{ _("of") }} <a href="{{ row.base }}/servers/{{ row.env_parent }}">{{ row.env_parent }}</a></span>{% endif %}
+        {% if host(row.web.get("test"), row.label) != row.label %}<span class="muted row-name hide-sm">{{ row.label }}</span>{% endif %}
+        <span class="job-busy" data-link="{{ row.link }}" data-busy="{{ row.name }}/test" hidden></span></td>
+      <td>{{ state(row.state.get("test"), row.busy.get("test")) }}</td>
+      <td class="muted when hide-sm">—</td>
+    </tr>
+    {% elif "test" in row.roles and not row.parent %}
     <tr {{ item(row.text ~ " test") }} data-server="{{ row.name }}" data-href="{{ page }}?view=test" class="click-row staging-row" title="{{ _('Open the page of its test') }}">
       <td>{% if "production" in row.roles %}<span class="staging-mark" aria-hidden="true">↳</span>{% endif %}<a href="{{ page }}?view=test"><strong>{{ host(row.web.get("test"), row.label) }}</strong></a>
         <span class="badge test-badge">Test</span>

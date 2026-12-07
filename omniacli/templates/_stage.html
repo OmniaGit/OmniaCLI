@@ -1,0 +1,8 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- What a server is for (docs/environments.md): production, test or develop,
+    and the production a test or develop server was made of. The same on
+    the server page and in every row of the servers' lists. -#}
+{% macro stage(name, parent=None, base="") -%}
+<span class="role {{ name }}" title="{{ {'production': _('A production'), 'test': _('A test server'), 'develop': _('A develop server')}.get(name, name) }}{% if parent %} {{ _('of') }} {{ parent }}{% endif %}">{{ _(name) }}</span>
+{%- if parent %} <span class="muted">{{ _("of") }} <a href="{{ base }}/servers/{{ parent }}">{{ parent }}</a></span>{% endif %}
+{%- endmacro %}

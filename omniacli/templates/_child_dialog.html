@@ -1,0 +1,73 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# New test / New develop on a production OmniaCLI made (docs/environments.md):
+   drawn once on its page, it opens for the buttons data-new-child="test" or
+   "develop". form: child_form of the page (url, names, repositories, copy_problem).
+   It posts {stage, name, database, data, branches} and opens the job. -#}
+{% from "_icons.html" import dialog_x with context %}
+{% macro child_dialog(form, server) %}
+<dialog id="child-dialog" aria-labelledby="child-title">
+  <form id="child-form">
+    <h2 id="child-title" style="margin-bottom: var(--sp-4)"></h2>
+    <p class="muted" style="margin-top: 0">{{ _("A server of its own on this machine, made of {server}: its folder, the clones of {server} on the branches below, a venv, its odoo.conf, its database and its service. It shows under {server}, and merges into it.", server=server) }}</p>
+    <label>{{ _("Name") }} <input type="text" class="mono" name="name" required size="30"></label>
+    <label>{{ _("Database") }} <input type="text" class="mono" name="database" size="30" placeholder="{{ _('as the name') }}"></label>
+    <fieldset style="margin-top: 8px"><legend>{{ _("Branches") }}</legend>
+      {% for r in form.repositories %}
+      <label style="display: block"><span class="mono">{{ r.name }}</span>
+        <input type="text" class="mono" data-branch="{{ r.name }}" value="{{ r.branch }}" size="24"
+               aria-describedby="child-branch-hint-{{ loop.index }}"></label>
+      <small class="hint" id="child-branch-hint-{{ loop.index }}">{{ _('A branch of the remote; production is on {branch}', branch=r.branch) }}</small>
+      {% endfor %}
+    </fieldset>
+    <fieldset style="margin-top: 8px"><legend>{{ _("Data") }}</legend>
+      <label style="display: block"><input type="radio" name="data" value="copy" {% if form.copy_problem %}disabled{% else %}checked{% endif %}>
+        {{ _("A copy of {server}'s database and files now, neutralized (no scheduled actions, no outgoing mail)", server=server) }}</label>
+      {% if form.copy_problem %}<p class="muted" style="margin: var(--sp-2) 0 var(--sp-4) var(--sp-24)">{{ _("Not offered: {why}", why=tr(form.copy_problem)) }}</p>{% endif %}
+      <label style="display: block"><input type="radio" name="data" value="empty" {% if form.copy_problem %}checked{% endif %}>
+        {{ _("An empty database (Odoo's base module, user admin, password admin)") }}</label>
+    </fieldset>
+    <p class="error" id="child-error"></p>
+    <div class="actions">
+      <button type="submit" id="child-create">{{ _("Create") }}</button>
+      <button type="button" id="child-cancel">{{ _("Cancel") }}</button>
+    </div>
+  </form>
+{{ dialog_x() }}
+</dialog>
+<script>
+(function () {
+  const dialog = document.getElementById("child-dialog");
+  const form = document.getElementById("child-form");
+  const names = {{ form.names | tojson }};
+  let stage = "test";
+  const titles = {test: {{ _("New test server of {server}", server=server) | tojson }},
+                  develop: {{ _("New develop server of {server}", server=server) | tojson }}};
+  document.getElementById("child-cancel").onclick = () => dialog.close();
+  for (const button of document.querySelectorAll("[data-new-child]")) {
+    button.onclick = () => {
+      stage = button.dataset.newChild;
+      document.getElementById("child-title").textContent = titles[stage];
+      form.elements.name.value = names[stage];
+      form.elements.database.value = "";
+      document.getElementById("child-error").textContent = "";
+      dialog.showModal();
+    };
+  }
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const create = document.getElementById("child-create");
+    const branches = {};
+    for (const input of form.querySelectorAll("[data-branch]")) branches[input.dataset.branch] = input.value.trim();
+    const body = {stage, name: form.elements.name.value.trim(), database: form.elements.database.value.trim(),
+                  data: (form.querySelector("[name=data]:checked") || {value: "empty"}).value, branches};
+    create.disabled = true;
+    const resp = await fetch("{{ prefix }}{{ form.url }}", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                          body: JSON.stringify(body)});
+    const data = await resp.json().catch(() => ({}));
+    create.disabled = false;
+    if (!resp.ok) { document.getElementById("child-error").textContent = data.error || data.detail || {{ _("Error {status}") | tojson }}.replace("{status}", resp.status); return; }
+    location.href = "{{ prefix }}/jobs/" + data.job;
+  });
+})();
+</script>
+{% endmacro %}

@@ -5,15 +5,23 @@ set -e
 
 case "$1" in
     remove)
-        # the workspaces' helpers are gone with the venv
-        rm -f /etc/sudoers.d/omniacli-workspaces
+        # the workspaces', the sandboxes' and the Odoo servers' helpers are
+        # gone with the venv (the Odoo servers keep their units and lines)
+        rm -f /etc/sudoers.d/omniacli-workspaces /etc/sudoers.d/omniacli-sandbox /etc/sudoers.d/omniacli-odoo-helper
         rm -f /etc/sudoers.d/omniacli-self-update
         rm -rf /opt/omniacli/venv /opt/omniacli/venv.old /opt/omniacli/python /opt/omniacli/python.old /opt/omniacli/.python.*
         ;;
     purge)
-        rm -f /etc/sudoers.d/omniacli-workspaces
+        # the sandboxes' users and disks stay, as the workspaces' storage:
+        # an admin deletes them (README, Shell)
+        rm -f /etc/sudoers.d/omniacli-workspaces /etc/sudoers.d/omniacli-sandbox /etc/sudoers.d/omniacli-odoo-helper
         rm -f /etc/sudoers.d/omniacli-self-update
         rm -rf /opt/omniacli/venv /opt/omniacli/venv.old /opt/omniacli/python /opt/omniacli/python.old /opt/omniacli/.python.*
+        # the Odoo servers OmniaCLI made stay, running (/opt/omniacli/servers,
+        # their units, databases and the user odoo): OmniaCLI no longer
+        # restarts them, so the lines that let it go too
+        rm -f /etc/sudoers.d/omniacli-odoo-servers
+        rm -rf /var/lib/omniacli-odoo
         # the names published through another machine (relay.py): here the tunnels to a relay (their units,
         # keys and user); as a relay the tunnels hosted (their sites, certificates, the user omniacli-relay
         # and the Match block of sshd_config)
@@ -39,7 +47,9 @@ case "$1" in
         for unit in /etc/systemd/system/*.service /etc/systemd/system/*.timer /etc/systemd/system/*.mount \
                 /etc/systemd/system/*.slice /etc/systemd/system/docker.service.d/omniacli-*.conf; do
             [ -f "$unit" ] || continue
-            head -n 1 "$unit" | grep -q '^# written by omniacli workspace-helper' || continue
+            # the helpers' own, the shell sandboxes' disks too; an Odoo server's unit (odoo-helper) stays, as
+            # the instances do
+            head -n 1 "$unit" | grep -q '^# written by omniacli \(workspace\|sandbox\)-helper' || continue
             case "$unit" in
                 */docker.service.d/*) ;;
                 */omniacli-storage-*.service|*.mount|*.slice)
@@ -170,6 +180,7 @@ case "$1" in
             /var/lib/omniacli/link-panels.json /var/lib/omniacli/link-panels.json.tmp \
             /var/lib/omniacli/central-backup.json /var/lib/omniacli/central-backup.json.tmp \
             /var/lib/omniacli/invitations.yaml /var/lib/omniacli/invitations.yaml.tmp \
+            /var/lib/omniacli/vm_passwords.yaml /var/lib/omniacli/vm_passwords.yaml.tmp \
             /var/lib/omniacli/groups.yaml /var/lib/omniacli/groups.yaml.tmp \
             /var/lib/omniacli/options.yaml /var/lib/omniacli/options.yaml.tmp \
             /var/lib/omniacli/pullers.yaml /var/lib/omniacli/pullers.yaml.tmp \

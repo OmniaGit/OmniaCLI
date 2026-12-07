@@ -10,6 +10,7 @@
     <p>{{ _("The servers OmniaCLI operates: a new or cloned one is a draft until Test & activate passes its checks.") }}</p></div>
   <div class="actions" style="margin: 0">
     <a class="button primary" href="{{ prefix }}/config/new" title="{{ _('Opens an empty form for a new server. Nothing is created until you save there.') }}">{{ _("New server") }}</a>
+    <a class="button" href="{{ prefix }}/config/new-odoo" title="{{ _('OmniaCLI makes an Odoo server here (repositories, venv, odoo.conf, database, service) and puts it live') }}">{{ _("New Odoo server") }}</a>
     <a class="button" href="{{ prefix }}/config/discover" title="{{ _("Find the instances running on this machine and add them as drafts") }}">{{ _("Discover") }}</a>
   </div>
 </div>

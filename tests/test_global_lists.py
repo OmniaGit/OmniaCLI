@@ -61,12 +61,15 @@ async def test_the_backups_of_every_machine(mine):
     # the page reads: no primary outside its dialog
     assert 'class="primary"' not in page.text.split('<dialog id="fb-dialog"', 1)[0].split("</header>", 1)[1]
     here = (await mine.get("/api/backups", headers=as_user("dev"))).json()
-    assert here["rows"] == [] and here["tonight"] == {"ok": 0, "failed": 0} and here["links"] == ["cliente", "down"]
+    assert here["rows"] == [] and here["tonight"] == {"ok": 0, "failed": 0} and here["links"] == ["cliente"]
+    # merge (07/12/2026): "down" lists its users now (viewer only): dev's lists ask the links dev may use
     there = (await mine.get("/api/backups?link=cliente", headers=as_user("dev"))).json()
     # (AD-016 slice 3) the state of the listings of its destinations, none
     assert there == {"name": "cliente", "link": "cliente", "rows": [], "tonight": {"ok": 0, "failed": 0},
                      "destinations": [], "places_pending": False}
-    assert "error" in (await mine.get("/api/backups?link=down", headers=as_user("dev"))).json()
+    # merge (07/12/2026): down is not dev's to use: no such link for dev; its admin reads its error
+    assert (await mine.get("/api/backups?link=down", headers=as_user("dev"))).status_code == 404
+    assert "error" in (await mine.get("/api/backups?link=down", headers=as_user("admin"))).json()
     # a user has no Backups page
     assert (await mine.get("/backups", headers=as_user("viewer"))).status_code == 403
     assert (await mine.get("/api/backups", headers=as_user("viewer"))).status_code == 403

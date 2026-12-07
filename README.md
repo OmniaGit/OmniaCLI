@@ -253,6 +253,7 @@ filters and exports for an auditor.
 | Delete a backup | ✓ | ✓ | the Backups tab lists each zip with its kind (automatic, before an update, by hand) and a **Delete** button: an admin's for a production, a developer's for a test; refused while a job works on the instance; in the access log |
 | pip requirements | ✓ | ✓ | `<venv_bin>/python -m pip install -r` the `requirements.txt` next to `odoo-bin` and that of every repository having one, in one call |
 | pip click-odoo | ✓ | ✓ | `<venv_bin>/python -m pip install click-odoo-contrib`, the scripts OmniaCLI runs in the venv |
+| Renew expiration | ✓ (admin) | ✓ | type `odoo`: for a development database whose Odoo Enterprise banner says it expired. A popup asks the days until it expires (30) and whether to restart after (on: a running Odoo keeps the old values in its cache). `click-odoo` runs `odoo/renew_expiration.py`, as the instance's `run_as` user: a new `database.uuid` and `database.create_date` (what Odoo's restore of a copy gives), `database.expiration_date` that many days from now, in SQL (the same keys from Odoo 10 to 20); `database.secret` is kept, so nobody is logged out. On a production an admin's, and the confirmation warns that a new uuid detaches the database from its Odoo subscription |
 | Merge test to production | | ✓ | (the button **Bring to production…**, on the test's page) backup production, merge, push, update modules, restart production |
 | Weight and room | ✓ | ✓ | the Backup, Copy production to test and Copy from link dialogs show, for a new backup, its weight (the database on disk less the binary columns left out, its dump: that size plus once more the binary rows kept, which pg_dump writes in hex, the filestore when it is in the backup) and, disk by disk, whether its restore fits on the instance that receives it: the zip in its backup folder, the backup unpacked (Odoo's restore unpacks it first: beside the zip, see **Restore**; with `run_as` in `/var/tmp`), PostgreSQL's data folder (`SHOW data_directory`; not a superuser: `pg_lsclusters` by the port; PostgreSQL on another machine: not checked, and said so) and the filestore, against the room free there plus the database and filestore the restore drops first. The estimates are on the high side (the zip is not counted compressed); the dialogs warn, they do not refuse. Copy from link asks the weight to the OmniaCLI there through the link (an older one, or a puller, tells none) |
 | Copy production to test | ✓ → | ✓ | a popup asks which backup of production: a new one (**shared with production** by default, see below; or with the filestore; or without it, test has no attachments) or one already made; then stop test, `click-odoo-restoredb --copy --force --neutralize` into the test database (drops it and its filestore first; `--neutralize` from Odoo 16: no scheduled actions, no outgoing mail), `click-odoo-update`, start test. **Without binary columns** empties, in the new backup, the columns ticked in production's last Backup dialog (none chosen yet: those of at least 10 MB). **Filestore shared with production**: the backup is made without filestore, and after the restore test's filestore (`<data_dir>/filestore/<db>`) is a tree of hard links to production's files, made by the test's venv python as its `run_as` user: no extra disk space, test reads every attachment, and what test writes or deletes does not touch production's files (Odoo never rewrites a filestore file, it only writes new ones and unlinks). Refused, before anything is touched, when an Odoo config sets no `data_dir` or the two filestores are not on the same filesystem, or the test user may not link production's files (`fs.protected_hardlinks`). Refused when production and test run different Odoo versions, and on Odoo 20+ (click-odoo-restoredb refuses it). A systemd test needs its Start/Stop sudoers lines; an init.d one is not stopped, it is restarted at the end |
@@ -349,7 +350,8 @@ prepared before Test & activate. The job's log opens in a new tab.
   a server; upgrades do not add the line, so an installation upgraded from an
   earlier version without `OMNIACLI_USER` becomes a server and loses Shell and
   Claude until root adds `machine: development`. On a server nobody, admins
-  included, opens a shell of OmniaCLI's own user: no **Shell**, no **Claude**,
+  included, opens a shell of OmniaCLI's own user: the **Shell** opens in the
+  user's sandbox (below), no **Claude**,
   and **psql** only where it runs as another user (`run_as`, Docker). The page
   and the WebSocket refuse them too, also through a link: the machine the
   shell would run on decides. The kind is on the Options page and in
@@ -372,6 +374,30 @@ prepared before Test & activate. The job's log opens in a new tab.
   lower of the link's role and the user's. Every shell opened and closed is
   in the access log, with who and for how long. It is the access of that
   system user, as SSH would give it: give the developer role accordingly.
+  **On a server** there is no Shell, unless root turns the **sandboxes** on
+  with `OMNIACLI_SANDBOXES=1` in `/etc/default/omniacli` and
+  `dpkg-reconfigure omniacli` (off by default: without it the package writes
+  no sudoers line, group nor folder for them). Then the Shell opens in the
+  user's **sandbox**: a Linux
+  user of its own, `omniacli-sb-<n>`, without privileges and without a
+  password, made by the root helper `omniacli sandbox-helper` at the user's
+  first shell. Its home is a disk of its own (an ext4 image in
+  `/var/lib/omniacli-sandbox`, mounted `nosuid,nodev`, of the user's size
+  on the Users page, 100 MB by default), 700; the shell starts there. From it
+  `su -` with a password becomes another user, root included: that is the
+  way to act on the server. A sandbox does not read OmniaCLI's files nor
+  another sandbox, but it reads what every user of the machine may read (an
+  Odoo configuration of mode 644, say), and `/tmp`, `/var/tmp` and `/dev/shm`
+  are outside its disk's limit. OmniaCLI's user runs it with the two lines
+  of `/etc/sudoers.d/omniacli-sandbox`, written by the package: the helper,
+  and `/bin/bash --login` as a user of group `omniacli-sandbox` (the
+  commands go on the shell's input; any argument more is refused). A
+  disabled user opens none (OmniaCLI refuses it, and its account expires:
+  sudo would still run an expired account), its processes are killed, what
+  was `su`'d to root is root's and stays; deleting the user deletes its
+  sandbox, disk and Linux user. Files cannot be dropped on a sandbox's
+  shell. Through a link the sandbox is that of the local user the link acts
+  as (an incoming link with none opens no Shell there).
   **A−** and **A+** change the text size for that page, **Full screen**
   fills the screen with the terminal (Esc leaves it); the size it opens
   with is on the Options page.
@@ -832,6 +858,16 @@ the last admin cannot be demoted or deleted. Every user who logs in with a
 password changes it from their own page (their name, top right), unless it is
 set in the main config.
 
+A user can be **disabled** (Active unticked): it cannot log in, its sessions
+end and its open shells close at once, and its shell sandbox is kept; ticked
+again, everything comes back. Nobody disables themselves, and the last admin
+who can log in is not disabled. Each user also has the size of its **shell
+sandbox** (Sandbox (MB), see Shell): a new user gets the default of the
+Options page (100 MB), and the size only grows, a disk is never made smaller.
+Deleting a user deletes its sandbox and its disk too, and the page says so
+before. In the main config the same keys are `disabled: true` and
+`sandbox_mb: <MB>` of a user.
+
 The **Help** page (menu Help, developers and admins) explains step by step
 how to create a link, how to connect an MCP client and every field of the
 server form, with example data only.
@@ -908,8 +944,16 @@ omniacli new-link-token omniasolutions --role developer
 ```yaml
 auth:
   links:
-    omniasolutions: {token: "sha256$...", role: developer}
+    omniasolutions: {token: "sha256$...", role: developer, user: anna}
 ```
+
+`user` (optional; **Acts as** on the Users page, `--user` of
+`new-link-token`) is the user of this machine the link acts as: it acts with
+at most that user's role too, and on a server its **Shell** opens in that
+user's sandbox (see Shell). A link with none, or whose user is disabled or
+deleted (deleting the user unbinds its links, and the page says so first),
+works as before but opens no Shell on a server; for several people, one
+link each.
 
 The linking instance sends the token as `Authorization: Bearer <token>`.
 It may also send `X-OmniaCLI-Prefix` (the path it serves these pages under,
@@ -936,6 +980,12 @@ Users page, and a CA file when its certificate is from the customer's own CA.
   `manual: link <its name for you> (<your user>)`;
 - you act there with the lower of your role here and the link's role there.
   Only users who log in here use links, not tokens;
+- an admin here uses every link; another user only a link that lists it
+  (**Users** of the link on the Links page, `users:` in `links.yaml`): the
+  others do not see it on the Dashboard nor among the tunnels, and get 403 on
+  its pages, its shell and Copy from link. A link of before lists nobody: admins
+  only, until an admin adds its users. Schedules and pullers are the
+  machine's, not a user's: they use their links as before;
 - an instance here may take its database from an instance there: in the
   server form, **Database from link** names the link, the server there and
   its role. *Copy from link* on the instance's page then backs it up there,
@@ -1724,6 +1774,68 @@ there; SSH encrypts it. The row shows the tunnel's state and why it is down;
   OpenSSH 9.2. In the line, `permitlisten="none"` is not accepted there: the
   whole key is refused.
 - ssh ends with OmniaCLI, also when OmniaCLI is killed.
+
+### Virtual machines
+
+Where VirtualBox is installed (`VBoxManage` on the PATH of OmniaCLI's user),
+the admins get **Configure → Virtual machines**: the VirtualBox machines of
+that user, started, shut down or powered off from there. A VM you prepared,
+with OmniaCLI installed in it, is marked as a **template**; **New VM from a
+template** copies it with the disk, CPUs and memory asked, gives the copy its
+own host name, machine-id, SSH keys and a random root password (kept in
+`vm_passwords.yaml` next to the servers file, readable by its owner only),
+grows its root partition, and adds a link through SSH to its OmniaCLI: its
+servers then show on the Dashboard under Linked. What a template needs and
+every step: [docs/vms.md](docs/vms.md).
+
+`omniacli new-link-token <name> --save [--hash sha256$…] [-c config]` writes
+a link token straight into the users file instead of printing the line (the
+VMs made from a template get theirs so); OmniaCLI reads it at its next start.
+
+### New Odoo server
+
+**Servers › New Odoo server** (admins) makes an Odoo server on this machine
+and puts it live in one job, without a step by hand: the Odoo version (18.0,
+19.0, 20.0), the repositories (Odoo's own first, Enterprise and others with a
+branch each), and a test made as production when ticked. Each role gets
+`/opt/omniacli/servers/<name>/prod` (and `…/test`): its clones, a venv with
+Odoo's requirements and click-odoo-contrib, an `odoo.conf` (127.0.0.1, behind
+a proxy, one database, the list hidden, a random master password), a
+database with Odoo's base module, and a systemd unit
+`odoo-<name>-prod.service` started at boot. Odoo runs as the user `odoo`. The
+production is saved live as `<name>`, with run as `odoo` and its service, and
+the test as its own server `<name>-test` whose parent is `<name>`
+([servers as environments](#servers-as-environments)). On the page of each,
+**Add repository** and **×** clone a repository into it and change its
+`addons_path` (the same widget as a workspace's).
+
+Allowed with `OMNIACLI_ODOO_SERVERS=1` in `/etc/default/omniacli`, then
+`dpkg-reconfigure omniacli`: it makes the user `odoo`, `/opt/omniacli/servers`
+and the PostgreSQL role `odoo`, and lets OmniaCLI's user run the root helper
+`omniacli odoo-helper`, which writes each server's unit and its sudoers lines
+(each written out, no `*`). Every step: [docs/odoo_servers.md](docs/odoo_servers.md).
+
+### Servers as environments
+
+A server is one environment: a **production**, or a **test** or **develop**
+server made of a production, its **parent** (`stage` and `parent` in the
+servers file; a server of before is a production, or a test when it has only
+a test). A production with test or develop servers is deleted after them;
+renaming it renames their parent; they use its git credentials, their own
+over them. A production's page lists them, theirs links it, and the lists
+show them right after it. On a test or develop server **Merge into
+production** merges it into its parent's production and **Copy production to
+test** loads that production into it. On a production made by **New Odoo
+server**, **New test…** and **New develop…** make such a server, as Odoo.sh
+does: its own folder, production's clones on the chosen branches, a venv,
+its database a neutralized copy of production's (Odoo before 20) or an
+empty one, its service, live at the end. `<server>/test` of a production with
+no test of its own reaches its only test server, so what named it before the
+split still works. When OmniaCLI starts it makes each server that holds a
+production and a test two servers, `<name>` and `<name>-test`, and moves its
+backups, schedules, groups and logs (a workspace's servers keep their pair;
+by hand: `omniacli split-servers [--apply]`). Every step:
+[docs/environments.md](docs/environments.md).
 
 ### Git credentials
 

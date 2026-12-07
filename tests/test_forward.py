@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from omniacli import machinedb, managedreplica, relay, workspacehelper, workspaceops, workspaceweb
+from omniacli import (machinedb, managedreplica, odoohelper, relay, sandboxhelper, workspacehelper, workspaceops,
+                      workspaceweb)
 from omniacli.composehelper import HelperError
 
 from .test_app import AUTH, POST, client, wait_job  # noqa: F401 - the client fixture
@@ -336,7 +337,9 @@ def test_the_purge_takes_every_unit_the_helpers_wrote(monkeypatch, tmp_path):
     units = _units_the_helpers_write(monkeypatch, systemd)
     # every unit text of the code is in the list above: a new one is added there (and so to the purge)
     code = "".join(p.read_text() for p in Path(workspacehelper.__file__).parent.rglob("*.py"))
-    assert code.count("[Unit]") == 10, "a unit written by the code that this test does not list"
+    # merge (07/12/2026): + a shell sandbox's disk (sandboxhelper: purged with the helpers' units, checked
+    # below) and an Odoo server's service (odoohelper: it stays, as the instances do)
+    assert code.count("[Unit]") == 12, "a unit written by the code that this test does not list"
     (systemd / "docker.service.d").mkdir()
     for name, text in units.items():
         assert text.startswith("# written by omniacli workspace-helper"), name
@@ -344,6 +347,12 @@ def test_the_purge_takes_every_unit_the_helpers_wrote(monkeypatch, tmp_path):
     foreign = {"odoo.service": "[Unit]\n", "srv-data.mount": "[Mount]\nWhat=/dev/sdb1\n",
                "docker.service.d/override.conf": "[Service]\n",
                "docker.service.d/omniacli-mine.conf": "# my own, not the helper's\n[Unit]\n"}
+    # merge (07/12/2026): a shell sandbox's disk goes with them; an Odoo server made here stays, as instances do
+    sandbox = "var-lib-omniacli\\x2dsandbox-anna.mount"
+    units[sandbox] = sandboxhelper._unit_text(Path("/var/lib/omniacli-sandbox/.disks/anna.img"),
+                                              Path("/var/lib/omniacli-sandbox/anna"), "anna")
+    (systemd / sandbox).write_text(units[sandbox])
+    foreign["omniacli-odoo-acme-test.service"] = odoohelper.unit_text("acme", "test")
     for name, text in foreign.items():
         (systemd / name).write_text(text)
     postrm = (Path(workspacehelper.__file__).parent.parent / "packaging" / "debian" / "files" / "postrm").read_text()
@@ -362,7 +371,7 @@ def test_the_purge_takes_every_unit_the_helpers_wrote(monkeypatch, tmp_path):
     left = sorted(str(p.relative_to(systemd)) for p in systemd.rglob("*") if p.is_file())
     assert left == sorted(foreign), f"left by the purge: {sorted(set(left) - set(foreign))}"
     calls = (tmp_path / "calls").read_text().splitlines()
-    held = {workspacehelper.check_unit_name(Path("default")), "var-lib-omniacli\\x2dstorage-default-acme.mount",
+    held = {sandbox, workspacehelper.check_unit_name(Path("default")), "var-lib-omniacli\\x2dstorage-default-acme.mount",
             workspacehelper.slice_name("acme"), machinedb.SLICE}
     expected = sorted(f"disable {name}" if name in held else f"disable --now {name}"
                       for name in units if "/" not in name)

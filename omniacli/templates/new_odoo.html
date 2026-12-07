@@ -1,0 +1,137 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% block title %}{{ _("New Odoo server") }} · OmniaCLI{% endblock %}
+{% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
+{{ crumbs([(_("Servers"), "/config"), (_("New Odoo server"), None)]) }}
+{% endblock %}
+{% block content %}
+<h1>{{ _("New Odoo server") }}</h1>
+<p class="muted">{{ _("OmniaCLI makes the server and puts it live: production, and test when you tick it, each in") }}
+<span class="mono">{{ base }}/&lt;name&gt;/prod</span> {{ _("and") }} <span class="mono">…/test</span> {{ _("with its repositories, venv,") }}
+<span class="mono">odoo.conf</span>{{ _(", database and systemd unit (started at boot). Odoo runs as the user") }} <strong>odoo</strong>,
+{{ _("on 127.0.0.1 behind your proxy. Test is made as production, from a copy of its clones. A new database has the user") }}
+<strong>admin</strong> {{ _("with password") }} <strong>admin</strong>{{ _(": change it at the first login. A step that fails takes away what was made. More in") }} <span class="mono">docs/odoo_servers.md</span>.</p>
+{% if problem %}<div class="banner">{{ tr(problem) }}</div>{% endif %}
+{% if missing %}<div class="banner">{{ _("pip may not build Odoo's requirements: these packages are not installed") }}
+  (<span class="mono">dpkg-query</span>). {{ _("As root:") }} <span class="mono">apt install {{ missing | join(" ") }}</span></div>{% endif %}
+<div id="error" class="banner" hidden></div>
+
+<div class="panel">
+  <div class="form-grid">
+    <label for="name">{{ _("Name") }}</label>
+    <div><input type="text" id="name" class="mono" maxlength="64" placeholder="customer">
+      <span class="muted">{{ _("letters, digits . _ - : the server's, its folder's and its units' name") }}</span></div>
+    <label for="version">Odoo</label>
+    <div><select id="version">{% for v in versions %}<option value="{{ v.version }}" data-python="{{ v.python }}" {% if loop.last %}selected{% endif %}>{{ v.version }}</option>{% endfor %}</select>
+      <span class="muted" id="python"></span></div>
+    <label for="test">{{ _("Test instance") }}</label>
+    <div><label><input type="checkbox" id="test" checked> {{ _("also a test, made as production") }}</label></div>
+    <label for="db-production">{{ _("Databases") }}</label>
+    <div><input type="text" id="db-production" class="mono" placeholder="&lt;name&gt;_prod" size="20" aria-label="{{ _('Production database') }}">
+      <input type="text" id="db-test" class="mono test-only" placeholder="&lt;name&gt;_test" size="20" aria-label="{{ _('Test database') }}"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>{{ _("Repositories") }}</h2>
+  <p class="muted">{{ _("Cloned whole (every branch: the merge of test into production needs them), with their submodules.") }}
+  {{ _("The first is Odoo's own; the") }} <span class="mono">addons_path</span> {{ _("is made from them (enterprise first). More can be added later on the server's page.") }}</p>
+  <div class="scroll">
+  <table id="repos">
+    <thead><tr><th scope="col">{{ _("Name (folder)") }}</th><th scope="col">{{ _("Address (https)") }}</th><th scope="col">{{ _("Production branch") }}</th><th scope="col" class="test-only">{{ _("Test branch") }}</th><th scope="col"></th></tr></thead>
+    <tbody></tbody>
+  </table>
+  </div>
+  <div class="actions"><button type="button" id="add-row">{{ _("Add a repository") }}</button>
+    <label><input type="checkbox" id="enterprise"> Odoo Enterprise (<span class="mono">github.com/odoo/enterprise</span>{{ _(": a token below") }})</label></div>
+</div>
+
+<div class="panel">
+  <h2>{{ _("Git credentials") }}</h2>
+  <p class="muted">{{ _("For private repositories (Odoo Enterprise, a customer's): a user and a token per host, kept for this server as on the Git credentials page. Copy them from a server, and/or type one.") }}</p>
+  <div class="form-grid">
+    <label for="cred-from">{{ _("Copy from") }}</label>
+    <div><select id="cred-from"><option value="">{{ _("no server") }}</option>{% for s in servers %}<option value="{{ s }}">{{ s }}</option>{% endfor %}</select></div>
+    <label for="cred-host">{{ _("Host") }}</label>
+    <div><input type="text" id="cred-host" class="mono" placeholder="github.com"></div>
+    <label for="cred-user">{{ _("User") }}</label>
+    <div><input type="text" id="cred-user" class="mono" autocomplete="off"></div>
+    <label for="cred-token">{{ _("Token") }}</label>
+    <div><input type="password" id="cred-token" class="mono" autocomplete="new-password"></div>
+  </div>
+</div>
+
+<div class="actions"><button type="button" id="create" {% if problem %}disabled{% endif %}>{{ _("Create the server") }}</button></div>
+
+<script>
+(function () {
+  const body = document.querySelector("#repos tbody"), version = document.getElementById("version");
+  const test = document.getElementById("test"), errorBox = document.getElementById("error");
+  function row(name, url, branch, fixed) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td><input type="text" class="mono r-name" size="14"></td>
+      <td><input type="text" class="mono r-url" size="44" placeholder="https://github.com/acme/odoo-custom.git"></td>
+      <td><input type="text" class="mono r-production" size="12"></td>
+      <td class="test-only"><input type="text" class="mono r-test" size="12" placeholder="{{ _("as production") }}"></td>
+      <td>${fixed ? "" : '<button type="button" class="danger" title="{{ _("Not this one") }}">×</button>'}</td>`;
+    tr.querySelector(".r-name").value = name; tr.querySelector(".r-url").value = url;
+    tr.querySelector(".r-production").value = branch;
+    if (fixed) { tr.querySelector(".r-name").readOnly = true; tr.dataset.fixed = fixed; }
+    const remove = tr.querySelector("button");
+    if (remove) remove.onclick = () => tr.remove();
+    body.appendChild(tr);
+    showTest();
+    return tr;
+  }
+  function showTest() {
+    for (const el of document.querySelectorAll(".test-only")) el.hidden = !test.checked;
+  }
+  function showPython() {
+    const python = version.selectedOptions[0].dataset.python;
+    document.getElementById("python").textContent = python ? "Python: " + python : {{ _("no Python for it on this machine") | tojson }};
+    for (const tr of body.querySelectorAll("tr[data-fixed]")) {
+      const branch = tr.querySelector(".r-production");
+      if (!branch.dataset.changed) branch.value = version.value;
+    }
+  }
+  row("odoo", "https://github.com/odoo/odoo.git", version.value, "odoo");
+  const enterprise = document.getElementById("enterprise");
+  enterprise.onchange = () => {
+    const found = body.querySelector('tr[data-fixed="enterprise"]');
+    if (enterprise.checked && !found) {
+      const tr = row("enterprise", "https://github.com/odoo/enterprise.git", version.value, "enterprise");
+      body.insertBefore(tr, body.children[1] || null);
+    } else if (!enterprise.checked && found) found.remove();
+    if (enterprise.checked && !document.getElementById("cred-host").value) document.getElementById("cred-host").value = "github.com";
+  };
+  body.addEventListener("input", (e) => { if (e.target.classList.contains("r-production")) e.target.dataset.changed = "1"; });
+  document.getElementById("add-row").onclick = () => row("", "", version.value, null);
+  test.onchange = showTest;
+  version.onchange = showPython;
+  showTest(); showPython();
+  document.getElementById("create").onclick = async () => {
+    const button = document.getElementById("create");
+    const repositories = [...body.querySelectorAll("tr")].map((tr) => ({
+      name: tr.querySelector(".r-name").value.trim(), url: tr.querySelector(".r-url").value.trim(),
+      production_branch: tr.querySelector(".r-production").value.trim(),
+      test_branch: tr.querySelector(".r-test").value.trim()}));
+    const payload = {
+      name: document.getElementById("name").value.trim(), version: version.value, test: test.checked, repositories,
+      databases: {production: document.getElementById("db-production").value.trim(),
+                  test: document.getElementById("db-test").value.trim()},
+      credentials_from: document.getElementById("cred-from").value,
+      credential: {host: document.getElementById("cred-host").value.trim(),
+                   username: document.getElementById("cred-user").value.trim(),
+                   token: document.getElementById("cred-token").value}};
+    if (!payload.credential.token) payload.credential = {};
+    button.disabled = true; errorBox.hidden = true;
+    const resp = await fetch("{{ prefix }}/api/servers/create-odoo", {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { errorBox.textContent = data.error || data.detail || {{ _("Error {status}") | tojson }}.replace("{status}", resp.status); errorBox.hidden = false;
+                    button.disabled = false; return; }
+    location.href = "{{ prefix }}/jobs/" + data.job;
+  };
+})();
+</script>
+{% endblock %}

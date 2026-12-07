@@ -200,6 +200,9 @@ class InstanceRow(BaseModel):
     busy: bool = Field(description="A job runs on it now")
     workspace: Optional[str] = Field(None, description="The workspace it belongs to, null for none")
     staging_of: Optional[str] = Field(None, description="For a staging: the server of the production it is a copy of")
+    stage: str = Field("production", description="What its server is for: production, test or develop")
+    parent: Optional[str] = Field(None, description="For a test or develop server: the server of its production, "
+                                                    "which its merge goes into")
     by_hand: bool = Field(description="A production (not a staging): updated by hand only, see confirm")
     kind: str = Field("production", description="production, test, staging, or neutralized_copy: restored from a "
                                                 "backup and neutralized, not a production (UX-019)")

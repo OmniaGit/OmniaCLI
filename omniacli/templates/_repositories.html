@@ -1,0 +1,60 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The repositories of a server's production and test, with Add repository
+   and ×: one widget wherever a page adds a repository to an instance (the
+   instances of a workspace, the servers OmniaCLI made: docs/odoo_servers.md).
+   url is the API folder: url/add and url/remove get {server, name, ...} and
+   answer {job}. keep: the names that have no ×. #}
+{% macro repositories(roles, server, url, keep=()) %}
+<div class="repos" data-repos-url="{{ url }}" data-server="{{ server }}" data-test="{{ 'test' in roles }}">
+  <div class="muted" style="margin-top: 4px">{{ _("Repositories:") }}
+    {% for r in roles.get("production", []) or roles.get("test", []) %}<span class="mono">{{ r.name }}</span>
+      ({% if roles.get("production") %}{{ _("production") }} {{ r.branch }}{% endif %}{% for t in roles.get("test", []) if t.name == r.name %}{% if roles.get("production") %}, {% endif %}{{ _("test") }} {{ t.branch }}{% endfor %})
+      {% if r.name not in keep %}<button type="button" class="danger" data-remove-repo data-name="{{ r.name }}"
+              title="{{ _('Out of the odoo.conf of production and test, its clones deleted') if 'production' in roles and 'test' in roles else (_('Out of the odoo.conf of production, its clones deleted') if 'production' in roles else _('Out of the odoo.conf of test, its clones deleted')) }}">×</button>{% endif %}{% if not loop.last %}, {% endif %}
+    {% else %}{{ _("none") }}{% endfor %}</div>
+  <div class="add-repo" style="margin-top: 6px">
+    <input type="text" class="mono repo-url" placeholder="https://github.com/acme/odoo-custom.git" aria-label="{{ _('Repository address') }}" size="40">
+    {#- a test or develop server has only its test: one branch (docs/environments.md) #}
+    {% if "production" in roles %}<input type="text" class="mono repo-production" placeholder="{{ _('production branch') }}" aria-label="{{ _('Production branch') }}" size="12">{% endif %}
+    {% if "test" in roles %}<input type="text" class="mono repo-test" placeholder="{{ _('test branch') if 'production' in roles else _('branch') }}" aria-label="{{ _('Test branch') if 'production' in roles else _('Branch') }}" size="12">{% endif %}
+    <input type="text" class="mono repo-name" placeholder="{{ _('name (folder)') }}" aria-label="{{ _('Name') }}" size="12">
+    <button type="button" data-add-repo>{{ _("Add repository") }}</button>
+    <span class="error repo-error"></span>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro repositories_script() %}
+<script>
+(function () {
+  async function post(box, url, body) {
+    const error = box.querySelector(".repo-error");
+    error.textContent = "";
+    const resp = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { error.textContent = data.error || data.detail || {{ _("Error {status}") | tojson }}.replace("{status}", resp.status); return null; }
+    return data;
+  }
+  for (const box of document.querySelectorAll(".repos[data-repos-url]")) {
+    const base = box.dataset.reposUrl, server = box.dataset.server;
+    box.querySelector("[data-add-repo]").onclick = async () => {
+      const url = box.querySelector(".repo-url").value.trim();
+      const name = box.querySelector(".repo-name").value.trim() || url.replace(/\.git$/, "").replace(/\/$/, "").split("/").pop();
+      const production = (box.querySelector(".repo-production") || {value: ""}).value.trim();
+      const test = box.querySelector(".repo-test");
+      const data = await post(box, base + "/add", {server, url, name, production_branch: production,
+                                                   test_branch: (test && test.value.trim()) || production});
+      if (data) location.href = "{{ prefix }}/jobs/" + data.job;
+    };
+    for (const button of box.querySelectorAll("[data-remove-repo]")) {
+      button.onclick = async () => {
+        const name = button.dataset.name;
+        if (!await omniaAsk({{ _("Remove {name} from {server}? Its clones are deleted; the modules installed from it stop working.") | tojson }}.replace("{name}", name).replace("{server}", server), button, {danger: true})) return;
+        const data = await post(box, base + "/remove", {server, name});
+        if (data) location.href = "{{ prefix }}/jobs/" + data.job;
+      };
+    }
+  }
+})();
+</script>
+{% endmacro %}

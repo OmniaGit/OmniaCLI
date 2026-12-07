@@ -288,6 +288,103 @@ apply_self_update() {
     mv "$tmp" "$SELF_UPDATE_SUDOERS"
 }
 
+# The shell sandboxes (README, Shell): on a server the Shell of a user opens
+# as a Linux user of its own, without privileges, made by the root helper
+# sandbox-helper in group omniacli-sandbox; the service's user may run that
+# helper and a login shell of any user of the group, nothing else as them.
+SANDBOX_SUDOERS=/etc/sudoers.d/omniacli-sandbox
+SANDBOX_ROOT=/var/lib/omniacli-sandbox
+# off unless OMNIACLI_SANDBOXES=1 in /etc/default/omniacli (Carlo, 07/12/2026), as the Odoo servers
+sandboxes_enabled() {
+    value=$(sed -n 's/^[[:space:]]*OMNIACLI_SANDBOXES=//p' /etc/default/omniacli 2>/dev/null | tail -n 1 \
+        | sed 's/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')
+    [ "$value" = 1 ]
+}
+
+apply_sandbox() {
+    user="$1"
+    if ! sandboxes_enabled; then
+        if [ -e "$SANDBOX_SUDOERS" ]; then
+            rm -f "$SANDBOX_SUDOERS"
+            echo "omniacli: the shell sandboxes are off (no OMNIACLI_SANDBOXES=1): their sudoers lines removed"
+        else
+            echo "omniacli: the shell sandboxes are off (no OMNIACLI_SANDBOXES=1): a server has no Shell"
+        fi
+        return 0
+    fi
+    if ! command -v visudo >/dev/null; then
+        echo "omniacli: sudo is not installed: no shell sandboxes (the Shell of a server does not open)"
+        return 0
+    fi
+    # an upgrade never stops half-way here: without the group or the folder, no sandboxes
+    getent group omniacli-sandbox >/dev/null || addgroup --quiet --system omniacli-sandbox || {
+        echo "omniacli: the group omniacli-sandbox could not be made: no shell sandboxes" >&2; return 0; }
+    [ -d "$SANDBOX_ROOT" ] || install -d -o root -g root -m 711 "$SANDBOX_ROOT" || {
+        echo "omniacli: $SANDBOX_ROOT could not be made: no shell sandboxes" >&2; return 0; }
+    tmp="$SANDBOX_SUDOERS.tmp"
+    {
+        echo "# Written by the omniacli package: the shell sandboxes of the users (README, Shell)."
+        echo "$user ALL=(root) NOPASSWD: $VENV/bin/omniacli sandbox-helper *"
+        # the commands go on the shell's standard input: no argument more is allowed
+        echo "$user ALL=(%omniacli-sandbox) NOPASSWD: /bin/bash --login"
+    } > "$tmp"
+    chmod 440 "$tmp"
+    if ! visudo -cf "$tmp" >/dev/null; then
+        rm -f "$tmp"
+        echo "omniacli: the sudoers lines of the shell sandboxes do not check (visudo): nothing written" >&2
+        return 0
+    fi
+    mv "$tmp" "$SANDBOX_SUDOERS" || { rm -f "$tmp"; return 0; }
+    # said, as every root capability the package gives (merge of 07/12/2026)
+    echo "omniacli: the shell sandboxes allowed to $user (OMNIACLI_SANDBOXES=1, $SANDBOX_SUDOERS: their helper as root, bash as the users of omniacli-sandbox)"
+}
+
+# The Odoo servers OmniaCLI creates (docs/odoo_servers.md): with
+# OMNIACLI_ODOO_SERVERS=1 in /etc/default/omniacli the service's user may run
+# their root helper (one sudoers line), which setup prepares now: the user
+# odoo, /opt/omniacli/servers, the PostgreSQL role odoo. Without it the
+# helper's line goes; the servers already made keep their own lines
+# (/etc/sudoers.d/omniacli-odoo-servers) and keep running.
+ODOO_HELPER_SUDOERS=/etc/sudoers.d/omniacli-odoo-helper
+odoo_servers_enabled() {
+    value=$(sed -n 's/^[[:space:]]*OMNIACLI_ODOO_SERVERS=//p' /etc/default/omniacli 2>/dev/null | tail -n 1 \
+        | sed 's/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')
+    [ "$value" = 1 ]
+}
+
+apply_odoo_servers() {
+    user="$1"
+    if ! odoo_servers_enabled; then
+        if [ -e "$ODOO_HELPER_SUDOERS" ]; then
+            rm -f "$ODOO_HELPER_SUDOERS"
+            echo "omniacli: the Odoo servers' helper is no longer allowed (no OMNIACLI_ODOO_SERVERS=1)"
+        fi
+        return 0
+    fi
+    if ! command -v visudo >/dev/null; then
+        echo "omniacli: OMNIACLI_ODOO_SERVERS=1, but sudo is not installed: no Odoo server can be created" >&2
+        return 0
+    fi
+    if ! "$VENV/bin/omniacli" odoo-helper setup "$user"; then
+        echo "omniacli: the Odoo servers could not be set up (above): none can be created" >&2
+        return 0
+    fi
+    tmp="$ODOO_HELPER_SUDOERS.tmp"
+    {
+        echo "# Written by the omniacli package from OMNIACLI_ODOO_SERVERS=1 in /etc/default/omniacli:"
+        echo "# change it there, then dpkg-reconfigure omniacli."
+        echo "$user ALL=(root) NOPASSWD: $VENV/bin/omniacli odoo-helper *"
+    } > "$tmp"
+    chmod 440 "$tmp"
+    if ! visudo -cf "$tmp" >/dev/null; then
+        rm -f "$tmp"
+        echo "omniacli: the sudoers line of the Odoo servers' helper does not check (visudo): nothing written" >&2
+        return 0
+    fi
+    mv "$tmp" "$ODOO_HELPER_SUDOERS"
+    echo "omniacli: the Odoo servers' helper allowed to $user (OMNIACLI_ODOO_SERVERS)"
+}
+
 case "$1" in
     configure)
         if ! getent passwd omniacli >/dev/null; then
@@ -301,6 +398,8 @@ case "$1" in
         create_config
         apply_workspaces "$(service_user)"
         apply_self_update "$(service_user)"
+        apply_sandbox "$(service_user)"
+        apply_odoo_servers "$(service_user)"
         # the plugins installed from the Plugins page, into the new venv
         [ -x "$VENV/bin/omniacli" ] && "$VENV/bin/omniacli" plugin-install --all || true
         ;;

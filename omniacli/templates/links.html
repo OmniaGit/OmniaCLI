@@ -43,7 +43,7 @@
     {% set s = ssh.get(link.name) %}
     {% set tunnel = s.status.state if s and s.status else "" %}
     <tbody {{ item(link.name ~ " " ~ link.url ~ " " ~ (link.ssh.user ~ "@" ~ link.ssh.host if link.ssh else "")) }}>
-    <tr data-link="{{ link.name }}" data-url="{{ link.url }}" data-ca="{{ link.ca_file }}" data-tunnel="{{ tunnel }}" data-pages="{{ link.pages }}" data-agent="{{ 'agent' if link.name in (agent_links or []) else '' }}"
+    <tr data-link="{{ link.name }}" data-url="{{ link.url }}" data-ca="{{ link.ca_file }}" data-tunnel="{{ tunnel }}" data-pages="{{ link.pages }}" data-users="{{ link.users | join(',') }}" data-agent="{{ 'agent' if link.name in (agent_links or []) else '' }}"
         {% if link.ssh %}data-ssh-host="{{ link.ssh.host }}" data-ssh-port="{{ link.ssh.port }}" data-ssh-user="{{ link.ssh.user }}"
         data-ssh-key="{{ link.ssh.host_key }}" data-fingerprint="{{ s.fingerprint }}"
         {% if link.ssh.relay %}data-relay-host="{{ link.ssh.relay.host }}" data-relay-port="{{ link.ssh.relay.port }}"
@@ -54,7 +54,8 @@
         {% elif link.ssh %}{{ _("Through SSH") }} · <span class="mono">{{ link.ssh.host }}{% if link.ssh.port != 22 %}:{{ link.ssh.port }}{% endif %}</span>
         {% else %}{{ _("Direct") }} · <span class="mono">{{ link.url }}</span>{% endif %}
         {% if link.url.startswith("http://") and not link.ssh %}<br><span class="error">{{ _("http: the token travels in clear, use it only through a VPN or an SSH tunnel") }}</span>{% endif %}
-        {% if link.ssh and not public_key %}<br><span class="error">{{ _("OmniaCLI's SSH key is missing: Edit… makes it") }}</span>{% endif %}</td>
+        {% if link.ssh and not public_key %}<br><span class="error">{{ _("OmniaCLI's SSH key is missing: Edit… makes it") }}</span>{% endif %}
+        <br><span class="muted" title="{{ _('Who may use it besides the admins (who use every link): the others do not see it; nobody listed, every user here uses it') }}">{{ _("Used by the admins, and {names}", names=link.users | join(", ")) if link.users else _("Used by every user here") }}</span></td>
       <td class="link-state">
         {% if tunnel == "starting" %}<span class="link-dot starting">{{ _("Tunnel starting") }}</span>
         {% elif tunnel and tunnel != "up" %}<span class="link-dot down">{{ _("Does not answer") }}</span>
@@ -104,6 +105,10 @@
       <label for="ld-token">{{ _("Token") }}</label>
       <div><input type="password" id="ld-token" autocomplete="off">
         <span class="muted field-help">{{ _("Made on the other instance, on its Users page: it decides the role you have there.") }}</span></div>
+      <label for="ld-users">{{ _("Users") }}</label>
+      <div><select id="ld-users" multiple size="{{ [link_users | length, 4] | min if link_users else 1 }}">
+          {% for u in link_users %}<option value="{{ u }}">{{ u }}</option>{% endfor %}</select>
+        <span class="muted field-help">{{ _("Who may use it besides the admins (who use every link): the others do not see it; nobody listed, every user here uses it") }}</span></div>
     </div>
     <label class="ld-switch" title="{{ _('For a customer that shows only SSH: OmniaCLI keeps a tunnel open to that server and sends the whole link through it, encrypted. It opens it again when it drops.') }}">
       <input type="checkbox" id="ld-ssh"> {{ _("Go through an SSH server of the customer") }}</label>
@@ -271,7 +276,8 @@
   let editing = null, before = "";
   const fields = ["ld-name", "ld-url", "ld-token", "ld-ssh", "ld-host", "ld-port", "ld-user", "ld-host-key", "ld-ca", "ld-pages",
                   "ld-relay", "ld-relay-host", "ld-relay-port", "ld-relay-tunnel", "ld-relay-key"];
-  const values = () => JSON.stringify(fields.map((id) => $(id).type === "checkbox" ? $(id).checked : $(id).value));
+  const chosen = () => [...$("ld-users").selectedOptions].map((o) => o.value);
+  const values = () => JSON.stringify([...fields.map((id) => $(id).type === "checkbox" ? $(id).checked : $(id).value), chosen()]);
   function changed() {
     $("ld-ssh-fields").hidden = !$("ld-ssh").checked;
     $("ld-relay-fields").hidden = !$("ld-relay").checked;
@@ -292,6 +298,10 @@
     $("ld-relay-port").value = d.relayPort || 22; $("ld-relay-tunnel").value = d.relayTunnel || "";
     $("ld-relay-key").value = d.relayKey || ""; $("ld-relay-fingerprint").textContent = d.relayFingerprint || T.notFetched;
     $("ld-ca").value = d.ca || ""; $("ld-pages").checked = d.pages !== "machine";
+    // who may use the link besides the admins (a user named there and no more here is kept, shown as an option)
+    const users = (d.users || "").split(",").filter(Boolean);
+    for (const name of users) if (![...$("ld-users").options].some((o) => o.value === name)) $("ld-users").add(new Option(name, name));
+    for (const o of $("ld-users").options) o.selected = users.includes(o.value);
     $("ld-advanced").open = !!d.ca || d.pages === "machine" || d.agent === "agent";
     $("ld-agent").hidden = d.agent !== "agent";
     let shown = false;
@@ -339,7 +349,7 @@
     const host = $("ld-host").value.trim(), viaSsh = $("ld-ssh").checked && host;
     const name = $("ld-name").value.trim();
     const body = {name, url: $("ld-url").value.trim(), token: $("ld-token").value.trim(), ca_file: $("ld-ca").value.trim(),
-                  pages: $("ld-pages").checked ? "here" : "machine",
+                  pages: $("ld-pages").checked ? "here" : "machine", users: chosen(),
                   ssh: viaSsh ? {host, port: Number($("ld-port").value) || 22, user: $("ld-user").value.trim(), host_key: $("ld-host-key").value,
                                  relay: relay()} : null};
     if (!editing) body.new = true;

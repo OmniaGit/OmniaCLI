@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime
 import hashlib
 import ipaddress
@@ -42,6 +43,11 @@ RESTART_TYPES = ("systemd", "initd", "process", "compose")
 OMNIACLI_COMMAND = Path(sys.executable).parent / "omniacli"
 # a server name is part of URLs and of the job keys
 SERVER_STATUSES = ("active", "draft")
+# what a server is for (docs/environments.md): a production, or a test or a
+# develop server, each made of a production (its parent) as Odoo.sh does.
+# A production's instance is its role production; a test's and a develop's
+# is its role test: the role says how it is guarded, the stage what it is for
+STAGES = ("production", "test", "develop")
 SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # the system user an instance's venv commands run as (sudo -u)
 USER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\$?")
@@ -312,6 +318,9 @@ class Server:
     # left by a workspace deleted: every git command on its repositories fenced as a workspace's (config.GIT_FENCE),
     # whatever its rows say; never from the server form (the servers' save keeps it from the server as it was)
     fenced: bool = False
+    # STAGES; parent: the production a test or develop server was made of
+    stage: str = "production"
+    parent: str | None = None
 
     @property
     def active(self) -> bool:
@@ -353,10 +362,12 @@ def filter_servers(servers: list[Server], query: str = "") -> list[Server]:
 
 @dataclass
 class LinkAccess:
-    """A linked OmniaCLI instance allowed in: its token's hash and its role."""
+    """A linked OmniaCLI instance allowed in: its token's hash, its role and
+    the local user it acts as (its shell sandbox on a server), none: "" ."""
 
     token: str
     role: str
+    user: str = ""
 
 
 @dataclass
@@ -376,6 +387,10 @@ class Access:
     token_servers: dict[str, tuple] = field(default_factory=dict)
     # {token name: True}: a token that makes neutralized copies only (UX-019): neutralize=false refused, 403
     token_neutralized_only: dict[str, bool] = field(default_factory=dict)
+    # the users who may not log in (their sandbox kept), and the size in MB of
+    # a user's shell sandbox when it is not the default of the Options page
+    disabled: set[str] = field(default_factory=set)
+    sandbox_mb: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -430,6 +445,9 @@ class Settings:
     # the remote destinations of the backups (destinations.py, mode 600:
     # it holds passwords, tokens and the keys), read when used
     destinations_file: Path | None = None
+    # root's password of each VirtualBox template and VM made from one
+    # (vbox.py), readable by its owner only
+    vm_passwords_file: Path | None = None
     workspaces: dict[str, Workspace] = field(default_factory=dict)
     # {name: folder}; storage_error: why there are none usable (a list of before)
     storage_roots: dict[str, str] = field(default_factory=dict)
@@ -443,6 +461,8 @@ class Settings:
     token_cis: dict[str, bool] = field(default_factory=dict)
     token_server_lists: dict[str, tuple] = field(default_factory=dict)
     token_neutral_marks: dict[str, bool] = field(default_factory=dict)
+    disabled: set[str] = field(default_factory=set)
+    sandbox_mb: dict[str, int] = field(default_factory=dict)
     fixed: Access = field(default_factory=Access)
     web: Access = field(default_factory=Access)
     # the grants of the OAuth clients (oauth.OAuthStore, set by the app): their tokens are named oauth:…
@@ -477,6 +497,17 @@ class Settings:
                                    **self.fixed.token_servers}
         self.token_neutral_marks = {**{n: v for n, v in web.token_neutralized_only.items() if n not in self.fixed.tokens},
                                     **self.fixed.token_neutralized_only}
+        # each user's own: a name of the main config takes its values there
+        self.disabled = {n for n in web.disabled if n not in self.fixed.users} | self.fixed.disabled
+        self.sandbox_mb = {**{n: mb for n, mb in web.sandbox_mb.items() if n not in self.fixed.users},
+                           **self.fixed.sandbox_mb}
+
+    def user_disabled(self, name: str) -> bool:
+        return name in self.disabled
+
+    def user_sandbox_mb(self, name: str) -> int:
+        """The size of name's shell sandbox: its own, else the Options page's."""
+        return self.sandbox_mb.get(name, self.options.sandbox_default_mb)
 
     def user_role(self, name: str) -> str:
         return self.user_roles.get(name, "admin")
@@ -561,9 +592,60 @@ class Settings:
 
     def instance(self, server: str, role: str, drafts: bool = False) -> Instance | None:
         """An instance of an active server, or also of a draft (drafts: for an
-        admin's backup and its download; a draft saved incomplete has none)."""
+        admin's backup and its download; a draft saved incomplete has none).
+
+        server/test of a production with no test of its own is the test of its
+        only test server (docs/environments.md): what another machine, a
+        schedule there or an MCP client named before the split still reaches.
+        server/production of a test or develop server is its parent's
+        production: what the server's dialogs (copy production to test) ask."""
         srv = self.servers.get(server)
-        return srv.instances.get(role) if srv and (srv.active or drafts) else None
+        if srv is None or not (srv.active or drafts):
+            return None
+        found = srv.instances.get(role)
+        if found is None and role == "test" and srv.stage == "production":
+            tests = [c for c in self.children(server) if c.stage == "test" and (c.active or drafts)]
+            if len(tests) == 1:
+                found = tests[0].instances.get("test")
+        if found is None and role == "production" and srv.parent:
+            parent = self.servers.get(srv.parent)
+            if parent is not None and (parent.active or drafts):
+                found = parent.instances.get("production")
+        return found
+
+    def env_partners(self, server: str) -> list[str]:
+        """The other servers a request naming server may act on through the aliases of instance() and paired():
+        a test or develop server's production, a production's test servers. Who may not reach all of them may
+        not reach server through those (merge of 07/12/2026: a customer of a test server reached the
+        production of its parent, of the machine)."""
+        srv = self.servers.get(server)
+        if srv is None:
+            return []
+        partners = [srv.parent] if srv.parent else []
+        if srv.stage == "production" and srv.test is None:
+            partners += [c.name for c in self.children(server) if c.stage == "test"]
+        return partners
+
+    def paired(self, server: str) -> Server | None:
+        """The production and the test an action between them works on
+        (merge, copy of production into test, their checks): a server of
+        before holding both, or a test or develop server seen with the
+        production of its parent (a Server named as the child, its two
+        instances those of the two servers). None: no such pair, or one of
+        the two not live."""
+        srv = self.servers.get(server)
+        if srv is None or not srv.active:
+            return None
+        if srv.production is not None and srv.test is not None:
+            return srv
+        parent = self.servers.get(srv.parent) if srv.parent else None
+        if srv.test is None or parent is None or not parent.active or parent.production is None:
+            return None
+        return dataclasses.replace(srv, instances={"production": parent.production, "test": srv.test})
+
+    def children(self, server: str) -> list[Server]:
+        """The test and develop servers made of production server, by name."""
+        return sorted((s for s in self.servers.values() if s.parent == server), key=lambda s: s.name)
 
     def all_instances(self) -> list[Instance]:
         """The instances of the active servers."""
@@ -797,11 +879,13 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
 
         kind = str(srv.get("type") or DEFAULT_TYPE)
         written = {role: srv[role] for role in ROLES if srv.get(role)}
+        stage, parent = _parse_stage(name, srv, written)
         plugin = registry().get(kind)
         if plugin is None:
             # kept as written, without actions, until its plugin is there
             servers[name] = Server(name=name, instances={}, status=status, data=written,
-                                   error=registry().why_missing(kind), type=kind, missing_plugin=True)
+                                   error=registry().why_missing(kind), type=kind, missing_plugin=True,
+                                   stage=stage, parent=parent)
             continue
         try:
             servers[name] = _parse_server(name, srv, status, logs_dir, plugin)
@@ -810,6 +894,7 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
                 raise
             servers[name] = Server(name=name, instances={}, status=status, data=written,
                                    error=str(exc), type=kind)
+        servers[name].stage, servers[name].parent = stage, parent
         if srv.get("fenced") is True:
             mark_fenced(servers[name])
     return servers
@@ -821,6 +906,40 @@ def mark_fenced(server: Server) -> None:
     for inst in server.instances.values():
         for repo in inst.repositories:
             repo.fenced = True
+
+
+def _parse_stage(name: str, srv: dict, written: dict) -> tuple[str, str | None]:
+    """(stage, parent) of a server as written: a server that names no stage
+    is a production when it has a production, else a test (as before stages)."""
+    where = f"servers.{name}"
+    stage = str(srv.get("stage") or ("production" if "production" in written or not written else "test"))
+    if stage not in STAGES:
+        raise ConfigError(f"{where}.stage must be one of {', '.join(STAGES)}")
+    parent = str(srv.get("parent") or "").strip() or None
+    if stage == "production":
+        if parent is not None:
+            raise ConfigError(f"{where}: a production has no parent (only a test or develop server has one)")
+        if written and "production" not in written:
+            raise ConfigError(f"{where}: a production server has its instance under 'production'")
+    else:
+        if "production" in written:
+            raise ConfigError(f"{where}: a {stage} server has its instance under 'test', not 'production'")
+        if parent is not None and (not SERVER_NAME.fullmatch(parent) or parent == name):
+            raise ConfigError(f"{where}.parent: {parent!r} is not another server's name")
+    return stage, parent
+
+
+def check_parents(servers: dict[str, Server]) -> None:
+    """Every parent is a production of the file (a test or develop server
+    of a production that is not there any more is refused, as the rest)."""
+    for srv in servers.values():
+        if srv.parent is None:
+            continue
+        parent = servers.get(srv.parent)
+        if parent is None:
+            raise ConfigError(f"servers.{srv.name}.parent: no server {srv.parent}")
+        if parent.stage != "production":
+            raise ConfigError(f"servers.{srv.name}.parent: {srv.parent} is a {parent.stage} server, not a production")
 
 
 def _parse_server(name: str, srv: dict, status: str, logs_dir: Path | None, plugin) -> Server:
@@ -883,6 +1002,11 @@ def instance_to_dict(instance: Instance) -> dict:
 
 def server_to_dict(server: Server) -> dict:
     data = {"status": server.status, "type": server.type, **({"fenced": True} if server.fenced else {})}
+    if server.stage != "production":
+        # a production is what a server of before is: nothing more written
+        data["stage"] = server.stage
+    if server.parent is not None:
+        data["parent"] = server.parent
     if server.data is not None:
         data.update(server.data)
     data.update({role: instance_to_dict(i) for role, i in server.instances.items()})
@@ -894,7 +1018,9 @@ def load_servers(path: Path, logs_dir: Path | None = None) -> dict[str, Server]:
         return {}
     with open(path, encoding="utf-8") as fh:
         data = yaml.safe_load(fh) or {}
-    return parse_servers(data.get("servers") or {}, logs_dir)
+    servers = parse_servers(data.get("servers") or {}, logs_dir)
+    check_parents(servers)
+    return servers
 
 
 def save_servers(path: Path, servers: dict[str, Server]) -> None:
@@ -925,12 +1051,18 @@ def _access_role(where: str, value, roles: tuple[str, ...] = ACCESS_ROLES) -> st
 def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Access:
     """users (a hash, admin, or {password, role}), tokens and links ({token,
     role}) of the main config's auth section or of the users file."""
-    users, roles = {}, {}
+    users, roles, disabled, sandbox_mb = {}, {}, set(), {}
     for name, value in (auth.get("users") or {}).items():
         name = str(name)
         if isinstance(value, dict):
             users[name] = str(value.get("password") or "")
             roles[name] = _access_role(f"{where}.users.{name}", value.get("role"), USER_ROLES)
+            if value.get("disabled", False) not in (True, False):
+                raise ConfigError(f"{where}.users.{name}.disabled must be true or false")
+            if value.get("disabled"):
+                disabled.add(name)
+            if "sandbox_mb" in value:
+                sandbox_mb[name] = _whole(value["sandbox_mb"], f"{where}.users.{name}.sandbox_mb", SANDBOX_MB_LIMITS)
         else:
             # the format before roles: such a user is an admin
             users[name], roles[name] = str(value), "admin"
@@ -971,8 +1103,12 @@ def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Acces
         token = str(value.get("token") or "")
         if not _TOKEN_HASH.fullmatch(token):
             raise ConfigError(f"{where}.links.{name}: token is not a token hash (omniacli new-link-token)")
-        links[name] = LinkAccess(token, _access_role(f"{where}.links.{name}", value.get("role")))
-    return Access(users, roles, tokens, links, token_roles, token_workspaces, token_ci, token_servers, token_neutral)
+        user = str(value.get("user") or "")
+        if user and not MEMBER_NAME.fullmatch(user):
+            raise ConfigError(f"{where}.links.{name}.user: {user!r} is not a user name")
+        links[name] = LinkAccess(token, _access_role(f"{where}.links.{name}", value.get("role")), user)
+    return Access(users, roles, tokens, links, token_roles, token_workspaces, token_ci, token_servers, token_neutral,
+                  disabled, sandbox_mb)
 
 
 def load_access(path: Path) -> Access:
@@ -986,11 +1122,23 @@ def load_access(path: Path) -> Access:
     return parse_auth(data, where=path.name, need_user=False)
 
 
+def _user_record(access: Access, name: str, password: str) -> dict:
+    """A user of the users file: what is not the default is left out, so a
+    file of before is written again as it was."""
+    record = {"password": password, "role": access.roles.get(name, "admin")}
+    if name in access.disabled:
+        record["disabled"] = True
+    if name in access.sandbox_mb:
+        record["sandbox_mb"] = access.sandbox_mb[name]
+    return record
+
+
 def save_access(path: Path, access: Access) -> None:
     """Write the users file atomically, readable by its owner only."""
     data = {
-        "users": {n: {"password": h, "role": access.roles.get(n, "admin")} for n, h in access.users.items()},
-        "links": {n: {"token": link.token, "role": link.role} for n, link in access.links.items()},
+        "users": {n: _user_record(access, n, h) for n, h in access.users.items()},
+        "links": {n: {"token": link.token, "role": link.role, **({"user": link.user} if link.user else {})}
+                  for n, link in access.links.items()},
         "tokens": {n: {"token": h, "role": access.token_roles.get(n, TOKEN_DEFAULT_ROLE),
                        **({"workspace": access.token_workspaces[n]} if n in access.token_workspaces else {}),
                        **({"ci": True} if access.token_ci.get(n) else {}),
@@ -1138,6 +1286,15 @@ class LinkTarget:
     # its pages: drawn by this panel with its own templates (here), or the machine's own as before (machine: the
     # switch that undoes it without a release, AD-017 §17.3)
     pages: str = "here"
+    # the users here who may use it besides the admins (who use every link);
+    # not compared: a change of them is no new client (links.py)
+    users: tuple[str, ...] = field(default=(), compare=False)
+
+    def usable_by(self, name: str, admin: bool) -> bool:
+        """An admin uses every link; another user one that lists it, or one that lists nobody: the links of
+        before the list, which every user of the machine used (merge of 07/12/2026: on an upgrade the
+        developers of a central panel kept their machines; a list keeps a link to its users)."""
+        return admin or not self.users or name in self.users
 
     @property
     def address(self) -> str:
@@ -1161,6 +1318,8 @@ class LinkTarget:
             data["ssh"] = self.ssh.to_dict()
         if self.pages != "here":
             data["pages"] = self.pages
+        if self.users:
+            data["users"] = list(self.users)
         return data
 
 
@@ -1249,7 +1408,10 @@ def parse_link(name: str, data: dict) -> LinkTarget:
     pages = str(data.get("pages") or "here").strip()
     if pages not in ("here", "machine"):
         raise ConfigError(f"links.{name}.pages: here (its pages drawn by this panel) or machine (its own), not {pages!r}")
-    return LinkTarget(name, url, token, ca_file, ssh, pages=pages)
+    users = data.get("users") or []
+    if not isinstance(users, list) or not all(isinstance(u, str) and MEMBER_NAME.fullmatch(u) for u in users):
+        raise ConfigError(f"links.{name}.users: a list of user names")
+    return LinkTarget(name, url, token, ca_file, ssh, pages=pages, users=tuple(sorted(set(users))))
 
 
 def load_links(path: Path) -> dict[str, LinkTarget]:
@@ -2081,6 +2243,10 @@ def default_thresholds() -> dict:
 # a DNS service that answers <anything>.<a-b-c-d>.sslip.io with a.b.c.d: a
 # name built on the machine's public address resolves without a record of anyone's
 AUTOMATIC_NAMES = "sslip.io"
+# the shell sandbox of a user on a server (sandboxhelper.py): the size in MB
+# of its disk when the user has none of its own, and the limits of a size
+SANDBOX_MB = 100
+SANDBOX_MB_LIMITS = (50, 102400)
 
 
 @dataclass
@@ -2148,6 +2314,8 @@ class Options:
     # primary colour; empty: OmniaCLI's own (the logo is a file, brand.logo_path)
     brand_name: str = ""
     brand_color: str = ""
+    # the size in MB of a user's shell sandbox on a server when the user has none of its own (sandboxhelper.py)
+    sandbox_default_mb: int = SANDBOX_MB
 
 
 SMTP_SECURITY = ("starttls", "ssl", "none")
@@ -2261,8 +2429,10 @@ def parse_options(data) -> Options:
     data = data if isinstance(data, dict) else {}
     shell = data.get("shell") or {}
     tunnel = data.get("tunnel") or {}
-    if not isinstance(shell, dict) or not isinstance(tunnel, dict):
-        raise ConfigError("shell and tunnel must be mappings")
+    sandbox = data.get("sandbox") or {}
+    if not isinstance(shell, dict) or not isinstance(tunnel, dict) or not isinstance(sandbox, dict):
+        raise ConfigError("shell, tunnel and sandbox must be mappings")
+    sandbox_mb = _whole(sandbox.get("default_mb", SANDBOX_MB), "sandbox.default_mb", SANDBOX_MB_LIMITS)
     size = _whole(shell.get("font_size", SHELL_FONT_SIZE), "shell.font_size", SHELL_FONT_SIZES)
     idle = _whole(tunnel.get("idle_hours", TUNNEL_IDLE), "tunnel.idle_hours", TUNNEL_IDLE_HOURS)
     bind = str(tunnel.get("bind", TUNNEL_BIND)).strip()
@@ -2343,7 +2513,7 @@ def parse_options(data) -> Options:
         brand_name, brand_color = brand.check_name(look.get("name")), brand.check_color(look.get("color"))
     except brand.BrandRefused as exc:
         raise ConfigError(str(exc)) from None
-    return Options(brand_name=brand_name, brand_color=brand_color,shell_font_size=size, tunnel_idle_hours=idle, tunnel_bind=bind, tunnel_ports=ports,
+    return Options(brand_name=brand_name, brand_color=brand_color, shell_font_size=size, tunnel_idle_hours=idle, tunnel_bind=bind, tunnel_ports=ports,
                    automatic_names=automatic,
                    smtp_host=texts["host"], smtp_port=port, smtp_security=security, smtp_user=texts["user"],
                    smtp_password=texts["password"], mail_from=texts["from"],
@@ -2352,7 +2522,7 @@ def parse_options(data) -> Options:
                    syslog_protocol=protocol, syslog_ca_file=ca_file, provider_label=provider,
                    portal_address=address, portal_staff=staff, portal_panel=panel, passkey_domain=domain,
                    panel_optional=sorted(set(optional)),
-                   second_factor=second)
+                   second_factor=second, sandbox_default_mb=sandbox_mb)
 
 
 def load_options(path: Path) -> Options:
@@ -2394,6 +2564,8 @@ def save_options(path: Path, options: Options) -> None:
         portal["second_factor"] = options.second_factor
     if portal:
         data["portal"] = portal
+    if options.sandbox_default_mb != SANDBOX_MB:
+        data["sandbox"] = {"default_mb": options.sandbox_default_mb}
     look = {key: value for key, value in (("name", options.brand_name), ("color", options.brand_color)) if value}
     if look:
         data["brand"] = look
@@ -2767,6 +2939,7 @@ def parse_settings(data: dict, base_dir: Path = Path(".")) -> Settings:
         workspaces=load_workspaces(workspaces_file, storage_roots),
         credentials_file=servers_file.parent / "credentials.yaml",
         destinations_file=servers_file.parent / "destinations.yaml",
+        vm_passwords_file=servers_file.parent / "vm_passwords.yaml",
         storage_roots=storage_roots,
         storage_error=storage_error,
         machine=parse_machine(data.get("machine"), os.environ.get("OMNIACLI_USER")),
