@@ -1,7 +1,7 @@
 {
   "name": "odoo-20-remote",
   "label": "Odoo 20 Community (official image, database of another machine)",
-  "version": "2026.1.1",
+  "version": "2026.1.2",
   "type": "docker",
   "database": "remote",
   "odoo_service": "odoo",

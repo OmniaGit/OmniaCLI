@@ -1,7 +1,7 @@
 {
   "name": "odoo-16-machine",
   "label": "Odoo 16 Community (official image, database of the machine)",
-  "version": "2026.1.1",
+  "version": "2026.1.2",
   "type": "docker",
   "database": "machine",
   "postgres": "17",

@@ -32,8 +32,8 @@ REFERENCE = stacktemplates.load_template(REPO_TEMPLATES / "odoo-19")
 @pytest.mark.parametrize("suffix", ["", "-machine", "-remote"])
 def test_each_new_template_runs_its_image_and_postgresql(major, suffix):
     template = stacktemplates.load_template(REPO_TEMPLATES / f"odoo-{major}{suffix}")
-    # 2026.1.2: its own database on PostgreSQL with pgvector (23/11/2026)
-    assert template.name == f"odoo-{major}{suffix}" and template.version == ("2026.1.2" if suffix == "" else "2026.1.1")
+    # 2026.1.2: its own database on PostgreSQL with pgvector (23/11/2026); 2026.1.3: LANG C.UTF-8 (28/11/2026)
+    assert template.name == f"odoo-{major}{suffix}" and template.version == ("2026.1.3" if suffix == "" else "2026.1.2")
     assert template.label.startswith(f"Odoo {major} Community (official image")
     image = next(f for f in template.fields if f.name == "IMAGE")
     assert image.default == f"odoo:{major}.0" and image.choices == [f"odoo:{major}.0", f"odoo:{major}"]
@@ -182,3 +182,15 @@ def test_the_texts_are_in_italian():
                          "replica empty").endswith("Lascia vuota la replica")
     assert i18n.tr("it", "s receives no mail: Odoo 16 has no alias domain, which its mailboxes need (Odoo 17 and "
                          "later). Its outgoing mail is caught only").startswith("s non riceve posta: Odoo 16")
+
+
+@pytest.mark.parametrize("major", tuple(OFFERED))
+@pytest.mark.parametrize("suffix", ["", "-machine", "-remote"])
+def test_each_template_sets_a_locale_its_image_has(major, suffix):
+    """The official images set LANG=en_US.UTF-8 and have no such locale (only C,
+    C.utf8, POSIX): every perl run in the container, an update of the modules
+    too, warned «Setting locale failed» (berim, 28/11/2026). C.UTF-8 is in
+    every image and is UTF-8 still."""
+    template = stacktemplates.load_template(REPO_TEMPLATES / f"odoo-{major}{suffix}")
+    services = yaml.safe_load(template.compose)["services"]
+    assert services["odoo"]["environment"]["LANG"] == "C.UTF-8"
