@@ -927,14 +927,15 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         print_ = apiguard.fingerprint("MCP", tool, {k: v for k, v in arguments.items() if k != "wait_seconds"})
         async with guard.idempotency.lock(who, key):
             try:
-                before = guard.idempotency.lookup(who, key, print_)
+                before = guard.idempotency.lookup(who, key, print_, apiguard.token_holder(settings, who))
             except apiguard.ApiError as exc:
                 raise ToolError(f"{exc.code}: {exc.message}") from None
             if before is not None:
                 job = jobs.get(str((before["body"] or {}).get("id") or ""))
                 return job_dict(ctx, job, tail=30) if job is not None else before["body"]
             answer = await run()
-            guard.idempotency.remember(who, key, print_, 200, keep(answer) if keep else {"id": answer.get("id")})
+            guard.idempotency.remember(who, key, print_, 200, keep(answer) if keep else {"id": answer.get("id")},
+                                       apiguard.token_holder(settings, who))
             return answer
 
     async def submit(ctx: Context, title: str, inst: Instance, action, wait_seconds: int) -> dict:

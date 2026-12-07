@@ -235,11 +235,12 @@ class Idempotency:
         still answered waits for it, and gets its answer."""
         return self._locks.setdefault(self._slot(token, key), asyncio.Lock())
 
-    def lookup(self, token: str, key: str, print_: str) -> dict | None:
-        """The answer of before ({"status", "body"}), None when there is none;
+    def lookup(self, token: str, key: str, print_: str, holder: str = "") -> dict | None:
+        """The answer of before ({"status", "body"}), None when there is none
+        or it was given to another token of the same name (holder: token_holder);
         ApiError 409 when the key came with another request."""
         entry = self._load().get(self._slot(token, key))
-        if entry is None:
+        if entry is None or entry.get("holder", holder) != holder:
             return None
         if entry.get("print") != print_:
             raise ApiError(409, "idempotency_conflict",
@@ -247,8 +248,9 @@ class Idempotency:
                            "use a new key for a new request")
         return {"status": entry.get("status", 200), "body": entry.get("body")}
 
-    def remember(self, token: str, key: str, print_: str, status: int, body) -> None:
-        self._load()[self._slot(token, key)] = {"print": print_, "status": status, "body": body, "at": time.time()}
+    def remember(self, token: str, key: str, print_: str, status: int, body, holder: str = "") -> None:
+        self._load()[self._slot(token, key)] = {"print": print_, "status": status, "body": body, "at": time.time(),
+                                                **({"holder": holder} if holder else {})}
         try:
             self._save()
         except OSError:
@@ -257,6 +259,14 @@ class Idempotency:
         lock = self._locks.get(self._slot(token, key))
         if lock is not None and not lock.locked():
             self._locks.pop(self._slot(token, key), None)
+
+
+def token_holder(settings, name: str) -> str:
+    """The token itself behind a name, for its idempotency keys: a digest of its stored hash (never the hash, never
+    the token), "" for a name that is no token of the token page (an OAuth grant's, a link's). A token deleted and
+    made again with the same name is another holder: the keys of the one before are not its own."""
+    stored = (getattr(settings, "tokens", None) or {}).get(name)
+    return hashlib.sha256(f"idempotency\0{stored}".encode()).hexdigest() if stored else ""
 
 
 class Guard:

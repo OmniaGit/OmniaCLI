@@ -35127,7 +35127,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise refused
         print_ = apiguard.fingerprint(request.method, request.url.path, await request.body())
         async with guard.idempotency.lock(me.name, key):
-            before = guard.idempotency.lookup(me.name, key, print_)
+            before = guard.idempotency.lookup(me.name, key, print_, apiguard.token_holder(settings, me.name))
             if before is not None:
                 body = dict(before["body"] or {})
                 job = jobs.get(str((body.get("job") or {}).get("id") or ""))
@@ -35135,7 +35135,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     body["job"] = api_job(request, job)
                 return JSONResponse(body, status_code=before["status"], headers={"Idempotent-Replayed": "true"})
             answer = await run()
-            guard.idempotency.remember(me.name, key, print_, status_code, keep(answer) if keep else answer)
+            guard.idempotency.remember(me.name, key, print_, status_code, keep(answer) if keep else answer,
+                                       apiguard.token_holder(settings, me.name))
         return JSONResponse(answer, status_code=status_code)
 
     def api_row(inst: Instance, state: str) -> dict:
@@ -35791,12 +35792,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise refused
         print_ = apiguard.fingerprint(request.method, request.url.path, await request.body())
         async with guard.idempotency.lock(me.name, idempotency_key):
-            before = guard.idempotency.lookup(me.name, idempotency_key, print_)
+            before = guard.idempotency.lookup(me.name, idempotency_key, print_,
+                                              apiguard.token_holder(settings, me.name))
             if before is not None:
                 return JSONResponse(before["body"], status_code=before["status"], headers={"Idempotent-Replayed": "true"})
             answer = await run()
             # the code is given once: never kept in the file of the keys
-            guard.idempotency.remember(me.name, idempotency_key, print_, 200, {**answer, "code": None})
+            guard.idempotency.remember(me.name, idempotency_key, print_, 200, {**answer, "code": None},
+                                       apiguard.token_holder(settings, me.name))
         return answer
 
     @api_router.post(P + "/handovers/receive", status_code=202, response_model=apiv1.Reception,
