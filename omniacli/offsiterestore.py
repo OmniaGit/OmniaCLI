@@ -24,7 +24,7 @@ import asyncio
 import os
 from pathlib import Path
 
-from . import destinations, offsitecentral, offsitestopped, pullcrypto, sqldump
+from . import destinations, dumpinfo, offsitecentral, offsitestopped, pullcrypto, sqldump
 from .jobs import JobFailed
 
 # the internal route of the machine that receives: its admin link only, refused by the proxy with 404 (api/offsite)
@@ -65,10 +65,15 @@ def checked_facts(facts, file: str) -> dict:
             len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
         raise FactsError("facts: a SHA-256 and a size")
     major = facts.get("major")
-    if isinstance(major, bool) or not isinstance(major, int) or not 8 <= major <= 99:
+    if isinstance(major, bool) or not isinstance(major, int) or not 6 <= major <= 99:
         raise FactsError(f"{file}: its facts say no Odoo version (a copy made before the facts said it): download it "
                          "and upload it to the machine instead")
+    series = series_of(facts.get("odoo"), major)
+    if series is None:
+        raise FactsError(f"{file}: its facts say Odoo {major} and no series of it (6.0 or 6.1): download it and "
+                         "upload it to the machine instead")
     found = {k: facts[k] for k in FACT_KEYS if k in facts}
+    found["series"] = series
     modules = facts.get("modules")
     found["modules"] = sorted({str(m) for m in modules})[:5000] if isinstance(modules, list) else None
     extensions = facts.get("extensions")
@@ -79,6 +84,19 @@ def checked_facts(facts, file: str) -> dict:
     return found
 
 
+def series_of(odoo, major: int) -> str | None:
+    """The series of a copy from its facts' version (dumpinfo.series_of: 6.1, 19.0) when it is of their major, else
+    <major>.0 from 7.0 on. OpenERP before 7.0 named a series with both numbers, and a 6.0 database does not load into
+    a 6.1 instance: below 7 the version must say them both, or there is no series (None)."""
+    text = str(odoo or "")
+    said = dumpinfo.series_of(text) if dumpinfo.SERIES_GIVEN.match(text) else None
+    if said is not None and said.partition(".")[0] != str(major):
+        said = None
+    if major < dumpinfo.SERIES_MINOR_BEFORE:
+        return said
+    return f"{major}.0"
+
+
 def info_of(facts: dict) -> dict:
     """What dumpinfo.read says of a dump, from the checked facts of its copy: restore_new's plan without the file. The
     size unpacked is the facts' when they say it (copies made from this release), else the file's (a zip holds more:
@@ -86,7 +104,7 @@ def info_of(facts: dict) -> dict:
     file = str(facts["file"])
     kind = str(facts.get("dump") or "") or ("sql" if file.endswith(sqldump.SUFFIX) else "zip")
     return {"kind": kind, "database": facts.get("database") or None, "major": facts["major"],
-            "version": facts.get("odoo"), "modules": facts.get("modules"),
+            "series": facts.get("series") or series_of(facts.get("odoo"), facts["major"]), "version": facts.get("odoo"), "modules": facts.get("modules"),
             "size": facts.get("unpacked") or facts["size"], "filestore": bool(facts.get("filestore")),
             "extensions": list(facts.get("extensions") or [])}
 

@@ -21,12 +21,12 @@ import pytest
 pytest.importorskip("mcp")  # the restore code is MCP's restore_new_instance
 
 from omniacli import (apiv1, destinations, jobs as jobs_mod, offsite, offsitefacts, offsiterestore,  # noqa: E402
-                      offsitestopped, ops, pullcrypto)
+                      offsitestopped, ops, pullcrypto, stacktemplates, workspaceops)
 from omniacli.config import LinkTarget, Workspace  # noqa: E402
 from omniacli.jobs import JobFailed  # noqa: E402
 
 from .test_mcp import HEADERS as MCP_HEADERS, call  # noqa: E402
-from .test_mcp_restore import backup_zip, restoring  # noqa: E402,F401
+from .test_mcp_restore import OPENERP, TEMPLATE, backup_zip, openerp_zip, restoring  # noqa: E402,F401
 from .test_offsite_central import ADMIN, CENTRAL_LINK_TOKEN, POST, link_headers, pair  # noqa: E402,F401
 from .test_offsite_stopped import stopped  # noqa: E402,F401
 
@@ -289,6 +289,45 @@ def test_the_facts_say_what_a_plan_needs(tmp_path):
     for bad in ({**facts, "sha256": "x"}, {**facts, "major": None}, {**facts, "file": "other.zip"}):
         with pytest.raises(offsiterestore.FactsError):
             offsiterestore.checked_facts(bad, FILE)
+
+
+def test_the_facts_of_an_openerp_61_backup_say_its_series(tmp_path):
+    """07/12/2026: a copy of an OpenERP 6.1 backup was refused «its facts say no Odoo version» (major 6, the facts
+    took 8 and more). Its series is read from its facts' version: 6.1 stays 6.1, 6.0 stays 6.0 (never loaded into a
+    6.1 instance); a 6 that says no second number is no series."""
+    class Inst:
+        server, role = "srv", "production"
+    for series in ("6.1", "6.0"):
+        (tmp_path / series).mkdir()
+        path = openerp_zip(tmp_path / series / FILE, series)
+        facts = offsitefacts.of_backup("a" * 32, Inst, "acme", path, hashlib.sha256(path.read_bytes()).hexdigest(),
+                                       "automatic")
+        assert facts["major"] == 6
+        info = offsiterestore.info_of(offsiterestore.checked_facts(json.loads(json.dumps(facts)), FILE))
+        assert (info["major"], info["series"]) == (6, series)
+    for odoo in ("6", "7.0", None):
+        with pytest.raises(offsiterestore.FactsError, match="say Odoo 6 and no series of it"):
+            offsiterestore.checked_facts({**facts, "odoo": odoo}, FILE)
+    assert offsiterestore.info_of(offsiterestore.checked_facts({**facts, "major": 20, "odoo": None}, FILE))["series"] \
+        == "20.0"
+
+
+async def test_a_copy_of_an_openerp_61_backup_plans_from_openerp_61(elsewhere, monkeypatch, tmp_path):
+    found = {t.name: t for t in (stacktemplates.load_template(TEMPLATE), stacktemplates.load_template(OPENERP))}
+    monkeypatch.setattr(workspaceops, "templates", lambda: found)
+    for series, said in (("6.1", None), ("6.0", "this machine has no template of Odoo 6.0")):
+        body = openerp_zip(tmp_path / f"{series}.zip", series).read_bytes()
+        elsewhere.remote.put(elsewhere.found["sftp-a"], elsewhere.machine_id, file=FILE, content=body, facts_of={
+            "file": FILE, "odoo": f"{series}.1.3", "major": 6, "database": "atra", "filestore": False, "dump": "zip",
+            "unpacked": 4096, "extensions": [], "modules": ["base", "web"]})
+        resp = await elsewhere.get(plan_params(), headers=ADMIN)
+        text = json.dumps(resp.json())
+        if said is None:
+            assert resp.status_code == 200, resp.text
+            plan = resp.json()["plan"]
+            assert plan["odoo"] == "6.1" and plan["new_instance"]["template"] == "openerp-6.1", plan
+        else:
+            assert said in text and "openerp-6.1" not in text, text
 
 
 # --- the review of 1c2e961 -------------------------------------------------------------------------------------------
