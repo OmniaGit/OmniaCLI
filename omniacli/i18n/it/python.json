@@ -1897,6 +1897,7 @@
  "{name} has no production and test": "{name} non ha produzione e test",
  "{name} has no repository {repo}": "{name} non ha il repository {repo}",
  "{name} is a database of Odoo {found}, {key} runs Odoo {major}: a database is not loaded into another version": "{name} è un database di Odoo {found}, {key} usa Odoo {major}: un database non si carica in un'altra versione",
+ "{name} is a database of Odoo {found}, {key} runs Odoo {major}: its image cannot load it": "{name} è un database di Odoo {found}, {key} usa Odoo {major}: la sua immagine non può caricarlo",
  "{name} is a database of another machine here, not of {link}: it is not touched": "{name} qui è un database di un'altra macchina, non di {link}: non viene toccato",
  "{name} is a name of the workspace already: it is no other name": "{name} è già un nome del workspace: non è un altro nome",
  "{name} is a name of the workspace already: it is no redirect": "{name} è già un nome del workspace: non è un reindirizzamento",

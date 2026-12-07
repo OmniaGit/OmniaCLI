@@ -52,6 +52,12 @@ def fresh_catalog():
     ("/var/log/odoo.log readable", "/var/log/odoo.log leggibile"),
     ("/srv/addons on 18.0, clean, origin/18.0 reachable", "/srv/addons su 18.0, pulito, origin/18.0 raggiungibile"),
     ("Memory of a worker, soft, MB", "Memoria di un worker, soft, MB"),
+    # the refusals of a backup of another version (07/12/2026: they had no Italian)
+    ("atra61.zip is a database of Odoo 6.1, atra-sql runs another version (OpenERP 6.0): a staging of it cannot hold it",
+     "atra61.zip è un database di Odoo 6.1, atra-sql usa un'altra versione (OpenERP 6.0): una sua staging non può "
+     "contenerlo"),
+    ("erp.zip is a database of Odoo 19, erp/test runs Odoo 20: its image cannot load it",
+     "erp.zip è un database di Odoo 19, erp/test usa Odoo 20: la sua immagine non può caricarlo"),
 ])
 def test_a_real_text_is_in_italian(english, italian):
     assert i18n.tr("it", english) == italian
