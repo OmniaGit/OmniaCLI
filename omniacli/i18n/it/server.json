@@ -170,6 +170,7 @@
  "Choose a zip or a SQL dump, or one of the backups.": "Scegli uno zip o un dump SQL, o uno dei backup.",
  "Choose a zip, or one of the backups.": "Scegli uno zip, o uno dei backup.",
  "Choose at least one module.": "Scegli almeno un modulo.",
+ "Choose at least one server, or All the servers": "Scegli almeno un server, o Tutti i server",
  "Choose it": "Sceglilo",
  "Choose one of the backups.": "Scegli uno dei backup.",
  "Choose the installed modules with a newer version on disk (in red)": "Sceglie i moduli installati con una versione più nuova sul disco (in rosso)",

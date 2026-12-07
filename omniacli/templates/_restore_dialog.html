@@ -164,7 +164,7 @@
       if (!resp.ok) throw new Error(omniaFailText(resp, data));
       location.href = "{{ prefix }}/jobs/" + data.job;
     } catch (e) {
-      errorBox.textContent = e.message; go.disabled = false; progress.hidden = true;
+      errorBox.textContent = omniaErrorText(e); go.disabled = false; progress.hidden = true;
       if (!closed) await load();
     } finally { sending = null; }
   });

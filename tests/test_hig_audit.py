@@ -223,7 +223,7 @@ def test_acc09_the_language_buttons_are_a_target():
 # ACC-10: the servers of a token were a text of names separated by commas
 async def test_acc10_the_servers_of_a_token_are_boxes(client):
     page = (await client.get("/users", headers={"Authorization": AUTH})).text
-    assert '<div data-for-token class="server-boxes" id="id-servers" role="group" aria-labelledby="id-servers-label">' in page
+    assert '<div data-for-token class="server-boxes" id="id-servers" role="group" aria-labelledby="id-servers-label"\n' in page
     assert '<input type="checkbox" data-server value="srv">' in page and 'id="id-server-names"' not in page
     assert "server_boxes(\"id-servers\", servers)" in template("workspace.html")
     base = template("base.html")
@@ -321,3 +321,13 @@ def test_bkp14_bkp15():
     envs = template("_environments.html")
     assert '<span class="badge ok" title="{{ _(\'The instance its users work on\') }}">' not in envs
     assert '<span class="role production" title="{{ _(\'The instance its users work on\') }}">{{ icon("production") }}' in envs
+
+
+# review of the branch: «All the servers» off with no server ticked saved a token for every server (the server reads
+# "" so); a box added for a gone server stayed for the next token; a restore's network failure said «Failed to fetch»
+def test_review_server_boxes_and_restore():
+    base = template("base.html")
+    assert 'all.setCustomValidity(!all.checked && !boxes().some((b) => b.checked) ? group.dataset.none || "" : "");' in base
+    assert 'for (const b of group.querySelectorAll("[data-extra]")) b.remove();' in base
+    assert "data-none=\"{{ _('Choose at least one server, or All the servers') }}\"" in template("_icons.html")
+    assert "errorBox.textContent = e.message" not in template("_restore_dialog.html")

@@ -1249,21 +1249,29 @@ window.omniaMarked = (name, text, className = "") => {
     if (group.dataset.wired) return group;
     group.dataset.wired = "1";
     const all = group.querySelector("[data-all]"), boxes = () => [...group.querySelectorAll("[data-server]")];
-    const sync = () => { for (const b of boxes()) { b.disabled = all.checked; if (all.checked) b.checked = false; } };
+    // none ticked without «All»: the server would read "" as all of them, so the form does not send it
+    const sync = () => {
+      for (const b of boxes()) { b.disabled = all.checked; if (all.checked) b.checked = false; }
+      all.setCustomValidity(!all.checked && !boxes().some((b) => b.checked) ? group.dataset.none || "" : "");
+    };
     all.addEventListener("change", sync);
+    group.addEventListener("change", (event) => { if (event.target !== all) sync(); });
     Object.defineProperty(group, "value", {
       get: () => (all.checked ? "" : boxes().filter((b) => b.checked).map((b) => b.value).join(", ")),
       set: (text) => {
         const names = String(text || "").split(",").map((n) => n.trim()).filter(Boolean);
+        // a box added for a name of another token goes with it
+        for (const b of group.querySelectorAll("[data-extra]")) b.remove();
         for (const name of names) if (!boxes().some((b) => b.value === name)) {
           const label = document.createElement("label"), box = document.createElement("input");
+          label.dataset.extra = "";
           box.type = "checkbox"; box.dataset.server = ""; box.value = name;
           label.append(box, " ", name);
           group.append(label);
         }
         all.checked = !names.length;
-        sync();
         for (const b of boxes()) b.checked = names.includes(b.value);
+        sync();
       },
     });
     sync();
