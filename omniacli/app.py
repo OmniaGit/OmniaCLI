@@ -13138,13 +13138,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     people[name] = person
                 found = dict(settings.workspaces)
                 found[ws.name] = dataclasses.replace(ws, token_people=people)
-                async with workspaces_lock:
-                    refused = await store_workspaces(found)
-                if refused:
-                    undone = await store_access(before)
-                    if undone is not None:
+                async def undo():
+                    if await store_access(before) is not None:
+                        # written back it is not: the token stays, and the access log says so (NIS 2)
                         _logger.error("The token %s of %s is stored without the person it acts for: the users file "
                                       "could not be written back", name, ws.name)
+                        access_log.record("permissions", me.kind, me.name, ip,
+                                          f"token {name} of {ws.name} made, the person it acts for not written: "
+                                          "the users file could not be written back, delete it", workspace=ws.name)
+                async with workspaces_lock:
+                    try:
+                        refused = await store_workspaces(found)
+                    except Exception:
+                        await undo()
+                        raise
+                if refused:
+                    await undo()
                     return refused
             if token:
                 marks = [m for m, on in (("ci", web.token_ci.get(name)),
@@ -22198,7 +22207,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "room": {"needed_gb": round(need / workspaceops.GB, 1),
                      "free_gb": None if free is None else round(free / workspaceops.GB, 1)},
             "missing_modules": {
-                "count": sum(len(r["modules"]) for r in oca) + len(not_found) + len(unchecked),
+                # the modules known to be missing: not those not checked yet (nothing is known of them)
+                "count": sum(len(r["modules"]) for r in oca) + len(not_found),
                 "in_oca": oca, "not_found": not_found,
                 "not_checked": unchecked,
                 "odoo_core_read_from": read_from if core is not None else [],

@@ -40,12 +40,12 @@ IF_INTERRUPTED = ("OmniaCLI on this machine restarted before the end: the creden
                   "job's memory only and are gone. Try again from the central panel")
 # what the plan takes of the facts of a copy (offsitefacts.of_backup), never more
 FACT_KEYS = ("format", "machine", "server", "role", "workspace", "kind", "file", "time", "sha256", "size", "odoo",
-             "major", "database", "modules", "filestore", "unpacked", "dump", "extensions")
+             "major", "series", "database", "modules", "filestore", "unpacked", "dump", "extensions")
 
 
 # what the central panel sends of the facts to the machine that receives: what the plan and the checks read. Never
 # the id of the machine of the copy nor its workspace; the database is the new instance's name when none is given
-SENT_FACTS = ("format", "server", "role", "kind", "file", "time", "sha256", "size", "odoo", "major", "database",
+SENT_FACTS = ("format", "server", "role", "kind", "file", "time", "sha256", "size", "odoo", "major", "series", "database",
               "modules", "filestore", "unpacked", "dump", "extensions")
 
 
@@ -68,7 +68,8 @@ def checked_facts(facts, file: str) -> dict:
     if isinstance(major, bool) or not isinstance(major, int) or not 6 <= major <= 99:
         raise FactsError(f"{file}: its facts say no Odoo version (a copy made before the facts said it): download it "
                          "and upload it to the machine instead")
-    series = series_of(facts.get("odoo"), major)
+    # the dump's own series when the facts say it (dumpinfo.read's, from this release), else from their version
+    series = series_of(facts.get("series"), major) or series_of(facts.get("odoo"), major)
     if series is None:
         raise FactsError(f"{file}: its facts say Odoo {major} and no series of it (6.0 or 6.1): download it and "
                          "upload it to the machine instead")
@@ -104,7 +105,8 @@ def info_of(facts: dict) -> dict:
     file = str(facts["file"])
     kind = str(facts.get("dump") or "") or ("sql" if file.endswith(sqldump.SUFFIX) else "zip")
     return {"kind": kind, "database": facts.get("database") or None, "major": facts["major"],
-            "series": facts.get("series") or series_of(facts.get("odoo"), facts["major"]), "version": facts.get("odoo"), "modules": facts.get("modules"),
+            "series": series_of(facts.get("series"), facts["major"]) or series_of(facts.get("odoo"), facts["major"]),
+            "version": facts.get("odoo"), "modules": facts.get("modules"),
             "size": facts.get("unpacked") or facts["size"], "filestore": bool(facts.get("filestore")),
             "extensions": list(facts.get("extensions") or [])}
 

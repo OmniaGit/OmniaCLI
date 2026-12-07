@@ -304,10 +304,18 @@ def test_the_facts_of_an_openerp_61_backup_say_its_series(tmp_path):
                                        "automatic")
         assert facts["major"] == 6
         info = offsiterestore.info_of(offsiterestore.checked_facts(json.loads(json.dumps(facts)), FILE))
-        assert (info["major"], info["series"]) == (6, series)
+        assert (info["major"], info["series"]) == (6, series) and facts["series"] == series
+        # (review) the dump's own series, as dumpinfo.read says it, even when its version says one number only
+        info = offsiterestore.info_of(offsiterestore.checked_facts({**facts, "odoo": "6"}, FILE))
+        assert info["series"] == series
+    # a copy made before the facts said the series: from their version, both numbers or none
+    old = {k: v for k, v in facts.items() if k != "series"}
+    assert offsiterestore.info_of(offsiterestore.checked_facts(old, FILE))["series"] == "6.0"
     for odoo in ("6", "7.0", None):
         with pytest.raises(offsiterestore.FactsError, match="say Odoo 6 and no series of it"):
-            offsiterestore.checked_facts({**facts, "odoo": odoo}, FILE)
+            offsiterestore.checked_facts({**old, "odoo": odoo}, FILE)
+    with pytest.raises(offsiterestore.FactsError, match="say Odoo 6 and no series of it"):
+        offsiterestore.checked_facts({**old, "series": "7.0", "odoo": None}, FILE)
     assert offsiterestore.info_of(offsiterestore.checked_facts({**facts, "major": 20, "odoo": None}, FILE))["series"] \
         == "20.0"
 

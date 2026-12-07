@@ -118,7 +118,7 @@ def of_backup(machine: str, instance, workspace: str, path: Path, sha256: str, k
     if found:
         # unpacked, dump and extensions: the room and pgvector of a plan made from the facts on another machine
         # (AD-016 §16.6, slice 6), as restore_new reads them from the dump
-        facts.update(odoo=str(found.get("version") or "") or None, major=found.get("major"),
+        facts.update(odoo=str(found.get("version") or "") or None, major=found.get("major"), series=found.get("series"),
                      database=found.get("database"), modules=found.get("modules"), filestore=found.get("filestore"),
                      unpacked=found.get("size"), dump=found.get("kind"), extensions=found.get("extensions") or [])
     return facts

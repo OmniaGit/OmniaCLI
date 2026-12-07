@@ -303,6 +303,8 @@ async def test_modules_not_checked_yet_are_not_said_missing(unreadable, client, 
     plan = await call(client, "restore_new_instance", headers=admin, file="acme.zip", workspace="acme")
     missing = plan["missing_modules"]
     assert set(missing["not_checked"]) == {"acme_private", "base", "web"} and missing["not_found"] == []
+    # (review) the count is of the modules known missing: none
+    assert missing["count"] == 0
     assert "nothing is known to be missing" in missing["note"] and "checks them again" in missing["note"]
     assert "3 could not be checked yet" in plan["message"] and "nothing is known to be missing" in plan["message"]
     assert "allow_missing" not in plan["next"], plan["next"]

@@ -381,3 +381,24 @@ async def test_a_token_whose_person_cannot_be_written_is_not_made(room, client, 
     assert settings.users_file.read_bytes() == users_before
     assert not any(" made: " in e.get("detail", "") and "t-" in e.get("detail", "")
                    for e in client.app.state.access_log.recent())
+    # (review) another error than an OSError: written back too, the error not hidden
+    monkeypatch.setattr(app_module, "save_workspaces", lambda *a, **k: 1 / 0)
+    failed = await call(client, "create_workspace_token", headers=mcp, workspace="acme", name="t-bug",
+                        role="developer", person="mario", dry_run=False)
+    assert "error" in failed, failed
+    assert "t-bug" not in settings.tokens and settings.users_file.read_bytes() == users_before
+    # (review) the users file cannot be written back either: the token stays, and the access log says so
+    monkeypatch.setattr(app_module, "save_workspaces", broken)
+    real, writes = app_module.save_access, []
+
+    def once(*args, **kwargs):
+        writes.append(1)
+        if len(writes) > 1:
+            raise OSError("No space left on device")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(app_module, "save_access", once)
+    refused = await call(client, "create_workspace_token", headers=mcp, workspace="acme", name="t-left",
+                         role="developer", person="mario", dry_run=False)
+    assert "No space left" in refused.get("error", "") and "t-left" in settings.tokens
+    assert any("token t-left of acme made, the person it acts for not written" in e.get("detail", "")
+               for e in client.app.state.access_log.recent())
