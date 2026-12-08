@@ -1365,7 +1365,7 @@ dialog.sd { --dialog-w: 560px; }
     const resp = await fetch(button.dataset.url, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                                 body: JSON.stringify(production ? {confirm: {{ server.name | tojson }}} : {})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok || !data.job) { omniaSay(data.error || data.detail || {{ _("Refused") | tojson }}); return; }
+    if (!resp || !resp.ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   });
 })();
@@ -1377,13 +1377,12 @@ dialog.sd { --dialog-w: 560px; }
   const T = {on: {{ _("Switch Odoo Enterprise {series} on for {name}? Odoo restarts: who is connected loses the connection for a few seconds. Nothing is installed in its database.", series=ent.series, name=server.name) | tojson }},
              off: {{ _("Switch Odoo Enterprise off for {name}? Odoo restarts and runs Community again.", name=server.name) | tojson }},
              install: {{ _("Install web_enterprise in the database of {key}? The database becomes Enterprise: Odoo asks for the customer's subscription code.", key=inst.key) | tojson }},
-             onGo: {{ _("Switch on") | tojson }}, offGo: {{ _("Switch off") | tojson }}, installGo: {{ _("Install") | tojson }},
-             refused: {{ _("Refused") | tojson }}};
+             onGo: {{ _("Switch on") | tojson }}, offGo: {{ _("Switch off") | tojson }}, installGo: {{ _("Install") | tojson }}};
   async function post(url, body) {
     const resp = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                    body: JSON.stringify(body)});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+    if (!resp.ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   }
   document.getElementById("ent-switch")?.addEventListener("click", async (event) => {
@@ -1536,7 +1535,7 @@ dialog.sd { --dialog-w: 560px; }
     const resp = await fetch(api + path, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                           body: JSON.stringify(body || {})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok || !data.job) { window.omniaSay(data.error || data.detail || {{ _("Refused") | tojson }}); return; }
+    if (!resp || !resp.ok || !data.job) { window.omniaSay(omniaFailText(resp, data)); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   };
   for (const button of document.querySelectorAll("[data-db-move]")) {
@@ -2543,7 +2542,6 @@ dialog.sd { --dialog-w: 560px; }
     rlFetchTitle: {{ _("Brings this copy back from the destination among the backups of this machine, decrypted. It is a job; then it is restored from More › Restore a backup….") | tojson }},
     statuses: {success: {{ _("success") | tojson }}, failed: {{ _("failed") | tojson }}, skipped: {{ _("skipped") | tojson }},
                running: {{ _("running") | tojson }}, queued: {{ _("queued") | tojson }}},
-    refused: {{ _("Refused") | tojson }},
   };
 
   // the tabs: the one in the address (#log) or Overview
@@ -2693,13 +2691,12 @@ dialog.sd { --dialog-w: 560px; }
     if (ocData) drawOdooConfig(box);
   });
   // the Addons tab: add and remove a repository of the workspace's instance
-  const ADD = {removeQ: {{ _("Take {repo} out of the instance? Its folder is deleted and Odoo restarted.") | tojson }},
-               refused: {{ _("Refused") | tojson }}};
+  const ADD = {removeQ: {{ _("Take {repo} out of the instance? Its folder is deleted and Odoo restarted.") | tojson }}};
   async function addonsPost(path, body) {
     const box = document.querySelector('[data-section="addons"]');
     const resp = await fetch(`${box.dataset.ws}/${path}`, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body)});
-    return {ok: resp.ok, data: await resp.json().catch(() => ({}))};
+    return {ok: resp.ok, resp, data: await resp.json().catch(() => ({}))};
   }
   // + Add a repository by its addresses: one per line, all in one job (one restart); an address over ssh shows
   // its own deploy key, with the page of the repository where it goes
@@ -2727,8 +2724,8 @@ dialog.sd { --dialog-w: 560px; }
       pre.style.whiteSpace = "pre-wrap"; pre.style.overflowWrap = "anywhere";
       const where = Object.assign(document.createElement("p"), {className: "muted small", hidden: true});
       show.addEventListener("click", async () => {
-        const {ok, data} = await addonsPost("git-key", {url});
-        if (!ok || !data.public_key) { document.getElementById("addons-error").textContent = data.error || data.detail || ADD.refused; return; }
+        const {ok, resp, data} = await addonsPost("git-key", {url});
+        if (!ok || !data.public_key) { document.getElementById("addons-error").textContent = omniaFailText(resp, data); return; }
         pre.textContent = data.public_key; pre.hidden = false; show.hidden = true;
         where.textContent = KEYS.where + " ";
         if (data.page) {
@@ -2758,14 +2755,14 @@ dialog.sd { --dialog-w: 560px; }
     const body = lines.length > 1
       ? {server: {{ server.name | tojson }}, repositories: lines.map((url) => ({url, branch, test_branch: testBranch}))}
       : {server: {{ server.name | tojson }}, url: lines[0] || "", branch, test_branch: testBranch, name};
-    const {ok, data} = await addonsPost("repositories/add", body);
-    if (!ok || !data.job) { error.textContent = data.error || data.detail || ADD.refused; return; }
+    const {ok, resp, data} = await addonsPost("repositories/add", body);
+    if (!ok || !data.job) { error.textContent = omniaFailText(resp, data); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   });
   document.getElementById("addons-key-show")?.addEventListener("click", async (event) => {
-    const {ok, data} = await addonsPost("git-key", {});
+    const {ok, resp, data} = await addonsPost("git-key", {});
     const box = document.getElementById("addons-key");
-    if (!ok || !data.public_key) { document.getElementById("addons-error").textContent = data.error || ADD.refused; return; }
+    if (!ok || !data.public_key) { document.getElementById("addons-error").textContent = omniaFailText(resp, data); return; }
     box.textContent = data.public_key; box.hidden = false; event.target.hidden = true;
   });
   // Add a repository «From GitHub»: the repositories the GitHub token of the git credentials reads, several
@@ -2781,8 +2778,7 @@ dialog.sd { --dialog-w: 560px; }
                 noMatch: {{ _("No repository with that name.") | tojson }}, reading: {{ _("Reading the branches…") | tojson }},
                 choose: {{ _("Ticks {repo}: its branches are read from GitHub") | tojson }},
                 chosen: {{ _("{count} chosen: added in one job, one restart at the end") | tojson }},
-                remove: {{ _("Takes it out of the ones chosen") | tojson }},
-                refused: {{ _("Refused") | tojson }}};
+                remove: {{ _("Takes it out of the ones chosen") | tojson }}};
     const $ = (id) => document.getElementById(id);
     const from = $("addons-from"), form = $("addons-add");
     let repos = [], loaded = false;
@@ -2836,9 +2832,9 @@ dialog.sd { --dialog-w: 560px; }
       const entry = {repo: {...repo}, select, row};
       picked.set(repo.full_name, entry);
       drawCount();
-      const {ok, data} = await addonsPost("github/branches", {server, host: repos.host, repository: repo.full_name});
+      const {ok, resp, data} = await addonsPost("github/branches", {server, host: repos.host, repository: repo.full_name});
       if (!picked.has(repo.full_name)) return;
-      if (!ok) { where.replaceChildren(Object.assign(document.createElement("span"), {className: "error small", textContent: data.error || data.detail || GH.refused})); return; }
+      if (!ok) { where.replaceChildren(Object.assign(document.createElement("span"), {className: "error small", textContent: omniaFailText(resp, data)})); return; }
       select.replaceChildren(...data.branches.map((b) => Object.assign(document.createElement("option"), {value: b, textContent: b, selected: b === data.chosen})));
       entry.repo.clone_url = data.clone_url || repo.clone_url;
       where.replaceChildren(select);
@@ -2847,8 +2843,8 @@ dialog.sd { --dialog-w: 560px; }
     async function load() {
       if (loaded) return;
       loaded = true;
-      const {ok, data} = await addonsPost("github/repositories", {server});
-      if (!ok) { from.hidden = false; showMode(); $("ag-state").textContent = ""; $("ag-error").textContent = data.error || data.detail || GH.refused; return; }
+      const {ok, resp, data} = await addonsPost("github/repositories", {server});
+      if (!ok) { from.hidden = false; showMode(); $("ag-state").textContent = ""; $("ag-error").textContent = omniaFailText(resp, data); return; }
       if (!data.tokens.length) { from.hidden = true; showMode(); $("addons-gh-none").hidden = false; return; }
       from.hidden = false; showMode();
       repos = data.repositories; repos.host = data.host;
@@ -2865,8 +2861,8 @@ dialog.sd { --dialog-w: 560px; }
       $("ag-error").textContent = ""; $("ag-add").disabled = true;
       const chosen = [...picked.values()].map((p) => ({url: p.repo.clone_url, branch: p.select.value, name: p.repo.full_name.split("/")[1]}));
       const body = chosen.length > 1 ? {server, repositories: chosen} : {server, ...chosen[0]};
-      const {ok, data} = await addonsPost("repositories/add", body);
-      if (!ok || !data.job) { $("ag-error").textContent = data.error || data.detail || GH.refused; drawCount(); return; }
+      const {ok, resp, data} = await addonsPost("repositories/add", body);
+      if (!ok || !data.job) { $("ag-error").textContent = omniaFailText(resp, data); drawCount(); return; }
       location.href = `{{ prefix }}/jobs/${data.job}`;
     });
     details.addEventListener("toggle", () => { if (details.open) load(); });
@@ -2900,7 +2896,7 @@ dialog.sd { --dialog-w: 560px; }
       document.getElementById("au-error").textContent = "";
       go.disabled = true;
       dialog.showModal();
-      const {ok, data: answer} = await addonsPost("repositories/branches", target);
+      const {ok, resp, data: answer} = await addonsPost("repositories/branches", target);
       document.getElementById("au-reading").hidden = true;
       if (!ok || !answer.branches) { document.getElementById("au-error").textContent = answer.error || answer.detail || T.unreadable; return; }
       data = answer;
@@ -2911,15 +2907,15 @@ dialog.sd { --dialog-w: 560px; }
     }));
     go.addEventListener("click", async () => {
       go.disabled = true;
-      const {ok, data: answer} = await addonsPost("repositories/update", {...target, branch: select.value});
-      if (!ok || !answer.job) { document.getElementById("au-error").textContent = answer.error || answer.detail || ADD.refused; go.disabled = false; return; }
+      const {ok, resp, data: answer} = await addonsPost("repositories/update", {...target, branch: select.value});
+      if (!ok || !answer.job) { document.getElementById("au-error").textContent = omniaFailText(resp, answer); go.disabled = false; return; }
       location.href = `{{ prefix }}/jobs/${answer.job}`;
     });
   })();
   document.querySelectorAll("[data-repo-remove]").forEach((b) => b.addEventListener("click", async () => {
     if (!await omniaAsk(ADD.removeQ.replace("{repo}", b.dataset.repoRemove), b, {danger: true})) return;
-    const {ok, data} = await addonsPost("repositories/remove", {server: {{ server.name | tojson }}, name: b.dataset.repoRemove});
-    if (!ok || !data.job) { omniaSay(data.error || data.detail || ADD.refused); return; }
+    const {ok, resp, data} = await addonsPost("repositories/remove", {server: {{ server.name | tojson }}, name: b.dataset.repoRemove});
+    if (!ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   }));
   document.getElementById("archive-now")?.addEventListener("click", async (event) => {
@@ -2928,7 +2924,7 @@ dialog.sd { --dialog-w: 560px; }
     const resp = await fetch(button.dataset.url, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: "{}"});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+    if (!resp.ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   });
   // recovery at a minute: its state, switched on, a staging at a minute
@@ -2973,7 +2969,7 @@ dialog.sd { --dialog-w: 560px; }
       const resp = await fetch(box.dataset.api + path, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                                         body: JSON.stringify(body || {})});
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+      if (!resp.ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
       location.href = `{{ prefix }}/jobs/${data.job}`;
     };
     const resp = await fetch(box.dataset.api).catch(() => null);
@@ -3063,7 +3059,7 @@ dialog.sd { --dialog-w: 560px; }
         const resp = await fetch(box.dataset.api + "/settings", {method: "POST", body: JSON.stringify({days: Number(days.value)}),
                                                                headers: {"Content-Type": "application/json", Accept: "application/json"}});
         const out = await resp.json().catch(() => ({}));
-        if (!resp.ok) { save.disabled = false; omniaSay(out.error || out.detail || T.refused); return; }
+        if (!resp.ok) { save.disabled = false; omniaSay(omniaFailText(resp, out)); return; }
         data.days = out.days;
         note.textContent = P.daysSaved.replace("{days}", out.days);
       });
@@ -3580,7 +3576,7 @@ dialog.sd { --dialog-w: 560px; }
       body: JSON.stringify({server: {{ server.name | tojson }}, role: {{ param_role | tojson }}, parameters,
                             debug: document.getElementById("op-debug").checked, ...(extra ? {extra} : {})})});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+    if (!resp.ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
     opLeaving = true;
     location.href = `{{ prefix }}/jobs/${data.job}`;
   });
@@ -3592,7 +3588,7 @@ dialog.sd { --dialog-w: 560px; }
     const resp = await fetch(box.dataset.url, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                                body: JSON.stringify({...changes, restart: true})});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+    if (!resp.ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   });
 
@@ -3671,7 +3667,7 @@ dialog.sd { --dialog-w: 560px; }
       headers: {"Content-Type": "application/json", Accept: "application/json"},
       body: JSON.stringify({file: f.file, ...(offsite ? {offsite: true} : {})})});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { omniaSay(data.error || data.detail || T.refused); return; }
+    if (!resp.ok) { omniaSay(omniaFailText(resp, data)); return; }
     // with the copy off site: a job (it says what it deleted, and where it stopped)
     if (data.job) { location.href = `{{ prefix }}/jobs/${data.job}`; return; }
     loadBackups();
@@ -3715,7 +3711,7 @@ dialog.sd { --dialog-w: 560px; }
               const r = await fetch(`${box.dataset.api}/remote-backups/fetch`, {method: "POST",
                 headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: f.file})});
               const d = await r.json().catch(() => ({}));
-              if (!r.ok || !d.job) { omniaSay(d.error || d.detail || T.refused); return; }
+              if (!r.ok || !d.job) { omniaSay(omniaFailText(r, d)); return; }
               location.href = `{{ prefix }}/jobs/${d.job}`;
             });
             cell.append(b);
@@ -3765,7 +3761,7 @@ dialog.sd { --dialog-w: 560px; }
             const resp = await fetch(`${box.dataset.api}/backups/verify`, {method: "POST",
               headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: f.file})});
             const data = await resp.json().catch(() => ({}));
-            if (!resp.ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+            if (!resp.ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
             location.href = `{{ prefix }}/jobs/${data.job}`;
           });
           cell.appendChild(vb);
@@ -3893,7 +3889,7 @@ dialog.sd { --dialog-w: 560px; }
       headers: {"Content-Type": "application/json", Accept: "application/json"},
       body: JSON.stringify({destination: event.target.value})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { note.textContent = data.error || data.detail || T.refused; loadBackupSchedule(box); return; }
+    if (!resp || !resp.ok) { note.textContent = omniaFailText(resp, data); loadBackupSchedule(box); return; }
     drawOffsite(data);
     note.textContent = T.offNext;
     loadBackupSchedule(box);
@@ -3909,7 +3905,7 @@ dialog.sd { --dialog-w: 560px; }
     const resp = await fetch(`${box.dataset.api}/remote-backups`).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
     body.removeAttribute("aria-busy");
-    if (!resp || !resp.ok) { body.textContent = data.error || data.detail || T.refused; body.className = "rl-body error"; return; }
+    if (!resp || !resp.ok) { body.textContent = omniaFailText(resp, data); body.className = "rl-body error"; return; }
     wrap.querySelector(".rl-name").textContent = data.destination.name ? `${data.destination.label} ${data.destination.name}` : T.offOfServer;
     wrap.querySelector(".rl-count").textContent = `(${data.files.length})`;
     body.className = "rl-body";
@@ -3931,7 +3927,7 @@ dialog.sd { --dialog-w: 560px; }
           const r = await fetch(`${box.dataset.api}/remote-backups/fetch`, {method: "POST",
             headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: f.name})});
           const d = await r.json().catch(() => ({}));
-          if (!r.ok || !d.job) { omniaSay(d.error || d.detail || T.refused); return; }
+          if (!r.ok || !d.job) { omniaSay(omniaFailText(r, d)); return; }
           location.href = `{{ prefix }}/jobs/${d.job}`;
         });
         cell.append(b);
@@ -3965,7 +3961,7 @@ dialog.sd { --dialog-w: 560px; }
     const resp = await fetch(`${box.dataset.api}/backup-schedule`, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body)});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { error.textContent = data.error || data.detail || T.refused; return; }
+    if (!resp.ok) { error.textContent = omniaFailText(resp, data); return; }
     drawBackupSchedule(data, true);
   }
 
@@ -3977,7 +3973,7 @@ dialog.sd { --dialog-w: 560px; }
     const resp = await fetch(url, {method: "POST", headers: {Accept: "application/json", "Content-Type": "application/json"},
                                    body: JSON.stringify(body || {})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok || !data.job) { error.textContent = data.error || data.detail || T.refused; return; }
+    if (!resp || !resp.ok || !data.job) { error.textContent = omniaFailText(resp, data); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   }
   // New staging (UX-008 §5.1): a dialog, asked once what the copy is and where it may go; nothing is posted before Create
@@ -4073,7 +4069,7 @@ dialog.sd { --dialog-w: 560px; }
       const resp = await fetch(api, {method: "POST", headers: {Accept: "application/json", "Content-Type": "application/json"},
                                      body: JSON.stringify(body)}).catch(() => null);
       const data = resp ? await resp.json().catch(() => ({})) : {};
-      if (!resp || !resp.ok || !data.job) { sdError.textContent = data.error || data.detail || T.refused; create.disabled = false; return; }
+      if (!resp || !resp.ok || !data.job) { sdError.textContent = omniaFailText(resp, data); create.disabled = false; return; }
       location.href = `{{ prefix }}/jobs/${data.job}`;
     });
   }
@@ -4093,7 +4089,7 @@ dialog.sd { --dialog-w: 560px; }
                taken: {{ _("already used: {why}") | tojson }}, twice: {{ _("twice in this dialog") | tojson }},
                own: {{ _("it is a name of this environment already") | tojson }},
                checking: {{ _("Checking…") | tojson }}, unread: {{ _("The addresses cannot be read now: try again in a moment.") | tojson }},
-               refused: {{ _("Refused") | tojson }}, nginx: {{ _("The other sites of this machine were not read ({error}): the job checks them.") | tojson }}};
+               nginx: {{ _("The other sites of this machine were not read ({error}): the job checks them.") | tojson }}};
     const api = {{ (prefix ~ "/api/servers/") | tojson }};
     const aliases = document.getElementById("addr-aliases"), redirects = document.getElementById("addr-redirects");
     const save = document.getElementById("addr-save"), error = document.getElementById("addr-error");
@@ -4305,7 +4301,7 @@ dialog.sd { --dialog-w: 560px; }
       const resp = await fetch(`${api}${env}/addresses/save`, {method: "POST", headers: {Accept: "application/json", "Content-Type": "application/json"},
                                                                 body: state()}).catch(() => null);
       const got = resp ? await resp.json().catch(() => ({})) : {};
-      if (!resp || !resp.ok) { error.textContent = got.error || got.detail || A.refused; save.disabled = false; return; }
+      if (!resp || !resp.ok) { error.textContent = omniaFailText(resp, got); save.disabled = false; return; }
       if (got.job) location.href = `{{ prefix }}/jobs/${got.job}`; else dialog.close();
     });
   })();
@@ -4341,7 +4337,7 @@ dialog.sd { --dialog-w: 560px; }
     const resp = await fetch(`{{ prefix }}/api/servers/${encodeURIComponent(target)}/stagings/refresh`, {method: "POST",
       headers: {Accept: "application/json", "Content-Type": "application/json"}, body: JSON.stringify({code})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok || !data.job) { error.textContent = data.error || data.detail || T.refused; go.disabled = false; return; }
+    if (!resp || !resp.ok || !data.job) { error.textContent = omniaFailText(resp, data); go.disabled = false; return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   });
   const deleteStaging = document.getElementById("staging-delete");
@@ -4480,7 +4476,7 @@ dialog.sd { --dialog-w: 560px; }
       data = await resp.json().catch(() => ({}));
     } catch (e) { data = {error: omniaErrorText(e)}; }
     buttons.forEach((b) => { b.disabled = false; });
-    if (!resp || !resp.ok) { state.textContent = M.inboxUnread.replace("{error}", data.error || data.detail || T.refused); return; }
+    if (!resp || !resp.ok) { state.textContent = M.inboxUnread.replace("{error}", omniaFailText(resp, data)); return; }
     drawInbox(data);
     const said = (data.said || []).join("\n");
     const head = fetchNow ? M.fetched.replace("{n}", data.fetched || 0)
@@ -4537,7 +4533,7 @@ dialog.sd { --dialog-w: 560px; }
       data = await resp.json().catch(() => ({}));
     } catch (e) { data = {error: omniaErrorText(e)}; }
     $("mw-send").disabled = false;
-    if (!resp || !resp.ok) { $("mw-error").textContent = data.error || data.detail || T.refused; return; }
+    if (!resp || !resp.ok) { $("mw-error").textContent = omniaFailText(resp, data); return; }
     writeDialog.close();
     mailDialog.close();
     omniaSay(M.sent.replace("{from}", message.from).replace("{to}", message.to));
@@ -4553,7 +4549,7 @@ dialog.sd { --dialog-w: 560px; }
     try {
       const resp = await fetch(`${mailBox.dataset.api}/${encodeURIComponent(id)}`, {headers: {Accept: "application/json"}});
       m = await resp.json().catch(() => ({}));
-      if (!resp.ok) { $("#mm-error").textContent = m.error || m.detail || T.refused; m = null; }
+      if (!resp.ok) { $("#mm-error").textContent = omniaFailText(resp, m); m = null; }
     } catch (e) { $("#mm-error").textContent = M.unread.replace("{error}", omniaErrorText(e)); }
     $("#mm-reading").hidden = true;
     mailOpen = m;
@@ -4591,7 +4587,7 @@ dialog.sd { --dialog-w: 560px; }
       const resp = await fetch(`${mailBox.dataset.api}/clear`, {method: "POST",
         headers: {Accept: "application/json", "Content-Type": "application/json"}, body: "{}"}).catch(() => null);
       const data = resp ? await resp.json().catch(() => ({})) : {};
-      if (!resp || !resp.ok) { error.textContent = data.error || data.detail || T.refused; return; }
+      if (!resp || !resp.ok) { error.textContent = omniaFailText(resp, data); return; }
       mailAll = false;
       loadMail();
     });

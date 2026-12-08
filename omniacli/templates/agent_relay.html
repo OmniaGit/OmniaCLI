@@ -65,7 +65,7 @@
 <script>
 (function () {
   const API = {{ (prefix ~ "/api/agent-relay") | tojson }};
-  const T = {refused: {{ _("Refused") | tojson }},
+  const T = {
              removeQ: {{ _("Stop publishing this machine's SSH through the relay? The central panel that reaches it through there loses it until it is published again.") | tojson }},
              removeGo: {{ _("Stop publishing") | tojson }}};
   const $ = (id) => document.getElementById(id), error = $("ar-error");
@@ -73,7 +73,7 @@
     const resp = await fetch(API + path, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                           body: JSON.stringify(body || {})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { error.textContent = data.error || data.detail || T.refused; error.hidden = false; return null; }
+    if (!resp || !resp.ok) { error.textContent = omniaFailText(resp, data); error.hidden = false; return null; }
     error.hidden = true;
     return data;
   }

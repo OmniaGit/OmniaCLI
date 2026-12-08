@@ -331,3 +331,19 @@ def test_review_server_boxes_and_restore():
     assert 'for (const b of group.querySelectorAll("[data-extra]")) b.remove();' in base
     assert "data-none=\"{{ _('Choose at least one server, or All the servers') }}\"" in template("_icons.html")
     assert "errorBox.textContent = e.message" not in template("_restore_dialog.html")
+
+
+# follow-up of SRV-07 / SRV-08 (Carlo, 08/12): a failed fetch with no message of the server said only «Rifiutato»; it
+# now says what omniaFailText (base.html) makes of the HTTP status, with what to do
+def test_a_refusal_with_no_message_says_what_to_do():
+    bare = re.compile(r"""\b\w+\.error \|\| \w+\.detail \|\| (?:[A-Za-z]+\.refused\b|\{\{ _\("Refused"\) \| tojson \}\})""")
+    for path in sorted(TEMPLATES.glob("*.html")):
+        text = path.read_text(encoding="utf-8")
+        assert not bare.search(text), f"{path.name}: a bare «Refused» after .error || .detail"
+        # a «refused» sentence of a script's texts nobody reads any more is not kept
+        for entry in re.finditer(r"""\brefused: \{\{ _\("(?:Refused|The \w+ was refused)\.?"\)""", text):
+            assert re.search(r"\b[A-Z]+\.refused\b", text.replace("F.refused", "")), f"{path.name}: refused: unused"
+    # the helper itself keeps the server's words first and handles no answer at all
+    base = template("base.html")
+    assert "window.omniaFailText = (resp, data) => {" in base and "data.error ||" in base
+    assert template("server.html").count("omniaFailText(") >= 20

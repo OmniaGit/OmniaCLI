@@ -64,7 +64,6 @@
 (function () {
   const API = "{{ prefix }}/api/machine/ssh-keys";
   const T = {
-    refused: {{ _("Refused") | tojson }},
     remove: {{ _("Remove…") | tojson }},
     removeTitle: {{ _("Takes this key out of the account: whoever has it can no longer log in with it") | tojson }},
     removeAsk: {{ _("Remove the key {name} ({fingerprint}) from {account}? Whoever has it can no longer log in as {account} with it. The other keys stay.") | tojson }},
@@ -98,7 +97,7 @@
     try {
       const resp = await fetch(url, Object.assign({headers: {Accept: "application/json", "Content-Type": "application/json"}}, init || {}));
       const answer = await resp.json().catch(() => ({}));
-      if (!resp.ok) return {error: answer.error || answer.detail || T.refused + " (" + resp.status + ")"};
+      if (!resp.ok) return {error: omniaFailText(resp, answer)};
       return answer;
     } catch (e) { return {error: e.message}; }
   }

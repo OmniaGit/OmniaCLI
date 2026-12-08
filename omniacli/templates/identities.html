@@ -185,7 +185,7 @@
 <script>
 (function () {
   const API = {{ (prefix ~ "/api/identities/" ~ link) | tojson }}, LINK = {{ link | tojson }};
-  const T = {refused: {{ _("Refused") | tojson }},
+  const T = {
              importQ: {{ _("Import the identities of {link} on this panel, with the same hashes and secrets? The machine is not changed.", link=link) | tojson }},
              deleteQ: {{ _("Delete on this panel what was imported from {link}? The machine and its people are not touched.", link=link) | tojson }},
              homeOnQ: {{ _("Serve the people of {link}'s workspaces on this panel? They log in here with the same password and app; the machine is told.", link=link) | tojson }},
@@ -202,7 +202,7 @@
       const resp = await fetch(API + path, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                             body: JSON.stringify(Object.assign({confirm: LINK}, more || {}))});
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) { error.textContent = data.error || data.detail || T.refused; error.hidden = false; return; }
+      if (!resp.ok) { error.textContent = omniaFailText(resp, data); error.hidden = false; return; }
       if (then && then(data)) return;
       window.location.reload();
     } finally { button.disabled = false; }

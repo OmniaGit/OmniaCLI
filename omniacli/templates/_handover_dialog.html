@@ -105,7 +105,7 @@
     askGoTitle: {{ _("Makes the code of the handover: here nothing stops") | tojson }},
     askGoRestart: {{ _("Makes the code of the handover; the database of {names} restarts once now, for a few seconds") | tojson }},
     codeText: {{ _("Send it to the customer as a password. Whoever has it can copy the data of {ws} until {expires}. Lost? Redo the code: the one of before stops being valid.") | tojson }},
-    copied: {{ _("Copied") | tojson }}, refused: {{ _("The handover was refused.") | tojson }},
+    copied: {{ _("Copied") | tojson }},
     seconds: {{ _("{n} seconds") | tojson }}, minutes: {{ _("{n} minutes") | tojson }}, minute: {{ _("1 minute") | tojson }},
     notPassed: [
       {{ _("Stagings: a staging is made again from its production in a minute, on the customer's machine.") | tojson }},
@@ -189,7 +189,7 @@
     const resp = await fetch(API, {headers: {Accept: "application/json"}}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
     if (mine !== asked) return;
-    draw(resp && resp.ok ? got : {error: got.error || got.detail || T.refused});
+    draw(resp && resp.ok ? got : {error: omniaFailText(resp, got)});
     show(1);
   }
   of("handover-open").addEventListener("click", open);
@@ -209,7 +209,7 @@
       body: JSON.stringify({confirm: WS, instances: chosen().map((r) => r.server)})}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
     b.disabled = false;
-    if (!resp || !resp.ok) { of("hv-error").textContent = got.error || got.detail || T.refused; return; }
+    if (!resp || !resp.ok) { of("hv-error").textContent = omniaFailText(resp, got); return; }
     of("hv-code").value = got.code;
     of("hv-code-text").textContent = fill(T.codeText, {ws: WS, expires: day((got.handover || {}).expires)});
     show(3);

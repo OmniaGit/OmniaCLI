@@ -124,7 +124,6 @@
     choose: {{ _("Choose a machine first") | tojson }}, there: {{ _(" there") | tojson }},
     install: {{ _(" missing there: Prepare installs it") | tojson }},
     seconds: {{ _("{n} seconds") | tojson }}, minutes: {{ _("{n} minutes") | tojson }}, minute: {{ _("1 minute") | tojson }},
-    refused: {{ _("The move was refused.") | tojson }},
     completeAsk: {{ _("{name} stops for about {n} seconds, with the maintenance page, then starts again on {machine}. Here it stays stopped until {until}. Write its name to complete.") | tojson }},
     completeGo: {{ _("Complete the move") | tojson }},
     completeGoTitle: {{ _("Stops the instance here and starts it on the other machine") | tojson }},
@@ -154,7 +153,7 @@
     const resp = await fetch(url, {method: "POST", headers: {Accept: "application/json", "Content-Type": "application/json"},
       body: JSON.stringify(body || {})}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
-    return resp && resp.ok ? got : {error: got.error || got.detail || T.refused};
+    return resp && resp.ok ? got : {error: omniaFailText(resp, got)};
   }
   const toJob = (got) => { if (got.job) location.href = `${PREFIX}/jobs/${got.job}`; };
 
@@ -297,7 +296,7 @@
     const resp = await fetch(API, {headers: {Accept: "application/json"}}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
     if (mine !== asked) return;
-    draw(resp && resp.ok ? got : {error: got.error || got.detail || T.refused});
+    draw(resp && resp.ok ? got : {error: omniaFailText(resp, got)});
   }
   document.getElementById("move-open")?.addEventListener("click", open);
   of("mv-list").addEventListener("change", plan);

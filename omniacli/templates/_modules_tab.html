@@ -181,7 +181,6 @@ dialog.mods-dialog { --dialog-w: 960px; }
     goStaging: {{ _("Install in the staging") | tojson }},
     backupNote: {{ _("In the production of {server}: a backup first, then {name} is installed and production restarts; who is connected loses the connection for a few seconds.") | tojson }},
     busy: {{ _("A job is working on {name}: try again when it ends.") | tojson }},
-    refused: {{ _("Refused") | tojson }},
   };
   const fill = (text, values) => text.replace(/\{(\w+)\}/g, (all, k) => (k in values ? values[k] : all));
   const $ = (id) => document.getElementById(id);
@@ -190,7 +189,7 @@ dialog.mods-dialog { --dialog-w: 960px; }
   async function modsGet(url, signal) {
     const resp = await fetch(url, {headers: {Accept: "application/json"}, signal});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || data.detail || resp.status);
+    if (!resp.ok) throw new Error(omniaFailText(resp, data));
     return data;
   }
   const modsCount = (n) => Number(n).toLocaleString(document.documentElement.lang || undefined);
@@ -385,7 +384,7 @@ dialog.mods-dialog { --dialog-w: 960px; }
     if (!resp.ok || !data.job) {
       modsStep("plan");
       $("mods-go").disabled = false;
-      $("mods-error").textContent = data.error || data.detail || M.refused;
+      $("mods-error").textContent = omniaFailText(resp, data);
       return;
     }
     location.href = head.dataset.jobs + data.job;
@@ -404,7 +403,7 @@ dialog.mods-dialog { --dialog-w: 960px; }
     const resp = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                    body: JSON.stringify(body)});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || data.detail || M.refused);
+    if (!resp.ok) throw new Error(omniaFailText(resp, data));
     return data;
   }
   async function modsRefresh(source, errorBox) {
