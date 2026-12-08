@@ -1233,6 +1233,8 @@ window.omniaMarked = (name, text, className = "") => {
     if (said) return String(said);
     const status = resp && typeof resp.status === "number" ? resp.status : 0;
     if (!status) return F.network;
+    // an answer the server gave as OK but without what the page asked (a job, a plan): not «refused (HTTP 200)»
+    if (resp.ok) return F.server;
     return {401: F.login, 403: F.role, 404: F.gone, 409: F.busy, 413: F.big}[status]
       || (status >= 500 ? F.server : F.refused.replace("{status}", status));
   };

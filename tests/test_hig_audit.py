@@ -347,3 +347,12 @@ def test_a_refusal_with_no_message_says_what_to_do():
     base = template("base.html")
     assert "window.omniaFailText = (resp, data) => {" in base and "data.error ||" in base
     assert template("server.html").count("omniaFailText(") >= 20
+
+
+def test_an_ok_answer_without_what_was_asked_is_not_said_refused():
+    """Review of 08/12/2026: a 200 without the job or plan the page waited for said «refused (HTTP 200)»;
+    the list of uploaded modules wrote an undeclared global resp."""
+    base = template("base.html")
+    assert "if (resp.ok) return F.server;" in base
+    assert base.index("if (resp.ok) return F.server;") < base.index("F.refused.replace")
+    assert "      const resp = await fetch(`${api}/modules/uploaded`" in template("_module_upload.html")

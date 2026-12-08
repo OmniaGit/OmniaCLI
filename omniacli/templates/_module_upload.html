@@ -136,7 +136,7 @@
     loaded = true;
     let data;
     try {
-      resp = await fetch(`${api}/modules/uploaded`, {headers: {Accept: "application/json"}});
+      const resp = await fetch(`${api}/modules/uploaded`, {headers: {Accept: "application/json"}});
       data = await resp.json();
       if (!resp.ok) return;
     } catch (e) { return; }
