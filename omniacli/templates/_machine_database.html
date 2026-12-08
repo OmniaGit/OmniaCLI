@@ -769,7 +769,7 @@
     try {
       const resp = await fetch(url, Object.assign({headers: {Accept: "application/json", "Content-Type": "application/json"}}, init || {}));
       const answer = await resp.json().catch(() => ({}));
-      if (!resp.ok) return {error: answer.error || answer.detail || T.refused + " (" + resp.status + ")"};
+      if (!resp.ok) return {error: omniaFailText(resp, answer)};
       return answer;
     } catch (e) { return {error: e.message}; }
   }

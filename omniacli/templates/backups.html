@@ -630,7 +630,7 @@
     const resp = await fetch(`${r.base}/api/servers/${encodeURIComponent(r.server)}/${r.role}/remote-backups/fetch`, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({file: r.file})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+    if (!resp || !resp.ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
     location.href = `${r.base}/jobs/${encodeURIComponent(data.job)}`;
   }
 
@@ -664,9 +664,9 @@
     })];
   }
   // what this panel answered of the machines: each one asked keeps its answer, the others what was said before
-  function tookTargets(data) {
+  function tookTargets(resp, data) {
     const r = chosen, said = data.targets || MACHINES.filter((m) => m.link && m.link !== r.machine.link)
-      .map((m) => ({name: m.link, why: data.error || data.detail || T.refused}));
+      .map((m) => ({name: m.link, why: omniaFailText(resp, data)}));
     targets = [...(targets || []).filter((t) => !said.some((x) => x.name === t.name)), ...said];
     drawServers(serverSel.value || data.target);
   }
@@ -676,7 +676,7 @@
     const query = new URLSearchParams({link: r.machine.link, destination: copyOf(r), server: r.server, role: r.role || "production", file: r.file});
     const resp = await fetch(`/api/offsite-restore?${query}`, {headers: {Accept: "application/json"}}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (chosen === r) tookTargets({...data, target: ""});
+    if (chosen === r) tookTargets(resp, {...data, target: ""});
   }
   function drawServers(keep) {
     const r = chosen, choices = serverChoices(r);
@@ -773,17 +773,17 @@
     const data = resp ? await resp.json().catch(() => ({})) : {};
     if (mine !== asking) return;
     if (!resp || !resp.ok) {
-      if (off) { tookTargets(data); ways(); }
+      if (off) { tookTargets(resp, data); ways(); }
       planBox.hidden = true;
-      fbError.textContent = data.error || data.detail || T.refused;
+      fbError.textContent = omniaFailText(resp, data);
       ready(); return;
     }
     fbError.textContent = "";
     if (off) {
       // the machines it may go to, each with why not; the plan of the one chosen (the first that can hold it)
-      tookTargets(data);
+      tookTargets(resp, data);
       ways();
-      if (!data.plan) { planBox.hidden = true; fbError.textContent = data.error || T.refused; ready(); return; }
+      if (!data.plan) { planBox.hidden = true; fbError.textContent = omniaFailText(resp, data); ready(); return; }
       plan = {...data.plan, arrives: fill(T.planArrives, {dest: copyOf(chosen), size: sizeText(data.size), server: serverSel.value})};
     } else {
       plan = data;
@@ -905,7 +905,7 @@
           target: serverSel.value, workspace: wsSelect.value, name: nameField.value.trim(), neutralize: neutralize.checked,
           add_repositories: !!(addRepos && addRepos.checked), allow_missing: !!(allowMissing && allowMissing.checked)})}).catch(() => null);
       const data = resp ? await resp.json().catch(() => ({})) : {};
-      if (!resp || !resp.ok || !data.url) { fbError.textContent = data.error || data.detail || T.refused; ready(); return; }
+      if (!resp || !resp.ok || !data.url) { fbError.textContent = omniaFailText(resp, data); ready(); return; }
       location.href = data.url;
       return;
     }
@@ -924,7 +924,7 @@
     const resp = await fetch(url, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body)}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok || !data.job) { fbError.textContent = data.error || data.detail || T.refused; ready(); return; }
+    if (!resp || !resp.ok || !data.job) { fbError.textContent = omniaFailText(resp, data); ready(); return; }
     location.href = `${r.base}/jobs/${encodeURIComponent(data.job)}`;
   });
 
@@ -1006,7 +1006,7 @@
     const where = async () => {
       const resp = await fetch(`${url}?${query}`, {headers: {Accept: "application/json"}, signal});
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(data.error || data.detail || T.refused);
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       return data.received || 0;
     };
     let offset = await where(), tries = 0;
@@ -1026,7 +1026,7 @@
         continue;
       }
       if (resp.status === 409 && typeof data.received === "number") { offset = data.received; continue; }
-      if (!resp.ok) throw new Error(data.error || data.detail || T.refused);
+      if (!resp.ok) throw new Error(omniaFailText(resp, data));
       tries = 0;
       if (data.file) return data;
       offset = data.received;

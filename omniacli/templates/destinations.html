@@ -118,7 +118,6 @@
   const T = {edit: {{ _("Edit {name}") | tojson }},
              deleteQ: {{ _("Delete the destination {name}? The copies already there stay there.") | tojson }},
              trying: {{ _("Trying…") | tojson }}, kept: {{ _("set: empty keeps it") | tojson }},
-             refused: {{ _("Refused") | tojson }},
              dfTitle: {{ _("{name} as the default destination") | tojson }},
              dfFollow: {{ _("Productions that follow the default: {count}. From their next backup they copy to {name}.") | tojson }},
              dfChosen: {{ _("Productions that chose another destination: {count}. They do not change.") | tojson }},
@@ -130,7 +129,7 @@
   async function post(path, body) {
     const resp = await fetch(`${API}/${path}`, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                                 body: JSON.stringify(body)});
-    return {ok: resp.ok, data: await resp.json().catch(() => ({}))};
+    return {ok: resp.ok, resp, data: await resp.json().catch(() => ({}))};
   }
   function drawSettings(kind, row) {
     const box = document.getElementById("d-settings");
@@ -196,16 +195,16 @@
     document.getElementById("df-cancel").addEventListener("click", () => dfDialog.close());
     document.getElementById("df-saved").addEventListener("change", dfReady);
     document.getElementById("df-show").addEventListener("click", async (event) => {
-      const {ok, data} = await post("key", {name: dfName});
-      if (!ok) { document.getElementById("df-error").textContent = data.error || data.detail || T.refused; return; }
+      const {ok, resp, data} = await post("key", {name: dfName});
+      if (!ok) { document.getElementById("df-error").textContent = omniaFailText(resp, data); return; }
       const text = document.getElementById("df-key-text");
       text.textContent = data.key; text.hidden = false;
       event.target.disabled = true; document.getElementById("df-saved").disabled = false;
     });
     document.getElementById("df-form").addEventListener("submit", async (event) => {
       event.preventDefault();
-      const {ok, data} = await post("default", {destination: dfName, key_saved: document.getElementById("df-saved").checked});
-      if (!ok) { document.getElementById("df-error").textContent = data.error || data.detail || T.refused; return; }
+      const {ok, resp, data} = await post("default", {destination: dfName, key_saved: document.getElementById("df-saved").checked});
+      if (!ok) { document.getElementById("df-error").textContent = omniaFailText(resp, data); return; }
       dfDialog.close();
       location.reload();
     });
@@ -220,15 +219,15 @@
     const body = {name: document.getElementById("d-name").value.trim(), kind: document.getElementById("d-kind").value,
                   path: document.getElementById("d-path").value.trim(), settings, new: !editing};
     if (!editing && document.getElementById("d-key").value.trim()) body.key = document.getElementById("d-key").value.trim();
-    const {ok, data} = await post("save", body);
-    if (!ok) { document.getElementById("d-error").textContent = data.error || data.detail || T.refused; return; }
+    const {ok, resp, data} = await post("save", body);
+    if (!ok) { document.getElementById("d-error").textContent = omniaFailText(resp, data); return; }
     dialog.close();
     if (data.new_key) { sessionStorage.setItem("omniacli-new-destination", body.name); }
     location.reload();
   });
   async function showKey(name) {
-    const {ok, data} = await post("key", {name});
-    if (!ok) { error.textContent = data.error || data.detail || T.refused; error.hidden = false; return; }
+    const {ok, resp, data} = await post("key", {name});
+    if (!ok) { error.textContent = omniaFailText(resp, data); error.hidden = false; return; }
     document.getElementById("key-name").textContent = name;
     document.getElementById("key-text").textContent = data.key;
     document.getElementById("key-box").hidden = false;
@@ -246,21 +245,21 @@
     tr.querySelector("[data-undefault]")?.addEventListener("click", async (event) => {
       if (!await omniaAsk(fill(T.undefaultQ, {name, count: PROD.following ?? 0}), T.undefaultGo,
                           {danger: true, goTitle: event.target.title})) return;
-      const {ok, data} = await post("default", {destination: ""});
-      if (!ok) { error.textContent = data.error || data.detail || T.refused; error.hidden = false; return; }
+      const {ok, resp, data} = await post("default", {destination: ""});
+      if (!ok) { error.textContent = omniaFailText(resp, data); error.hidden = false; return; }
       location.reload();
     });
     tr.querySelector("[data-check]")?.addEventListener("click", async (event) => {
       event.target.disabled = true; result.textContent = T.trying; result.className = "muted dest-result";
-      const {ok, data} = await post("check", {name});
+      const {ok, resp, data} = await post("check", {name});
       event.target.disabled = false;
-      result.replaceChildren(...(ok ? [omniaIcon("circle-check"), " ", data.message] : [data.error || data.detail || T.refused]));
+      result.replaceChildren(...(ok ? [omniaIcon("circle-check"), " ", data.message] : [omniaFailText(resp, data)]));
       result.className = (ok ? "status success" : "error") + " dest-result";
     });
     tr.querySelector("[data-delete]")?.addEventListener("click", async () => {
       if (!await omniaAsk(T.deleteQ.replace("{name}", name), {{ _("Delete") | tojson }}, {danger: true})) return;
-      const {ok, data} = await post("delete", {name});
-      if (!ok) { error.textContent = data.error || data.detail || T.refused; error.hidden = false; return; }
+      const {ok, resp, data} = await post("delete", {name});
+      if (!ok) { error.textContent = omniaFailText(resp, data); error.hidden = false; return; }
       location.reload();
     });
   }

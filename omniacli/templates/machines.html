@@ -319,7 +319,7 @@
     unreachable: {{ _("Its OmniaCLI does not answer through the link") | tojson }}, linkOk: {{ _("The link answers") | tojson }},
     servers: {{ _("servers") | tojson }}, server: {{ _("server") | tojson }}, online: {{ _("online") | tojson }}, preparingN: {{ _("being prepared") | tojson }},
     next: {{ _("Next") | tojson }}, add: {{ _("Add the server") | tojson }}, connecting: {{ _("Connecting…") | tojson }},
-    cancel: {{ _("Cancel") | tojson }}, back: {{ _("Back") | tojson }}, refused: {{ _("Refused") | tojson }},
+    cancel: {{ _("Cancel") | tojson }}, back: {{ _("Back") | tojson }},
     cancelTitle: {{ _("Closes without changing anything") | tojson }}, backTitle: {{ _("Goes back to the first step; what you wrote stays") | tojson }},
     nextTitle: {{ _("Goes to the second step: the address of the server. Nothing is done on the server yet.") | tojson }},
     addTitle: {{ _("Connects to the server over ssh and starts the job that installs what is written above and links it here. It does not ask again.") | tojson }},
@@ -803,7 +803,7 @@
     const resp = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                    body: JSON.stringify(body || {})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
-    return {ok: !!resp && resp.ok && data.ok !== false, data};
+    return {ok: !!resp && resp.ok && data.ok !== false, resp, data};
   }
   async function testLink(card, button) {
     const {data} = await post(`${PREFIX}/api/links/${encodeURIComponent(card.name)}/test`);
@@ -949,12 +949,12 @@
     if (!value("m-host")) { error.textContent = T.addressFirst; field("m-host").focus(); return; }
     error.textContent = "";
     next.disabled = true; back.disabled = true; next.textContent = T.connecting;
-    const {ok, data} = await post(`${PREFIX}/api/machines/add`, {
+    const {ok, resp, data} = await post(`${PREFIX}/api/machines/add`, {
       name: value("m-name"), host: value("m-host"), port: Number(value("m-port")) || 22, user: value("m-user") || "root",
       host_key: value("m-host-key"), package_url: value("m-package"), firewall: field("m-firewall").checked,
       kind: kind()});
     next.disabled = false; back.disabled = false; next.textContent = T.add;
-    if (!ok || !data.job) { error.textContent = data.error || data.detail || T.refused; return; }
+    if (!ok || !data.job) { error.textContent = omniaFailText(resp, data); return; }
     dialog.close();
     await refresh();
   });

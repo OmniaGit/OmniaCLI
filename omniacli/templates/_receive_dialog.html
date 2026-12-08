@@ -61,7 +61,6 @@
     taken: {{ _("This machine has a workspace {ws} already: it arrives as {name}.") | tojson }},
     reached: {{ _("Reached from outside on the ports 80 and 443: no. It is needed for the names and the certificates. The copy is made the same; before the switch it is checked again.") | tojson }},
     reachedOk: {{ _("Reached from outside on the ports 80 and 443: yes.") | tojson }},
-    refused: {{ _("Refused.") | tojson }},
   };
   const lang = document.documentElement.lang || "en";
   const num = (n, d = 1) => Number(n || 0).toLocaleString(lang, {maximumFractionDigits: d});
@@ -88,7 +87,7 @@
       body: JSON.stringify({code})}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
     if (mine !== asked) return;
-    if (!resp || !resp.ok) { of("rv-said").textContent = got.error || got.detail || T.refused; of("rv-said").className = "rv-said rv-bad"; return; }
+    if (!resp || !resp.ok) { of("rv-said").textContent = omniaFailText(resp, got); of("rv-said").className = "rv-said rv-bad"; return; }
     data = got;
     of("rv-said").className = "rv-said";
     of("rv-said").textContent = fill(T.from, {provider: got.provider, ws: (got.workspace || {}).name, expires: day(got.expires)}) + (got.resume ? " " + T.resume : "");
@@ -135,7 +134,7 @@
     const resp = await fetch(`${PREFIX}/api/handover/receive`, {method: "POST", headers: {Accept: "application/json", "Content-Type": "application/json"},
       body: JSON.stringify({code: of("rv-code").value.trim(), name: (data.checks || {}).name, disk_gb: Number(of("rv-disk").value || 0)})}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { b.disabled = false; of("rv-error").textContent = got.error || got.detail || T.refused; return; }
+    if (!resp || !resp.ok) { b.disabled = false; of("rv-error").textContent = omniaFailText(resp, got); return; }
     location.href = `${PREFIX}/jobs/${got.job}`;
   });
 })();

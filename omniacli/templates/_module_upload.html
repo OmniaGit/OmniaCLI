@@ -136,7 +136,7 @@
     loaded = true;
     let data;
     try {
-      const resp = await fetch(`${api}/modules/uploaded`, {headers: {Accept: "application/json"}});
+      resp = await fetch(`${api}/modules/uploaded`, {headers: {Accept: "application/json"}});
       data = await resp.json();
       if (!resp.ok) return;
     } catch (e) { return; }
@@ -240,14 +240,14 @@
     const role = $("mu-then").value;
     const body = {replace: $("mu-replace-input").value, install: role};
     if (role === "production" && !checked.staging) body.confirm = true;
-    let data = {}, ok = false;
+    let data = {}, ok = false, resp = null;
     try {
-      const resp = await fetch(`${api}/modules/upload/${encodeURIComponent(checked.id)}/apply`, {method: "POST",
+      resp = await fetch(`${api}/modules/upload/${encodeURIComponent(checked.id)}/apply`, {method: "POST",
         headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body)});
       data = await resp.json().catch(() => ({}));
       ok = resp.ok && data.job;
     } catch (e) { data = {error: e.message}; }
-    if (!ok) { $("mu-error").textContent = data.error || data.detail || U.refused; allowGo(); return; }
+    if (!ok) { $("mu-error").textContent = omniaFailText(resp, data); allowGo(); return; }
     location.href = box.dataset.jobs + data.job;
   }
   // --- Make a repository on GitHub…
@@ -257,7 +257,7 @@
     const resp = await fetch(`${api}/modules/github/check`, {method: "POST",
       headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body)});
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || data.detail || U.refused);
+    if (!resp.ok) throw new Error(omniaFailText(resp, data));
     return data;
   }
   function ghOwners() {
@@ -315,14 +315,14 @@
     $("mu-gh-error").textContent = "";
     const body = {module: gh.module, host: $("mu-gh-host").value, owner: $("mu-gh-owner").value,
                   name: $("mu-gh-name").value.trim(), private: $("mu-gh-private").checked, follow: $("mu-gh-follow").checked};
-    let data = {}, ok = false;
+    let data = {}, ok = false, resp = null;
     try {
-      const resp = await fetch(`${api}/modules/github/create`, {method: "POST",
+      resp = await fetch(`${api}/modules/github/create`, {method: "POST",
         headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(body)});
       data = await resp.json().catch(() => ({}));
       ok = resp.ok && data.job;
     } catch (e) { data = {error: e.message}; }
-    if (!ok) { $("mu-gh-error").textContent = data.error || data.detail || U.refused; ghAllow(); return; }
+    if (!ok) { $("mu-gh-error").textContent = omniaFailText(resp, data); ghAllow(); return; }
     location.href = box.dataset.jobs + data.job;
   }
   $("mu-gh-host").addEventListener("change", () => { ghOwners(); ghCheck(); });

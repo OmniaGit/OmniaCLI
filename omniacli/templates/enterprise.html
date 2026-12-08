@@ -74,7 +74,7 @@
 <script>
 (function () {
   const API = {{ (prefix ~ "/api/enterprise") | tojson }};
-  const T = {testing: {{ _("Reading the repository…") | tojson }}, refused: {{ _("Refused") | tojson }},
+  const T = {testing: {{ _("Reading the repository…") | tojson }},
              saved: {{ _("Saved.") | tojson }},
              found: {{ _("{count} branches; versions: {versions}") | tojson }}, none: {{ _("no version branch") | tojson }},
              fetchQ: {{ _("Fetch Odoo Enterprise {series}? Its last commit is downloaded and copied for the instances of this version.") | tojson }},
@@ -94,20 +94,20 @@
   async function post(path, body) {
     const resp = await fetch(`${API}/${path}`, {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"},
                                                 body: JSON.stringify(body)});
-    return {ok: resp.ok, data: await resp.json().catch(() => ({}))};
+    return {ok: resp.ok, resp, data: await resp.json().catch(() => ({}))};
   }
   async function job(path, body, question) {
     if (!await omniaAsk(question, T.fetchGo)) return;
-    const {ok, data} = await post(path, body);
-    if (!ok || !data.job) { omniaSay(data.error || data.detail || T.refused); return; }
+    const {ok, resp, data} = await post(path, body);
+    if (!ok || !data.job) { omniaSay(omniaFailText(resp, data)); return; }
     location.href = `{{ prefix }}/jobs/${data.job}`;
   }
   document.getElementById("ent-makekey")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
-    const {ok, data} = await post("key", {});
+    const {ok, resp, data} = await post("key", {});
     button.disabled = false;
-    if (!ok) { error.textContent = data.error || data.detail || T.refused; return; }
+    if (!ok) { error.textContent = omniaFailText(resp, data); return; }
     const key = document.getElementById("ent-key");
     key.textContent = data.public_key; key.hidden = false;
     document.getElementById("ent-nokey")?.remove();
@@ -116,9 +116,9 @@
   document.getElementById("ent-test").addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true; error.textContent = ""; result.className = "ent-result muted"; result.textContent = T.testing;
-    const {ok, data} = await post("test", form());
+    const {ok, resp, data} = await post("test", form());
     button.disabled = false;
-    if (!ok) { result.className = "ent-result error"; result.textContent = data.error || data.detail || T.refused; return; }
+    if (!ok) { result.className = "ent-result error"; result.textContent = omniaFailText(resp, data); return; }
     result.className = "ent-result status success";
     result.replaceChildren(omniaIcon("circle-check"), " ", T.found.replace("{count}", data.branches).replace("{versions}", data.versions.join(", ") || T.none));
     const select = document.getElementById("ent-series");
@@ -130,9 +130,9 @@
   document.getElementById("ent-save").addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true; error.textContent = "";
-    const {ok, data} = await post("save", form());
+    const {ok, resp, data} = await post("save", form());
     button.disabled = false;
-    if (!ok) { error.textContent = data.error || data.detail || T.refused; return; }
+    if (!ok) { error.textContent = omniaFailText(resp, data); return; }
     result.className = "ent-result status success"; result.textContent = T.saved;
     document.getElementById("ent-token").value = "";
   });

@@ -109,7 +109,7 @@
     deleteGo: {{ _("Delete the copy now") | tojson }},
     relightAsk: {{ _("{ws} starts here again as it was on {when}: what the customer wrote after that on its machine is not here. Its names come back here only where their DNS leads here; its tokens stay revoked; the customer is not told. The copy is then this machine's again, and is not deleted.") | tojson }},
     relightGo: {{ _("Light the copy again") | tojson }},
-    copied: {{ _("Copied") | tojson }}, refused: {{ _("Refused.") | tojson }},
+    copied: {{ _("Copied") | tojson }},
   };
   const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_m, k) => (values[k] === undefined ? `{${k}}` : String(values[k])));
   // a moment of the other machine (with its offset) in the reader's clock, dd/mm/yyyy hh:mm
@@ -119,7 +119,7 @@
   async function post(url) {
     const resp = await fetch(url, {method: "POST", headers: {Accept: "application/json", "Content-Type": "application/json"}, body: "{}"}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
-    return resp && resp.ok ? got : {error: got.error || got.detail || T.refused};
+    return resp && resp.ok ? got : {error: omniaFailText(resp, got)};
   }
   const base = `${PREFIX}/api/workspaces/${encodeURIComponent(WS)}/handover`;
   document.getElementById("handover-cancel")?.addEventListener("click", async (event) => {
@@ -146,7 +146,7 @@
     const resp = await fetch(`${base}/relight`, {method: "POST", headers: {Accept: "application/json", "Content-Type": "application/json"},
       body: JSON.stringify({confirm: WS})}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { b.disabled = false; say(got.error || got.detail || T.refused); return; }
+    if (!resp || !resp.ok) { b.disabled = false; say(omniaFailText(resp, got)); return; }
     omniaOpen(omniaJobPage(got.job, PREFIX));
   });
   document.getElementById("handover-redo")?.addEventListener("click", async (event) => {
@@ -190,7 +190,7 @@
     const resp = await fetch(`${reception}/switch`, {method: "POST", headers: {Accept: "application/json", "Content-Type": "application/json"},
       body: JSON.stringify({confirm: d.workspace})}).catch(() => null);
     const got = resp ? await resp.json().catch(() => ({})) : {};
-    if (!resp || !resp.ok) { b.disabled = false; say(got.error || got.detail || T.refused); return; }
+    if (!resp || !resp.ok) { b.disabled = false; say(omniaFailText(resp, got)); return; }
     omniaOpen(omniaJobPage(got.job, PREFIX));
   });
   document.getElementById("reception-cancel")?.addEventListener("click", async (event) => {

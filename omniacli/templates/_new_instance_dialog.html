@@ -129,7 +129,7 @@
   // the machine the instance is made on: this one, or a link's through it
   let base = PREFIX, asked = null;
   const T = {creating: {{ _("Creating…") | tojson }}, create: {{ _("Create the instance") | tojson }},
-             refused: {{ _("Refused") | tojson }}, none: {{ _("No server can make a new instance now: see why beside each") | tojson }},
+             none: {{ _("No server can make a new instance now: see why beside each") | tojson }},
              community: {{ _("Community") | tojson }}, copied: {{ _("Copied") | tojson }},
              dns: {{ _("Its DNS name: create an A record with the value {address}, ports 80 and 443 open; it answers there with HTTPS. Empty: added later.") | tojson }},
              short: {{ _("The admin's password is 8 characters at least") | tojson }},
@@ -336,7 +336,7 @@
                             ...(dbBox.hidden ? {} : {database: dbMachine.checked ? "machine" : "dedicated"})})}).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
     create.textContent = T.create; ready();
-    if (!resp || !resp.ok || !data.job) { error.textContent = data.error || data.detail || T.refused; return; }
+    if (!resp || !resp.ok || !data.job) { error.textContent = omniaFailText(resp, data); return; }
     omniaOpen(omniaJobPage(data.job, base));
   });
 })();
