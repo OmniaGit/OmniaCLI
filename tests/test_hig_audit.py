@@ -356,3 +356,15 @@ def test_an_ok_answer_without_what_was_asked_is_not_said_refused():
     assert "if (resp.ok) return F.server;" in base
     assert base.index("if (resp.ok) return F.server;") < base.index("F.refused.replace")
     assert "      const resp = await fetch(`${api}/modules/uploaded`" in template("_module_upload.html")
+
+
+def test_a_failed_upload_keeps_its_words_and_says_a_lost_connection():
+    """lab1, 08/12/2026: with the connection lost, «Carica un backup» showed nothing: upReady() in the finally
+    cleared the error just written, and the browser's «Failed to fetch» was not words for a person. With one
+    machine only, the empty box of the hidden Server row shifted every field of the grid."""
+    page = template("backups.html")
+    assert "function upReady(keepError = false)" in page
+    assert 'else if (!upAbort && !keepError) upError.textContent = "";' in page
+    assert "upReady(true);" in page
+    assert "e instanceof TypeError ? omniaFailText(null, null)" in page
+    assert '$("up-machine-label").hidden = upMachine.parentElement.hidden = upTargets.length < 2;' in page

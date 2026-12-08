@@ -958,13 +958,13 @@
       : places.server ? fill(T.upNoDefault, {days, server: places.server}) : fill(T.upNoDefaultHidden, {days});
     upReady();
   }
-  function upReady() {
+  function upReady(keepError = false) {
     const t = upTarget(), file = upFile.files[0];
     let off = !t || !t.places || !upWs.value || !file || !!upAbort;
     if (file && t && t.places) {
       if (file.size > t.places.max_size) { upError.textContent = fill(T.upTooBig, {size: sizeText(file.size), max: Math.round(t.places.max_size / 2 ** 30)}); off = true; }
       else if (t.places.free !== null && file.size > t.places.free) { upError.textContent = fill(T.upNoRoom, {size: sizeText(file.size), free: sizeText(t.places.free)}); off = true; }
-      else if (!upAbort) upError.textContent = "";
+      else if (!upAbort && !keepError) upError.textContent = "";
     }
     upSend.disabled = off;
   }
@@ -987,7 +987,8 @@
       upMachine.value = String(first);
     }
     // one machine only: no Server field, nor its hint (a workspace's admin read it alone above Workspace, lab3 01/12/2026)
-    $("up-machine-label").hidden = upMachine.hidden = $("up-machine-hint").hidden = upTargets.length < 2;
+    // the whole row: its label and the box that holds the select and its hint (an empty box shifted the grid)
+    $("up-machine-label").hidden = upMachine.parentElement.hidden = upTargets.length < 2;
     drawWorkspaces();
   });
   upMachine.addEventListener("change", drawWorkspaces);
@@ -1055,12 +1056,14 @@
       progress(file.size, file.size);
       load(MACHINES.find((m) => m.link === t.link));
     } catch (e) {
-      upError.textContent = upAbort.signal.aborted ? T.upStopped : fill(T.upFailed, {why: e.message || e});
+      upError.textContent = upAbort.signal.aborted ? T.upStopped
+        : fill(T.upFailed, {why: e instanceof TypeError ? omniaFailText(null, null) : e.message || e});
       upSend.hidden = false;
     } finally {
       upAbort = null; upStop.hidden = true;
       upMachine.disabled = upWs.disabled = upFile.disabled = false;
-      upReady();
+      // the failure's words, just written above, stay until the person changes a choice
+      upReady(true);
     }
   });
   upStop.addEventListener("click", () => { if (upAbort) upAbort.abort(); });
