@@ -423,6 +423,12 @@ class OdooPlugin(ServicePlugin):
                    confirm=lambda inst: f"pip install, in {inst.options.venv_bin}{as_whom(inst)}, the "
                                         f"requirements.txt of Odoo and of every repository of {inst.key}?",
                    title=lambda inst, params: f"pip install requirements {inst.key}"),
+            Action("pip-install", "pip install", self._pip_install, group="python", icon="python",
+                   params=_PIP_INSTALL_PARAMS, prepare=_pip_install_params,
+                   tooltip="pip install, in the venv, the Python packages written in the box",
+                   confirm=lambda inst: f"pip install, in {inst.options.venv_bin}{as_whom(inst)}, "
+                                        f"the packages written?",
+                   title=lambda inst, params: f"pip install {', '.join(params['packages'])} {inst.key}"),
             Action("pip-cli", "pip click-odoo", self._pip_cli, group="python", icon="python",
                    tooltip="pip install click-odoo-contrib, the scripts OmniaCLI runs in the venv",
                    confirm=lambda inst: f"pip install {ops.CLI_PACKAGE} in "
@@ -604,6 +610,9 @@ class OdooPlugin(ServicePlugin):
         await ops.install_requirements(job, instance.options.venv_bin, instance.options.odoo_bin,
                                        [r.path for r in instance.repositories], instance.run_as)
 
+    async def _pip_install(self, job: Job, instance: Instance, params: dict) -> None:
+        await ops.install_packages(job, instance.options.venv_bin, params["packages"], instance.run_as)
+
     async def _pip_cli(self, job: Job, instance: Instance, params: dict) -> None:
         await ops.install_cli(job, instance.options.venv_bin, instance.run_as)
 
@@ -731,6 +740,23 @@ def _renew_actions(run) -> list[Action]:
     return [action("", "developer", False, ""),
             action("-production", "admin", True,
                    "This is a production database: a new uuid detaches it from its Odoo subscription. ")]
+
+
+_PIP_INSTALL_PARAMS = (
+    Field("packages", "Python packages", required=True, placeholder="openpyxl, xlrd==1.2.0",
+          help="Separated by commas, each as pip takes it: a name, name==version, name>=version; "
+               "no options, URLs or files"),
+)
+
+
+def _pip_install_params(instance: Instance, params: dict) -> dict:
+    try:
+        packages = ops.pip_requirements(params["packages"])
+    except ValueError as exc:
+        raise ActionRefused(f"Not a Python package: {exc}") from None
+    if not packages:
+        raise ActionRefused("Write at least one Python package")
+    return {"packages": packages}
 
 
 def _renew_params(instance: Instance, params: dict) -> dict:

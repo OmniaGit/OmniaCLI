@@ -409,6 +409,38 @@ async def install_requirements(job: Job, venv_bin: Path, odoo_bin: Path | None,
     await pip_install(job, venv_bin, [arg for f in files for arg in ("-r", str(f))], run_as)
 
 
+# one requirement as pip takes it, without options, URLs, files or markers:
+# a name, its extras, its version specifiers (lxml, requests[socks],
+# xlrd==1.2.0, lxml>=4,<5); the commas of extras and specifiers are its own
+_PIP_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+_PIP_SPEC = r"(?:~=|===|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
+_PIP_REQUIREMENT = re.compile(
+    rf"\s*({_PIP_NAME}(?:\s*\[\s*{_PIP_NAME}(?:\s*,\s*{_PIP_NAME})*\s*\])?"
+    rf"(?:\s*{_PIP_SPEC}(?:\s*,\s*{_PIP_SPEC})*)?)\s*(?:,|$)")
+
+
+def pip_requirements(text: str) -> list[str]:
+    """The requirements of a text that separates them by commas, without
+    spaces and each once; ValueError naming what is not one."""
+    found, pos = [], 0
+    while pos < len(text.rstrip()):
+        match = _PIP_REQUIREMENT.match(text, pos)
+        if match is None or match.end() == pos:
+            rest = text[pos:].strip()
+            raise ValueError(rest.split(",")[0].strip() or rest)
+        requirement = re.sub(r"\s+", "", match.group(1))
+        if requirement not in found:
+            found.append(requirement)
+        pos = match.end()
+    return found
+
+
+async def install_packages(job: Job, venv_bin: Path, packages: list[str], run_as: str | None = None) -> None:
+    """pip install the packages chosen in the venv."""
+    job.log(f"--- {', '.join(packages)} in {venv_bin}" + (f" as {run_as}" if run_as else ""))
+    await pip_install(job, venv_bin, packages, run_as)
+
+
 async def install_cli(job: Job, venv_bin: Path, run_as: str | None = None) -> None:
     """pip install the scripts OmniaCLI runs in the venv."""
     job.log(f"--- {CLI_PACKAGE} in {venv_bin}" + (f" as {run_as}" if run_as else ""))

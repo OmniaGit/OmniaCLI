@@ -1388,6 +1388,38 @@ async def test_pip_buttons(client, env):
         assert resp.status_code == 403
 
 
+async def test_pip_install_of_packages_written(client, env):
+    inst = client.app.state.settings.instance("srv", "test")
+    calls = env["tmp"] / "pip.log"
+    python = inst.options.venv_bin / "python"
+    python.write_text(f'#!/bin/sh\necho "python $*" >> {calls}\n')
+    python.chmod(0o755)
+    headers = {"Authorization": basic("dev"), "Origin": f"http://{HOST}"}
+    page = (await client.get("/servers/srv?view=test", headers=headers)).text
+    assert "/servers/srv/test/x/odoo/pip-install" in page and "Python packages" in page
+    assert "pip-install" not in (await client.get("/servers/srv?view=test",
+                                                   headers={"Authorization": basic("viewer")})).text
+
+    url = "/servers/srv/test/x/odoo/pip-install"
+    resp = await client.post(url, headers=headers,
+                             data={"packages": " openpyxl, lxml>=4,<5 , requests[socks,security] >= 2.0, openpyxl"})
+    data = await wait_job(client, resp.headers["location"].rsplit("/", 1)[1])
+    assert data["status"] == "success" and data["source"] == "manual: dev", data
+    assert data["title"] == "pip install openpyxl, lxml>=4,<5, requests[socks,security]>=2.0 srv/test"
+    assert calls.read_text().splitlines() == [
+        "python -m pip install --disable-pip-version-check openpyxl lxml>=4,<5 requests[socks,security]>=2.0"]
+
+    # options, URLs, files and empty boxes are refused before any job
+    for packages in ("", " , ", "-e git+https://x/y", "a, --index-url http://x", "http://x/y.whl",
+                     "../wheel.whl", "a;b", "a b"):
+        resp = await client.post(url, headers=headers, data={"packages": packages})
+        assert resp.status_code == 400, packages
+    assert len(calls.read_text().splitlines()) == 1
+    resp = await client.post(url, headers={"Authorization": basic("viewer"), "Origin": f"http://{HOST}"},
+                             data={"packages": "openpyxl"})
+    assert resp.status_code == 403
+
+
 async def test_pip_buttons_in_the_form(client, env, tmp_path):
     # a venv not yet in any server: the form's values, saved or not
     venv = tmp_path / "newvenv" / "bin"
