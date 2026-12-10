@@ -649,6 +649,26 @@ names, never a password or a token; the routes that only poll or check are
 left out) and every **download** of a backup. It is kept in `access.jsonl` in
 the logs folder next to `jobs_dir` (`/var/lib/omniacli/logs` for the package).
 
+**Failed logins**: 5 wrong logins of the login form within 15 minutes lock
+the login of that address, and of that user name from every address, for 5
+minutes (meanwhile even the right password is refused: "try again in N
+seconds"). An address whose login is locked 5 times within a day is
+**banned**: every request of it (pages, API, WebSockets) is refused with 403
+until an admin unbans it, on the Users page (**Banned addresses**,
+**Unban**) or on the machine, as OmniaCLI's user:
+
+```bash
+runuser -u omniacli -- omniacli unban-ip              # the banned addresses
+runuser -u omniacli -- omniacli unban-ip 203.0.113.7  # unbanned at once
+```
+
+The bans are kept in `banned_ips.json` next to `jobs_dir` (mode 600) and
+survive a restart; the counts of failures and locks do not. This machine's
+own addresses (loopback) are never banned: behind a proxy that passes no
+client address every client would be one. Behind nginx the address is the
+client's: uvicorn takes `X-Forwarded-For` from `127.0.0.1` only, its last
+address (the one nginx adds), so a client cannot choose it.
+
 Wrong passwords and tokens, and the logins refused for too many failures, need
 no login, so they have a file of their own, `access-failed.jsonl`, and cannot
 push out the rest: of them at most 10 a minute from an address and 300 from all

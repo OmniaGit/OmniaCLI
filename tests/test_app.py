@@ -744,7 +744,10 @@ async def test_failed_logins_wait(client, monkeypatch):
     assert (await form_login(client, "admin", PASSWORD)).status_code == 429
     import time
     real = time.time
-    monkeypatch.setattr(time, "time", lambda: real() + 31)
+    monkeypatch.setattr(time, "time", lambda: real() + 299)
+    assert (await form_login(client, "dev", PASSWORD)).status_code == 429
+    # 5 minutes after the lock
+    monkeypatch.setattr(time, "time", lambda: real() + 301)
     assert (await form_login(client, "dev", PASSWORD)).status_code == 303
 
 

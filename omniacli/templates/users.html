@@ -136,6 +136,28 @@
   </div>
 </div>
 
+<h2 style="margin-top: 24px">Banned addresses</h2>
+<p class="muted">{{ ban_rule.after }} wrong logins in a row lock the login of that address and of that user name for {{ ban_rule.lock_minutes }} minutes.
+An address locked {{ ban_rule.after }} times within a day is banned: every request of it is refused until it is unbanned here
+(or on the machine: <span class="mono">omniacli unban-ip &lt;address&gt;</span>). This machine's own addresses are never banned.</p>
+<div class="panel">
+  <div class="scroll">
+  <table>
+    <tr><th>Address</th><th>Since</th><th>Last user name tried</th><th></th></tr>
+    {% for ip, ban in banned.items() %}
+    <tr data-ip="{{ ip }}">
+      <td class="mono"><strong>{{ ip }}</strong></td>
+      <td>{{ (ban.since or "") | replace("T", " ") }}</td>
+      <td class="mono">{{ ban.user }}</td>
+      <td><button type="button" data-unban>Unban</button></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="4" class="muted">No banned addresses.</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
+
 <script>
 (function () {
   const errorBox = document.getElementById("error");
@@ -195,6 +217,13 @@
         + (row.dataset.links ? ` The links ${row.dataset.links} act for nobody then: they open no Shell on a server.` : "") : "";
       if (!confirm(`${kind === "users" ? "Delete" : "Revoke"} ${what} ${name}? It stops working at once.${disk}`)) return;
       done(await post(kind + "/delete", {name}));
+    };
+  }
+  for (const button of document.querySelectorAll("[data-unban]")) {
+    button.onclick = async () => {
+      const ip = button.closest("tr").dataset.ip;
+      if (!confirm(`Unban ${ip}? Its requests are accepted again at once.`)) return;
+      done(await post("banned/unban", {ip}));
     };
   }
   document.getElementById("add-user").onclick = async () => {

@@ -99,7 +99,7 @@ from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, prox
 from .logtail import read_since
 from .metrics import Sampler
 from .scheduler import AutoUpdater
-from .sessions import COOKIE, LIFETIME, LoginLimiter, SessionStore
+from .sessions import BAN_AFTER, COOKIE, LIFETIME, LOCK, BanList, LoginLimiter, SessionStore
 
 
 def _page_context(request: Request) -> dict:
@@ -385,6 +385,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         lambda: settings.options, link_headers,
         lambda user, detail: access_log.record("tunnel", "user", user, "", detail))
     limiter = LoginLimiter()
+    # the addresses banned after too many locks of their logins: every
+    # request of theirs refused until an admin unbans them
+    bans = BanList(settings.jobs_dir.parent / "banned_ips.json")
     # the pullers this instance relays: their state next to the jobs
     pullers = puller.PullerHub(settings, settings.jobs_dir.parent / "pullers")
 
@@ -611,6 +614,28 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     app.state.sessions, app.state.authenticator = sessions, authenticator
     app.state.live_shells = live_shells
     app.state.scheduler = scheduler
+    app.state.bans = bans
+
+    class RefuseBanned:
+        """Every request of a banned address refused before anything else:
+        a page, the API, a WebSocket (closed before its handshake)."""
+
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def __call__(self, scope, receive, send):
+            client = scope.get("client") if scope["type"] in ("http", "websocket") else None
+            if client and bans.banned(client[0]):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
+                body = b"This address is banned after too many failed logins: an admin of OmniaCLI unbans it."
+                await send({"type": "http.response.start", "status": 403,
+                            "headers": [(b"content-type", b"text/plain; charset=utf-8"),
+                                        (b"content-length", str(len(body)).encode())]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            await self.inner(scope, receive, send)
 
     @app.middleware("http")
     async def error_pages(request: Request, call_next):
@@ -718,8 +743,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             access_log.record("failed", "user", name, ip, f"too many failed logins: wait {wait} s")
             return login_page(request, next_path, f"Too many failed logins: try again in {wait} seconds.", 429)
         if not name or not await asyncio.to_thread(authenticator.check, name, password):
-            limiter.failed(ip, name)
             access_log.record("failed", "user", name, ip, "login form")
+            if limiter.failed(ip, name) and bans.ban(ip, name, f"its login locked {BAN_AFTER} times"):
+                access_log.record("failed", "user", name, ip,
+                                  f"address banned: its login locked {BAN_AFTER} times")
+                _logger.warning("Address %s banned: its login locked %d times (last user name %r)",
+                                ip, BAN_AFTER, name)
+                return HTMLResponse("This address is banned after too many failed logins: an admin of "
+                                    "OmniaCLI unbans it.", status_code=403)
+            wait = limiter.wait(ip, name)
+            if wait:
+                return login_page(request, next_path, f"Wrong user name or password. Too many failed logins: "
+                                  f"try again in {wait} seconds.", 401)
             return login_page(request, next_path, "Wrong user name or password.", 401)
         if settings.user_disabled(name):
             access_log.record("failed", "user", name, ip, "login form: the user is disabled")
@@ -3271,6 +3306,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "tokens": [{"name": n, "role": settings.token_role(n), "fixed": n in fixed.tokens}
                            for n in sorted(settings.tokens)],
                 "users_file": settings.users_file,
+                "banned": bans.all(),
+                "ban_rule": {"after": BAN_AFTER, "lock_minutes": LOCK // 60},
                 "roles": ACCESS_ROLES,
                 "user_roles": USER_ROLES,
             },
@@ -3430,6 +3467,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     warning = f"The sandbox of {name} was not {'disabled' if disabled else 'enabled'}: {exc}"
                     _logger.warning("%s", warning)
             return {"ok": True, **({"warning": warning} if warning else {})}
+
+    @app.post("/api/access/banned/unban", dependencies=[Depends(admin)])
+    async def unban(payload: dict = Body(...)):
+        ip = str(payload.get("ip") or "").strip()
+        if not bans.unban(ip):
+            return refuse(f"{ip or 'No address'} is not banned")
+        return {"ok": True}
 
     @app.post("/api/access/users/delete")
     async def user_delete(payload: dict = Body(...), me: Principal = Depends(admin)):
@@ -4730,6 +4774,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             set_session_cookie(request, response, sessions.create(me.name, settings.users[me.name]))
             return response
 
+    # added last: the outermost, before every other middleware and route
+    app.add_middleware(RefuseBanned)
     return app
 
 
