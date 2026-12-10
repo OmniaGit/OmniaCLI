@@ -288,3 +288,62 @@ async def test_copy_leaves_test_stopped_when_a_step_fails(copy_steps, monkeypatc
     with pytest.raises(JobFailed, match="same filesystem"):
         await copy.run(j, srv, {"filestore": "share"})
     assert steps[-1] == ("/srv/x/test", "link-filestore") and "left stopped" in j.lines[-1]
+
+
+# --- demo servers -------------------------------------------------------------
+
+
+def test_a_docker_server_may_be_a_demo_server():
+    data = {"type": "docker", "stage": "demo",
+            "demo": {"cron": "0 3 * * 1", "modules": "sale, stock", "demo_data": True},
+            "test": {"restart": {"type": "compose", "service": PROJECT}, "repositories": [], "database": "DB_demo"}}
+    srv = parse_servers({"s": data})["s"]
+    assert srv.stage == "demo" and srv.demo.modules == ["sale", "stock"] and srv.test.plugin.has_demo_database
+
+
+async def test_recreate_database(helper, monkeypatch):
+    calls, answers = helper
+    inst = _server().test
+    answers["version"] = (0, "Odoo Server 19.0-20260926")
+    await inst.plugin.recreate_database(job(), inst, ["sale", "stock"], False, "it_IT")
+    assert calls == [["version", "odoo"], ["stop"], ["drop", "odoo", "DB_test"],
+                     ["init", "odoo", "DB_test", "sale,stock", "it_IT", "--without-demo"], ["start"]]
+    # Odoo 18: its own demo option, no language
+    calls.clear()
+    answers["version"] = (0, "Odoo Server 18.0-20260926")
+    await inst.plugin.recreate_database(job(), inst, ["sale"], True, "")
+    assert calls[3] == ["init", "odoo", "DB_test", "sale", "--without-demo="]
+
+
+async def test_recreate_database_refused_untouched(helper):
+    calls, answers = helper
+    inst = _server().test
+    answers["version"] = (0, "Odoo Server 17.0-20260926")
+    with pytest.raises(JobFailed, match="runs Odoo 17: .* only on Odoo 18, 19, 20: nothing was touched"):
+        await inst.plugin.recreate_database(job(), inst, ["sale"], False, "")
+    assert calls == [["version", "odoo"]]
+    # not running (a run that failed left it stopped): started to ask
+    calls.clear()
+    answers["version"] = (1, "service odoo is not running")
+    with pytest.raises(JobFailed, match="Odoo of an unknown version"):
+        await inst.plugin.recreate_database(job(), inst, ["sale"], False, "")
+    assert calls == [["version", "odoo"], ["start"], ["version", "odoo"]]
+
+
+async def test_recreate_database_unknown_module_leaves_it_stopped(helper, monkeypatch):
+    calls, answers = helper
+    inst = _server().test
+    answers["version"] = (0, "Odoo Server 20.0-20260926")
+    recorded = plugin_module.run
+
+    async def run(job, cmd, **kwargs):
+        if cmd[len(HELPER)] == "init":
+            job.log("WARNING DB_test odoo.modules.loading: invalid module names, ignored: stok")
+        return await recorded(job, cmd, **kwargs)
+
+    monkeypatch.setattr(plugin_module, "run", run)
+    the_job = job()
+    with pytest.raises(JobFailed, match="Odoo does not know the modules stok"):
+        await inst.plugin.recreate_database(the_job, inst, ["stok"], False, "")
+    assert calls[-1][0] == "init" and ["start"] not in calls
+    assert "s/test is left stopped" in the_job.lines[-1]

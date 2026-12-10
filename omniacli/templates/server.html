@@ -31,6 +31,26 @@
   </div>
 </div>
 
+{% if demo %}
+<section class="panel" style="margin-bottom: 14px">
+  <div class="server-head" style="padding: 0; border: 0">
+    <h2 style="margin-top: 0">Demo database</h2>
+    {% if demo.url %}<div class="actions" style="margin: 0">
+      <form method="post" action="{{ demo.url }}"
+            onsubmit='return confirm({{ ("Drop database " ~ demo.database ~ " of " ~ server.name ~ " with its filestore and make it again from nothing (" ~ demo.modules | join(", ") ~ ")?") | tojson }})'>
+        <button class="danger" {% if busy.values() | select | list %}disabled title="A job is running"{% endif %}>{{ icon("restart") }}Recreate now</button></form>
+    </div>{% endif %}
+  </div>
+  <p class="muted" style="margin-top: 0">Database {{ demo.database }} is dropped with its filestore and made again from nothing at these times; the new one has the user admin with password admin.</p>
+  <dl>
+    <dt>When</dt><dd><span class="mono">{{ demo.cron }}</span> <span class="muted">next {{ demo.next | join(", ") }}</span></dd>
+    <dt>Modules</dt><dd class="mono">{{ demo.modules | join(", ") }}</dd>
+    <dt>Demo data</dt><dd>{{ "yes" if demo.demo_data else "no" }}</dd>
+    <dt>Language</dt><dd>{{ demo.language or "English" }}</dd>
+    <dt>Last run</dt><dd>{% if demo.last %}{{ demo.last.time | replace("T", " ") }} ({{ demo.last.trigger }}){% if demo.last.job %} <a href="{{ prefix }}/jobs/{{ demo.last.job }}">job</a>{% endif %}{% if demo.last.message %} <span class="muted">{{ demo.last.message }}</span>{% endif %}{% else %}<span class="muted">none since OmniaCLI started</span>{% endif %}</dd>
+  </dl>
+</section>
+{% endif %}
 {% if children or child_form %}
 <section class="panel" style="margin-bottom: 14px">
   <div class="server-head" style="padding: 0; border: 0">

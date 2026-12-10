@@ -1,8 +1,9 @@
 # Servers as environments
 
-Each server is **one environment**: a production, a test or a develop server.
-A test or develop server names the production it was made of, its
-**parent**, as the branches of a project on Odoo.sh. Before, a server held a
+Each server is **one environment**: a production, a test, a develop or a
+demo server. A test or develop server names the production it was made of,
+its **parent**, as the branches of a project on Odoo.sh; a demo server has
+none (see "Demo servers"). Before, a server held a
 production and a test together; that pair is split in two servers.
 
 Statements marked *verified* were tried as written (the tests named);
@@ -15,7 +16,7 @@ servers:
   acme:                      # a production: written as before
     production: {...}
   acme-test:
-    stage: test              # production (default), test, develop
+    stage: test              # production (default), test, develop, demo
     parent: acme             # the production it was made of
     test: {...}
   acme-dev-ft1:
@@ -253,6 +254,90 @@ Configure, Discover, MCP and links, the same day (*verified*):
   with their stage and production (pages drawn by this one); this one
   shows the pair and the test-only server of 2026.1.62 as before (its own
   pages).
+
+## Demo servers
+
+A demo server (type `odoo` or `docker`, Odoo 18, 19 and 20) is a server
+whose database OmniaCLI drops and makes again from nothing at set times: a
+demo that is always clean. Both types work the same way, with the same
+settings, page and job.
+
+```yaml
+servers:
+  shop-demo:
+    stage: demo
+    demo:
+      cron: 0 3 * * 1          # when: every Monday at 03:00
+      modules: [sale_management, stock]
+      demo_data: true          # the modules' demo data
+      language: it_IT          # empty or left out: English
+    test: {...}                # its instance, under test as a test server's
+```
+
+- Its instance is under `test` (it is guarded as a test: its data are
+  thrown away); it has **no parent**, refused when written. Only a type
+  whose plugin makes a database from nothing (`has_demo_database`: `odoo`
+  and `docker`) may be a demo server; another is refused. Demo settings on a
+  server of another stage are refused. A draft keeps them as written.
+- **The job** (`recreate_database` of the Odoo plugin, `omniacli/odoo/`):
+  refused, before anything is touched, on an Odoo that is not 18, 19 or 20;
+  stop (an init.d service is not stopped, as in a restore); the database
+  dropped with its filestore by Odoo's own drop (`drop_database.py`:
+  `odoo.service.db.exp_drop` in 18 and 19, `odoo.modules.db.drop` in 20,
+  as the database manager's Delete; one still there after it fails the
+  job); `odoo-bin -c <config> -d <database> -i <modules> <demo option>
+  --stop-after-init --workers=0 --no-http [--load-language=<language>]` as
+  the instance's `run_as`, which makes the database (base first); start.
+  The demo option: Odoo 18 `--without-demo=all` without demo data and
+  `--without-demo=` with them; Odoo 19 and 20 `--without-demo` and
+  `--with-demo`; each wins over the Odoo config (*verified* 2026-12-09
+  with their own `parse_config` and a config saying the opposite). A
+  module Odoo does not know ("invalid module names, ignored") fails the
+  job, and the instance is left stopped. The new database has the user
+  `admin` with password `admin`.
+- **The job in Docker** (`recreate_database` of the Docker plugin,
+  `omniacli/docker/`): the Odoo version asked to the running Odoo service
+  (`odoo --version`; a project that is not running, as one a failed run
+  left stopped, is started first to ask it) and refused, before the
+  database is touched, when not 18, 19 or 20; the project stopped; the
+  compose helper's `drop` (in a container of its own of the Odoo service:
+  `odoo db drop`, the database with its filestore; a database that is not
+  there is no error) and `init` (`odoo -d <database> -i <modules>
+  --stop-after-init <demo option> --no-http [--load-language <language>]`,
+  the same demo options as above); the project started. A module Odoo does
+  not know fails the job and leaves Odoo stopped (the database container
+  stays up: `run` started it).
+- **When**: the scheduler of the schedules (`schedules.py`) looks at the
+  live demo servers every minute and starts the job when the cron matches;
+  while a job runs on the instance, that run is skipped (the server page
+  says so). A run missed while OmniaCLI was stopped is not made up.
+  **Recreate now** on the server page (a developer's) starts it at once.
+- The server page shows the settings, the next three runs and the last
+  run. The form (Configure) shows them when the stage is demo, with the
+  crontab field of the schedules (`_cron.html`, one widget for both). MCP:
+  `list_servers` and `server_status` give `demo`; `add_draft_server` takes
+  it with stage `demo`.
+- *Verified* 2026-12-09 on this machine's Odoo 18, 19 and 20 sources with
+  a throwaway database, through the plugin's `recreate_database` with
+  restart type process: twice in a row (the second drops the first and its
+  filestore), then XML-RPC login admin/admin, `contacts` installed, its
+  demo data present or absent as asked (both on 18, the config saying
+  `without_demo = all`), `it_IT` loaded; an unknown module fails the job.
+  Odoo makes the language loaded the new database's only active one
+  (`en_US` inactive). *Not verified*: systemd and init.d services, `run_as`
+  through a real sudo, Odoo Enterprise modules.
+- *Verified* 2026-12-10 in Docker with throwaway compose projects of the
+  official `odoo:18.0`, `odoo:19.0` and `odoo:20.0` images and
+  `postgres:16`, through the plugin's `recreate_database` and the helper's
+  own commands (run without sudo): Odoo 19 without demo data in `it_IT`,
+  then again with demo data (`DROP DB` in the log, a new `database.uuid`,
+  no file of the old filestore left); Odoo 18 with demo data in `it_IT`;
+  Odoo 20 without; each time XML-RPC login admin/admin and the modules
+  installed with their demo data as asked; on Odoo 20 an unknown module
+  failed the job and left Odoo stopped, and the next run started the
+  project to read its version and made the database. *Not verified*: the
+  helper through its real sudo and root checks, the DockerOdooPLM images,
+  a version outside 18-20 on a real project.
 
 ## Workspaces
 

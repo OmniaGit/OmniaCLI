@@ -36,10 +36,12 @@ MAX_WAIT = 600  # seconds a tool may wait for its job
 _RECORD = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+ \d+ (\w+) ")
 
 INSTRUCTIONS = """OmniaCLI deploys services (Odoo and the other types of its plugins) from git.
-Each server is one environment, its stage production, test or develop; a
-test or develop server names its production (parent), into which its
-commits are merged. A production's one instance is its role "production", a
-test or develop server's its role "test" (a server of before may hold both).
+Each server is one environment, its stage production, test, develop or demo;
+a test or develop server names its production (parent), into which its
+commits are merged; a demo server (Odoo) has none, its database is made
+again from nothing at the times of its demo cron. A production's one
+instance is its role "production", a test, develop or demo server's its role
+"test" (a server of before may hold both).
 Naming a production with role "test" reaches its only test server; a test
 or develop server with role "production" reaches its production. Read with list_servers,
 server_status, read_log, list_jobs, get_job, pending_updates. The only action
@@ -181,8 +183,9 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     @server.tool()
     def list_servers() -> list[dict]:
         """Every configured server: type (odoo...), status (active or draft),
-        stage (production, test, develop), parent (the production of a test
-        or develop server), children (a production's test and develop
+        stage (production, test, develop, demo), parent (the production of a
+        test or develop server), demo (a demo server's cron, modules,
+        demo_data, language), children (a production's test and develop
         servers), its instances with what its plugin tells (Odoo: database)
         and how the service is restarted, and the drafts' problems (or a
         missing plugin)."""
@@ -190,6 +193,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             {
                 "name": srv.name, "type": srv.type, "status": srv.status, "incomplete": srv.error,
                 "stage": srv.stage, "parent": srv.parent,
+                "demo": srv.demo.to_dict() if srv.demo else None,
                 "children": [c.name for c in settings.children(srv.name)],
                 "instances": {
                     role: {**i.plugin.describe(i), "restart": i.restart.type,
@@ -210,6 +214,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if srv is None or not srv.active:
             raise ToolError(f"No active server {server_name}")
         result = {"stage": srv.stage, "parent": srv.parent,
+                  "demo": srv.demo.to_dict() if srv.demo else None,
                   "children": [c.name for c in settings.children(srv.name)]}
         for role, inst in srv.instances.items():
             repos = await asyncio.gather(*(ops.repository_status(r) for r in inst.repositories))
@@ -387,13 +392,16 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
 
     @server.tool()
     async def add_draft_server(server_name: str, ctx: Context, production: dict | None = None,
-                               test: dict | None = None, stage: str = "", parent: str = "") -> dict:
+                               test: dict | None = None, stage: str = "", parent: str = "",
+                               demo: dict | None = None) -> dict:
         """(admin token) Add a new server as a draft: it is not live, has no
         actions and no auto update until an administrator runs Test & activate
         on the web interface. One environment: a production gives production,
         a test or develop server gives test, its stage ("test" when left out,
-        or "develop") and parent (its production's server name). production
-        and test take the fields read_server gives. A draft may be saved
+        or "develop") and parent (its production's server name); a demo
+        server (Odoo 18 to 20) gives test, stage "demo", no parent, and demo:
+        {cron, modules (a list), demo_data, language}. production and test
+        take the fields read_server gives. A draft may be saved
         incomplete: then the answer has error, which says what to fix on the
         web form."""
         need(ctx, "add_draft_server")
@@ -409,6 +417,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             data["stage"] = stage or "test"
             if parent:
                 data["parent"] = parent
+        if demo is not None:
+            if data.get("stage") != "demo":
+                raise ToolError("demo settings are for a demo server only: give test and stage demo")
+            data["demo"] = demo
         try:
             srv = await add_draft(server_name, data)
         except ConfigError as exc:

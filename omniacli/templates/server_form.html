@@ -5,6 +5,7 @@
 {{ crumbs([("Servers", "/config"), (title, None)]) }}
 {% endblock %}
 {% block content %}
+{% from "_cron.html" import cron_field with context %}
 <h1>{{ title }}</h1>
 <div id="error" class="banner" hidden></div>
 <form id="form" autocomplete="off">
@@ -17,14 +18,31 @@
       <label for="type">Type</label>
       <select id="type" title="The plugin that serves the server; an existing server keeps its type"></select>
       <label for="stage">Stage</label>
-      <select id="stage" title="What the server is for: a production, or a test or develop server whose commits are merged into its production">
-        <option value="production">production</option><option value="test">test</option><option value="develop">develop</option>
+      <select id="stage" title="What the server is for: a production, a test or develop server whose commits are merged into its production, or a demo server whose database is made again from nothing at set times">
+        <option value="production">production</option><option value="test">test</option><option value="develop">develop</option><option value="demo" id="stage-demo">demo</option>
       </select>
       <label for="parent" class="parent-row">Production</label>
       <select id="parent" class="parent-row" title="The production this server is a test or develop server of: its page lists it, Merge goes into it, Copy production to test copies from it"></select>
     </div>
     <p class="muted" id="pair-note" hidden>A server of before holding a production and a test (a workspace's
       keeps them together): its stage is production. Another server holds one environment.</p>
+  </fieldset>
+  <fieldset id="demo-box" hidden>
+    <legend>Demo database</legend>
+    <p class="muted" style="margin-top: 0">At these times the database is dropped with its filestore and made again
+      from nothing with these modules (Odoo 18, 19 and 20); the new one has the user admin with password admin.</p>
+    <div class="form-grid">
+      <label for="demo-cron">When (crontab)</label>
+      {{ cron_field("demo-cron", "0 3 * * 1  (every Monday at 03:00)") }}
+      <label for="demo-modules">Modules</label>
+      <input type="text" id="demo-modules" class="mono" placeholder="sale_management, stock, mrp"
+             title="The technical names of the modules to install, separated by commas: what they depend on comes with them">
+      <label for="demo-data">Demo data</label>
+      <input type="checkbox" id="demo-data" title="Install the modules' demo data">
+      <label for="demo-language">Language</label>
+      <input type="text" id="demo-language" class="mono" placeholder="empty: English; it_IT"
+             title="The language of the new database, as Odoo names it: it_IT, de_DE. Odoo makes it the only active language">
+    </div>
   </fieldset>
   <div id="roles"></div>
   <div class="actions">
@@ -223,8 +241,23 @@ parentSelect.value = MODEL.server.parent || "";
 stageSelect.disabled = PAIR;
 document.getElementById("pair-note").hidden = !PAIR;
 const showParent = () => {
-  for (const el of document.querySelectorAll(".parent-row")) el.hidden = PAIR || stageSelect.value === "production";
+  // a demo server is made from nothing: no production of its own
+  for (const el of document.querySelectorAll(".parent-row")) el.hidden = PAIR || ["production", "demo"].includes(stageSelect.value);
+  document.getElementById("demo-box").hidden = PAIR || stageSelect.value !== "demo";
 };
+// stage demo: only for a type that makes a database again from nothing
+const offerDemo = () => {
+  const option = document.getElementById("stage-demo");
+  option.disabled = !currentType().has_demo_database;
+  option.title = option.disabled ? `A ${currentType().label} server cannot be a demo server` : "";
+};
+const demoSaved = MODEL.server.demo || {};
+document.getElementById("demo-cron").value = demoSaved.cron || "";
+document.getElementById("demo-modules").value = (demoSaved.modules || []).join(", ");
+document.getElementById("demo-data").checked = !!demoSaved.demo_data;
+document.getElementById("demo-language").value = demoSaved.language || "";
+document.getElementById("demo-cron").cronPreview();
+offerDemo();
 showParent();
 
 function makeBox(role, data) {
@@ -266,6 +299,7 @@ stageSelect.onchange = () => {
   boxes[role] = box;
 };
 typeSelect.onchange = () => {
+  offerDemo();
   for (const role of Object.keys(boxes)) {
     pluginFields(boxes[role], role, roleValues(boxes[role]));
     for (const el of boxes[role].querySelectorAll(".from-link-row")) el.hidden = !currentType().has_restore;
@@ -428,7 +462,15 @@ function formServer() {
   const server = {type: typeSelect.value};
   if (!PAIR) {
     server.stage = stageSelect.value;
-    if (stageSelect.value !== "production" && parentSelect.value) server.parent = parentSelect.value;
+    if (!["production", "demo"].includes(stageSelect.value) && parentSelect.value) server.parent = parentSelect.value;
+    if (stageSelect.value === "demo") {
+      server.demo = {
+        cron: document.getElementById("demo-cron").value.trim(),
+        modules: document.getElementById("demo-modules").value.split(",").map((m) => m.trim()).filter(Boolean),
+        demo_data: document.getElementById("demo-data").checked,
+        language: document.getElementById("demo-language").value.trim(),
+      };
+    }
   }
   for (const role of Object.keys(boxes)) {
     const box = boxes[role];

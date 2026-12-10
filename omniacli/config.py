@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
+from croniter import croniter
 
 from .auth import ROLES as ACCESS_ROLES
 from .auth import WORKSPACE_ROLE
@@ -41,10 +42,15 @@ OMNIACLI_COMMAND = Path(sys.executable).parent / "omniacli"
 # a server name is part of URLs and of the job keys
 SERVER_STATUSES = ("active", "draft")
 # what a server is for (docs/environments.md): a production, or a test or a
-# develop server, each made of a production (its parent) as Odoo.sh does.
-# A production's instance is its role production; a test's and a develop's
-# is its role test: the role says how it is guarded, the stage what it is for
-STAGES = ("production", "test", "develop")
+# develop server, each made of a production (its parent) as Odoo.sh does,
+# or a demo server, whose database OmniaCLI makes again from nothing at the
+# times of its cron (DemoSettings; no parent). A production's instance is
+# its role production; a test's, a develop's and a demo's is its role test:
+# the role says how it is guarded, the stage what it is for
+STAGES = ("production", "test", "develop", "demo")
+# a module's technical name, and a language as Odoo's --load-language takes it
+MODULE_NAME = re.compile(r"[A-Za-z0-9_]+")
+LANGUAGE = re.compile(r"[a-z]{2,3}(?:_[A-Z]{2})?(?:@[a-z]+)?")
 SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # the system user an instance's venv commands run as (sudo -u)
 USER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\$?")
@@ -109,6 +115,33 @@ class AutoUpdate:
 
     def window_label(self) -> str:
         return window_label(self.window_start, self.window_end)
+
+
+@dataclass
+class DemoSettings:
+    """A demo server's database, made again from nothing at the times of
+    cron: the modules installed, with Odoo's demo data or without, in a
+    language (empty: English); Odoo 18 to 20 make the language loaded
+    the new database's only active one (seen 2026-12-09)."""
+    cron: str
+    modules: list[str]
+    demo_data: bool = False
+    language: str = ""
+
+    def to_dict(self) -> dict:
+        data = {"cron": self.cron, "modules": list(self.modules), "demo_data": self.demo_data}
+        if self.language:
+            data["language"] = self.language
+        return data
+
+
+def check_cron(expr: str, where: str) -> str:
+    """A crontab expression of 5 fields (minute hour day month weekday)."""
+    expr = " ".join(str(expr or "").split())
+    if len(expr.split(" ")) != 5 or not croniter.is_valid(expr):
+        raise ConfigError(f"{where}: {expr!r} is not a crontab expression of 5 fields "
+                          "(minute hour day-of-month month day-of-week)")
+    return expr
 
 
 def in_window(start: datetime.time | None, end: datetime.time | None, now: datetime.time) -> bool:
@@ -265,6 +298,8 @@ class Server:
     # STAGES; parent: the production a test or develop server was made of
     stage: str = "production"
     parent: str | None = None
+    # a demo server's settings (stage demo only)
+    demo: DemoSettings | None = None
 
     @property
     def active(self) -> bool:
@@ -708,6 +743,9 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
         kind = str(srv.get("type") or DEFAULT_TYPE)
         written = {role: srv[role] for role in ROLES if srv.get(role)}
         stage, parent = _parse_stage(name, srv, written)
+        if srv.get("demo") is not None:
+            # kept as written by a server that does not parse (a draft)
+            written = {**written, "demo": srv["demo"]}
         plugin = registry().get(kind)
         if plugin is None:
             # kept as written, without actions, until its plugin is there
@@ -717,6 +755,9 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
             continue
         try:
             servers[name] = _parse_server(name, srv, status, logs_dir, plugin)
+            servers[name].demo = _parse_demo(name, srv.get("demo"), plugin) if stage == "demo" else None
+            if stage != "demo" and srv.get("demo") is not None:
+                raise ConfigError(f"servers.{name}.demo: only a demo server has demo settings")
         except (ConfigError, TypeError, ValueError, AttributeError) as exc:
             if status != "draft":
                 raise
@@ -742,9 +783,41 @@ def _parse_stage(name: str, srv: dict, written: dict) -> tuple[str, str | None]:
     else:
         if "production" in written:
             raise ConfigError(f"{where}: a {stage} server has its instance under 'test', not 'production'")
+        if parent is not None and stage == "demo":
+            raise ConfigError(f"{where}: a demo server has no parent (its database is made from nothing)")
         if parent is not None and (not SERVER_NAME.fullmatch(parent) or parent == name):
             raise ConfigError(f"{where}.parent: {parent!r} is not another server's name")
     return stage, parent
+
+
+def _parse_demo(name: str, data, plugin) -> DemoSettings:
+    """The demo settings of a demo server: when (cron), the modules, the
+    demo data, the language; only for a type that makes a database again
+    from nothing (plugin.has_demo_database)."""
+    where = f"servers.{name}.demo"
+    if not getattr(plugin, "has_demo_database", False):
+        raise ConfigError(f"servers.{name}: a {plugin.label} server cannot be a demo server "
+                          "(its type does not make a database from nothing)")
+    if not isinstance(data, dict):
+        raise ConfigError(f"{where}: a demo server needs when its database is made again (cron) "
+                          "and the modules to install")
+    cron = check_cron(data.get("cron"), f"{where}.cron")
+    raw = data.get("modules")
+    items = raw if isinstance(raw, list) else str(raw or "").split(",")
+    modules = []
+    for item in (str(m).strip() for m in items):
+        if item and item not in modules:
+            modules.append(item)
+    if not modules:
+        raise ConfigError(f"{where}.modules: at least one module to install")
+    bad = [m for m in modules if not MODULE_NAME.fullmatch(m)]
+    if bad:
+        raise ConfigError(f"{where}.modules: {', '.join(bad)} is not a module name")
+    language = str(data.get("language") or "").strip()
+    if language and not LANGUAGE.fullmatch(language):
+        raise ConfigError(f"{where}.language: {language!r} is not a language, as it_IT")
+    return DemoSettings(cron=cron, modules=modules, demo_data=bool(data.get("demo_data", False)),
+                        language=language)
 
 
 def check_parents(servers: dict[str, Server]) -> None:
@@ -824,6 +897,8 @@ def server_to_dict(server: Server) -> dict:
         data["parent"] = server.parent
     if server.data is not None:
         data.update(server.data)
+    if server.demo is not None:
+        data["demo"] = server.demo.to_dict()
     data.update({role: instance_to_dict(i) for role, i in server.instances.items()})
     return data
 

@@ -351,6 +351,16 @@ def test_the_odoo_actions(tmp_path, monkeypatch):
     assert update[:5] == ["run", "--rm", "--no-deps", "-T", "-v"]
     assert update[5] == f"{tmp_path / 'tools'}:{composehelper.TOOLS_MOUNT}:ro" and update[-1] == "DB_test"
     assert one("update", "odoo", "DB_test", "--modules", "web,plm_box")[-2:] == ["DB_test", "web,plm_box"]
+    # a new database: without demo data unless one of the demo options is given
+    init = one("init", "odoo", "DB_demo", "sale,stock")
+    assert init[:4] == ["run", "--rm", "-T", "odoo"] and "--without-demo=all" in init and "--load-language" not in init
+    init = one("init", "odoo", "DB_demo", "sale", "it_IT", "--with-demo")
+    assert init[-4:] == ["--with-demo", "--no-http", "--load-language", "it_IT"]
+    assert "--without-demo=" in one("init", "odoo", "DB_demo", "sale", "--without-demo=")
+    # the drop: in a container of its own, the database as $1
+    drop = one("drop", "odoo", "DB_demo")
+    assert drop[:7] == ["run", "--rm", "-T", "--entrypoint", "sh", "odoo", "-c"]
+    assert "odoo db drop" in drop[7] and "DB_demo" not in drop[7] and drop[-2:] == ["sh", "DB_demo"]
     # psql on the caller's terminal (no -T), never as root
     monkeypatch.setattr(composehelper, "psql_options", lambda project, name: ("--user", "postgres"))
     assert one("psql", "db", "DB_test")[:5] == ["exec", "--user", "postgres", "db", "sh"]
@@ -363,6 +373,11 @@ def test_the_odoo_actions(tmp_path, monkeypatch):
             ("update", ["odoo", "DB", "--modules", "web;x"], "not a list of module names"),
             ("update", ["odoo", "DB", "-u", "web"], "usage"),
             ("port", ["odoo", "80a"], "usage"),
+            ("init", ["odoo", "DB", "sale", "--with-demo=1"], "is not a language"),
+            ("init", ["odoo", "DB", "sale", "it_IT", "en_US"], "usage"),
+            ("init", ["odoo", "DB", "sale", "it_IT", "--with-demo", "x"], "usage"),
+            ("drop", ["odoo", "DB; x"], "not a database name"),
+            ("drop", ["odoo"], "usage"),
             ("version", ["web"], "no service"),
             ("psql", ["db"], "usage"),
             ("pull", ["--quiet"], "takes no arguments")):

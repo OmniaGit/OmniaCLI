@@ -939,7 +939,11 @@ and the PostgreSQL role `odoo`, and lets OmniaCLI's user run the root helper
 A server is one environment: a **production**, or a **test** or **develop**
 server made of a production, its **parent** (`stage` and `parent` in the
 servers file; a server of before is a production, or a test when it has only
-a test). A production with test or develop servers is deleted after them;
+a test), or a **demo** server (Odoo 18 to 20, native or Docker, no parent)
+whose database is dropped and made again from nothing at the times of its cron, with the
+modules, demo data and language set in its form, or at once with
+**Recreate now** ([docs/environments.md](docs/environments.md), "Demo
+servers"). A production with test or develop servers is deleted after them;
 renaming it renames their parent; they use its git credentials, their own
 over them. A production's page lists them, theirs links it, and the lists
 show them right after it. On a test or develop server **Merge into

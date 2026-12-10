@@ -87,7 +87,8 @@ Nothing on the machine is changed.</p>
         const parent = el("input", {type: "text", class: "mono", "data-k": "parent", list: "discover-productions",
                                     placeholder: "none", size: 20});
         const parentLabel = el("label", {hidden: true}, "Production ", parent);
-        select.onchange = () => { parentLabel.hidden = select.value === "production"; offerProductions(); };
+        // a demo server has no production of its own
+        select.onchange = () => { parentLabel.hidden = ["production", "demo"].includes(select.value); offerProductions(); };
         const nameInput = el("input", {type: "text", class: "mono", "data-k": "name", value: name, required: true});
         nameInput.oninput = offerProductions;
         box.append(el("div", {class: "actions", style: "margin: 0"},
@@ -128,7 +129,7 @@ Nothing on the machine is changed.</p>
       const item = found[Number(box.dataset.i)];
       const stage = box.querySelector('[data-k="stage"]').value;
       items.push({name: box.querySelector('[data-k="name"]').value.trim(), stage,
-                  parent: stage === "production" ? "" : box.querySelector('[data-k="parent"]').value.trim(),
+                  parent: ["production", "demo"].includes(stage) ? "" : box.querySelector('[data-k="parent"]').value.trim(),
                   type: item.type, instance: item.instance});
     }
     if (!items.length) return fail("Choose at least one instance");

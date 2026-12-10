@@ -6,6 +6,7 @@
 {% endblock %}
 {% block content %}
 {% from "_list.html" import list_search, item %}
+{% from "_cron.html" import cron_field with context %}
 {% include "_list.html" %}
 <h1>Schedules</h1>
 <p class="muted">Actions run on an instance at the times of a crontab expression (minute hour day month weekday,
@@ -67,8 +68,7 @@ Saved in <span class="mono">{{ schedules_file }}</span>.</p>
     <label for="f-instance">Instance</label>
     <select id="f-instance">{% for key, t in targets.items() %}<option value="{{ key }}">{{ key }}{{ "" if t.live else " (draft)" }}</option>{% endfor %}</select>
     <label for="f-cron">When (crontab)</label>
-    <div><input type="text" id="f-cron" class="mono" placeholder="0 2 * * *  (every day at 02:00)">
-      <div class="muted" id="f-next" style="margin-top: 4px"></div></div>
+    {{ cron_field("f-cron") }}
     <label for="f-user">Acting as</label>
     <input type="text" id="f-user" placeholder="empty: {{ default_user }}" title="The name in the jobs, and the user the linked OmniaCLI is told acts there">
     <label for="f-history">History</label>
@@ -194,16 +194,6 @@ Saved in <span class="mono">{{ schedules_file }}</span>.</p>
     optionBoxes($("f-restore-options"), target.restore_fields || [], copy && copy.restore_options);
   }
 
-  let timer = null;
-  async function preview() {
-    const cron = $("f-cron").value.trim(), out = $("f-next");
-    if (!cron) { out.textContent = ""; return; }
-    const resp = await fetch(prefix + "/api/schedules/next?cron=" + encodeURIComponent(cron));
-    const data = await resp.json().catch(() => ({}));
-    out.textContent = resp.ok ? "Next: " + data.next.join(", ") : (data.error || "");
-    out.classList.toggle("error", !resp.ok);
-  }
-  $("f-cron").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(preview, 300); });
 
   function open(name) {
     const s = name === null ? null : SCHEDULES[NAMES.indexOf(name)];
@@ -221,7 +211,7 @@ Saved in <span class="mono">{{ schedules_file }}</span>.</p>
     $("f-script").checked = !!(s && s.script);
     if (s && s.script) { $("f-script-name").value = s.script.name; $("f-args").value = s.script.args || ""; }
     else $("f-args").value = "";
-    sync(); preview(); showError("");
+    sync(); $("f-cron").cronPreview(); showError("");
     form.hidden = false; form.scrollIntoView({behavior: "smooth"});
   }
   $("new").onclick = () => open(null);

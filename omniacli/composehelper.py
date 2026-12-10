@@ -103,10 +103,13 @@ ACTIONS = {
     "pull": [["pull"], ["up", "-d"]],
 }
 # the actions that take arguments (commands())
-WITH_ARGUMENTS = ("logs", "version", "port", "dump", "load", "update", "psql", "init", "link-filestore")
+WITH_ARGUMENTS = ("logs", "version", "port", "dump", "load", "update", "psql", "init", "drop", "link-filestore")
 DATABASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 MODULE = re.compile(r"[a-z0-9][a-z0-9_]{0,99}")
 LANGUAGE = re.compile(r"[a-z]{2,3}_[A-Z]{2}")
+# the demo data options init takes (plugin_api.odoo_demo_option: Odoo 18's
+# first two, 19's and 20's last two); none: --without-demo=all
+DEMO_OPTIONS = ("--without-demo=all", "--without-demo=", "--with-demo", "--without-demo")
 # where click-odoo-contrib and what it needs are, next to this venv, which
 # only root writes (the helper itself is there): pure Python, mounted read
 # only into a container of the Odoo service for click-odoo-update
@@ -154,6 +157,10 @@ SCRIPTS = {
                       'odoo db dump "$1" "$f" >&2 && cat "$f"',
     "dump-no-filestore": ODOO_DB + 'f="$(mktemp /tmp/omniacli-dump-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                                    'odoo db dump --no-filestore "$1" "$f" >&2 && cat "$f"',
+    # Odoo's own drop (the database and its filestore); a database that is
+    # not there is no error (odoo db drop of Odoo 18 and 19 exits 1 for it)
+    "drop": ODOO_DB + 'if psql -d postgres -Atl | cut -d "|" -f 1 | grep -qxF -- "$1"; '
+                      'then exec odoo db drop "$1"; else echo "No database $1: nothing to drop"; fi',
     "load": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
                       'cat > "$f"; odoo db load --force "$1" "$f"',
     "load-neutralize": ODOO_DB + 'f="$(mktemp /tmp/omniacli-load-XXXXXX.zip)"; trap \'rm -f "$f"\' EXIT; '
@@ -360,18 +367,31 @@ def commands(project: Path, action: str, args: list[str]) -> list[list[str]]:
             return [_script(service(project, args[0]), "update-modules", _database(args[1]), ",".join(modules))]
         raise HelperError("usage: update <service> <database> [--modules a,b]")
     if action == "init":
-        # init <odoo service> <database> <modules> [<language>]: a new database,
-        # in a container of its own (the image's entrypoint gives the connection)
-        if len(args) not in (3, 4):
-            raise HelperError("usage: init <service> <database> <modules> [<language>]")
+        # init <odoo service> <database> <modules> [<language>] [<demo option>]:
+        # a new database, in a container of its own (the image's entrypoint
+        # gives the connection); no demo option: without demo data
+        usage = f"usage: init <service> <database> <modules> [<language>] [{' | '.join(DEMO_OPTIONS)}]"
+        if len(args) not in (3, 4, 5):
+            raise HelperError(usage)
         modules = args[2].split(",")
         if not all(MODULE.fullmatch(m) for m in modules):
             raise HelperError(f"{args[2]!r} is not a list of module names")
-        if args[3:] and not LANGUAGE.fullmatch(args[3]):
-            raise HelperError(f"{args[3]!r} is not a language, as it_IT")
+        rest = args[3:]
+        demo = rest.pop() if rest and rest[-1] in DEMO_OPTIONS else "--without-demo=all"
+        if len(rest) > 1:
+            raise HelperError(usage)
+        if rest and not LANGUAGE.fullmatch(rest[0]):
+            raise HelperError(f"{rest[0]!r} is not a language, as it_IT")
         return [["run", "--rm", "-T", service(project, args[0]), "odoo", "-d", _database(args[1]),
-                 "-i", ",".join(modules), "--stop-after-init", "--without-demo=all", "--no-http",
-                 *(["--load-language", args[3]] if args[3:] else [])]]
+                 "-i", ",".join(modules), "--stop-after-init", demo, "--no-http",
+                 *(["--load-language", rest[0]] if rest else [])]]
+    if action == "drop":
+        # drop <odoo service> <database>: the database and its filestore, in a
+        # container of its own (the service is stopped)
+        if len(args) != 2:
+            raise HelperError("usage: drop <service> <database>")
+        return [["run", "--rm", "-T", "--entrypoint", "sh", service(project, args[0]), "-c", SCRIPTS["drop"],
+                 "sh", _database(args[1])]]
     if action == "psql":
         # psql <database service> <database>: on a terminal, the web shell's
         if len(args) != 2:

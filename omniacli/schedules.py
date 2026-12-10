@@ -24,7 +24,7 @@ import yaml
 from croniter import croniter
 
 from . import linkcopy, ops
-from .config import ROLES, SERVER_NAME, ConfigError, LinkSource, parse_link_source
+from .config import ROLES, SERVER_NAME, ConfigError, LinkSource, check_cron, parse_link_source
 from .jobs import FINISHED, Job, JobFailed, JobManager
 from .plugin_api import restore_fetched
 from .links import link_headers
@@ -82,15 +82,6 @@ class Schedule:
                                         (f"copy from {self.copy.source.label}" if self.copy else "", self.copy),
                                         (f"script {self.script.name}" if self.script else "", self.script))
                 if on]
-
-
-def check_cron(expr: str, where: str) -> str:
-    """A crontab expression of 5 fields (minute hour day month weekday)."""
-    expr = " ".join(str(expr or "").split())
-    if len(expr.split(" ")) != 5 or not croniter.is_valid(expr):
-        raise ConfigError(f"{where}: {expr!r} is not a crontab expression of 5 fields "
-                          "(minute hour day-of-month month day-of-week)")
-    return expr
 
 
 def next_runs(expr: str, count: int = 3, now: datetime.datetime | None = None) -> list[datetime.datetime]:
@@ -321,9 +312,10 @@ class ScheduleHistory:
 
 
 class Scheduler:
-    """Fires each enabled schedule at the minutes its crontab matches. A run
-    missed while OmniaCLI was stopped is not made up; one that finds a job
-    on its instance is skipped."""
+    """Fires each enabled schedule at the minutes its crontab matches, and
+    makes the database of each live demo server again at the minutes of its
+    demo cron. A run missed while OmniaCLI was stopped is not made up; one
+    that finds a job on its instance is skipped."""
 
     def __init__(self, settings, jobs: JobManager, link_clients, history: ScheduleHistory, consumers=None):
         self.settings = settings
@@ -333,6 +325,8 @@ class Scheduler:
         # the puller connections (consumer.Consumers): a copy from a puller
         self.consumers = consumers
         self.schedules: dict[str, Schedule] = {}
+        # demo server name -> its last run: {time, trigger, job, status, message}
+        self.demo_runs: dict[str, dict] = {}
         self._task: asyncio.Task | None = None
 
     def load(self) -> None:
@@ -353,14 +347,19 @@ class Scheduler:
             now = datetime.datetime.now()
             minute = now.replace(second=0, microsecond=0)
             # each minute once, however early a sleep ends
-            due = [] if minute == last else list(self.schedules.values())
+            fresh = minute != last
             last = minute
-            for schedule in due:
+            for schedule in list(self.schedules.values()) if fresh else []:
                 try:
                     if schedule.enabled and croniter.match(schedule.cron, minute):
                         self.fire(schedule, "cron")
                 except Exception:  # noqa: BLE001 - the loop must survive
                     _logger.exception("Schedule %s crashed", schedule.name)
+            for server in self.demo_due(minute) if fresh else []:
+                try:
+                    self.fire_demo(server, "cron")
+                except Exception:  # noqa: BLE001 - the loop must survive
+                    _logger.exception("Demo database of %s crashed", server.name)
             # just past the next minute
             await asyncio.sleep(60 - now.second - now.microsecond / 1e6 + 0.5)
 
@@ -397,6 +396,43 @@ class Scheduler:
                                lambda job: self.run(job, schedule, instance))
         self.history.add(schedule, {"time": stamp, "trigger": trigger, "job": job.id,
                                     "status": job.status, "message": ""})
+        return job
+
+    def demo_due(self, minute: datetime.datetime) -> list:
+        """The live demo servers whose demo cron matches minute."""
+        due = []
+        for server in list(self.settings.servers.values()):
+            try:
+                if (server.stage == "demo" and server.active and server.demo is not None
+                        and croniter.match(server.demo.cron, minute)):
+                    due.append(server)
+            except Exception:  # noqa: BLE001 - one bad cron must not stop the others
+                _logger.exception("Demo cron of %s", server.name)
+        return due
+
+    def fire_demo(self, server, trigger: str, user: str = "") -> Job | None:
+        """Make the demo server's database again now (trigger cron, or manual
+        by user); None (and its last run saying why) when it cannot start.
+        By cron it is skipped while a job runs on the instance; by hand it
+        waits for it, as every job does."""
+        stamp = datetime.datetime.now().isoformat(timespec="seconds")
+        instance, demo = server.test, server.demo
+        problem = None
+        if server.stage != "demo" or demo is None or instance is None or not server.active:
+            problem = f"{server.name} is not a live demo server"
+        elif trigger == "cron" and self.jobs.is_busy(instance.key):
+            problem = "skipped: another job is running on the instance"
+        if problem:
+            _logger.warning("Demo database of %s: %s", server.name, problem)
+            self.demo_runs[server.name] = {"time": stamp, "trigger": trigger, "job": None,
+                                           "status": "skipped", "message": problem}
+            return None
+        source = f"manual: {user}" if trigger == "manual" else f"demo {server.name} (cron)"
+        job = self.jobs.submit(f"Recreate demo database {instance.key}", [instance.key], source,
+                               lambda job: instance.plugin.recreate_database(job, instance, list(demo.modules),
+                                                                             demo.demo_data, demo.language))
+        self.demo_runs[server.name] = {"time": stamp, "trigger": trigger, "job": job.id,
+                                       "status": job.status, "message": ""}
         return job
 
     async def run(self, job: Job, schedule: Schedule, instance) -> None:

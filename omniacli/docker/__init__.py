@@ -23,6 +23,11 @@ shared with production through hard links (the default: the backup without
 filestore, then the helper's link-filestore; Odoo 19 and later), copied, or
 none.
 
+A demo server (stage demo, Odoo 18 to 20): its database made again from
+nothing at the times of its cron, as the Odoo plugin does: the project
+stopped, odoo db drop, odoo -i the modules (with the demo data or without,
+in a language), both in a container of their own, the project started.
+
 Not in it yet: setting every password to admin, discover, the CPU and
 memory charts.
 
@@ -46,6 +51,7 @@ from ..plugin_api import (
     ERROR,
     PLUGIN_API,
     WARNING,
+    DEMO_ODOO_MAJORS,
     Action,
     ActionRefused,
     Check,
@@ -58,6 +64,8 @@ from ..plugin_api import (
     ServicePlugin,
     backup_into,
     capture,
+    check_unknown_odoo_modules,
+    odoo_demo_option,
     restart,
     run,
     start,
@@ -182,6 +190,7 @@ class DockerPlugin(ServicePlugin):
     label = "Odoo (Docker Compose)"
     api_version = PLUGIN_API
     mcp_help = MCP_HELP
+    has_demo_database = True
 
     @property
     def has_compose(self) -> bool:
@@ -344,6 +353,40 @@ class DockerPlugin(ServicePlugin):
             job.log(f"WARNING: the modules of {instance.key} are not updated and it is not restarted: "
                     "do it by hand when the code differs from the backup's")
             return
+        await start(job, instance)
+
+    async def recreate_database(self, job: Job, instance: Instance, modules: list[str], demo_data: bool,
+                                language: str) -> None:
+        """A demo server's database made again from nothing: stop the
+        project, drop the database with its filestore, odoo -i the modules,
+        start it. Odoo 18, 19 and 20 only (refused before anything is
+        touched); the version is the running Odoo's, so a project left
+        stopped by a failed run is started first to ask it."""
+        opts = instance.options
+        major = await instance_major(instance)
+        if major is None:
+            job.log(f"--- the Odoo version of {instance.key} is not known: start it to ask")
+            await start(job, instance)
+            major = await instance_major(instance)
+        if major not in DEMO_ODOO_MAJORS:
+            raise JobFailed(f"{instance.key} runs Odoo {major if major is not None else 'of an unknown version'}: "
+                            "a demo database is made again only on Odoo "
+                            + ", ".join(str(m) for m in DEMO_ODOO_MAJORS) + ": nothing was touched")
+        await stop(job, instance)
+        try:
+            job.log(f"--- drop database {opts.database} and its filestore")
+            await _helper(job, instance, "drop", opts.odoo_service, opts.database)
+            job.log(f"--- database {opts.database}: install {', '.join(modules)}, "
+                    + ("with" if demo_data else "without") + " demo data"
+                    + (f", language {language}" if language else ""))
+            first_line = len(job.lines)
+            await _helper(job, instance, "init", opts.odoo_service, opts.database, ",".join(modules),
+                          *([language] if language else []), odoo_demo_option(major, demo_data))
+            check_unknown_odoo_modules(job, first_line)
+        except JobFailed:
+            job.log(f"{instance.key} is left stopped: its database may be missing or half made")
+            raise
+        job.log(f"The new database {opts.database} has the user admin with password admin")
         await start(job, instance)
 
     # --- the pages ---------------------------------------------------------

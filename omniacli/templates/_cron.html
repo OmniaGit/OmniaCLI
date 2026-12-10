@@ -1,0 +1,24 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- When something runs: a crontab expression (minute hour day month
+    weekday), its next runs shown under it as it is typed. The same field in
+    the schedules' form and in a demo server's settings. After setting its
+    value from a script, call input.cronPreview(). -#}
+{% macro cron_field(id, placeholder="0 2 * * *  (every day at 02:00)", attrs="") -%}
+<div><input type="text" id="{{ id }}" class="mono" placeholder="{{ placeholder }}" {{ attrs }}>
+  <div class="muted" id="{{ id }}-next" style="margin-top: 4px"></div></div>
+<script>
+(() => {
+  const input = document.getElementById({{ id | tojson }}), out = document.getElementById({{ (id ~ "-next") | tojson }});
+  let timer = null;
+  input.cronPreview = async () => {
+    const cron = input.value.trim();
+    if (!cron) { out.textContent = ""; out.classList.remove("error"); return; }
+    const resp = await fetch({{ (prefix ~ "/api/schedules/next?cron=") | tojson }} + encodeURIComponent(cron)).catch(() => null);
+    const data = resp ? await resp.json().catch(() => ({})) : {};
+    out.textContent = resp && resp.ok ? "Next: " + data.next.join(", ") : (data.error || "");
+    out.classList.toggle("error", !(resp && resp.ok));
+  };
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(input.cronPreview, 300); });
+})();
+</script>
+{%- endmacro %}

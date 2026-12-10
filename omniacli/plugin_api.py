@@ -75,6 +75,7 @@ __all__ = [
     "run", "capture", "as_user", "backup_into", "restart", "start", "stop", "service_state", "base_env", "system_user",
     "ROLES", "SERVER_NAME", "USER_NAME", "Field", "FormButton", "Action", "ActionRefused", "Host",
     "Discovered", "COMPOSE_TOOLS", "is_sql_dump", "sql_dump_problem",
+    "DEMO_ODOO_MAJORS", "odoo_demo_option", "check_unknown_odoo_modules",
 ]
 
 
@@ -92,6 +93,35 @@ def system_user() -> str:
         return pwd.getpwuid(os.getuid()).pw_name
     except (ImportError, KeyError):
         return os.environ.get("USER", "omniacli")
+
+
+# the Odoo versions whose database a demo server makes again from nothing,
+# natively or in Docker (their demo options and drop functions checked
+# 2026-12-09)
+DEMO_ODOO_MAJORS = (18, 19, 20)
+# what Odoo writes, and then exits 0, for a module it does not know (the
+# same in Odoo 18, 19 and 20, odoo/modules/loading.py)
+_UNKNOWN_MODULES = "invalid module names, ignored: "
+
+
+def odoo_demo_option(major: int, demo_data: bool) -> str:
+    """The option of a new Odoo database's demo data. Odoo 18 loads them
+    unless --without-demo names modules: empty, they are loaded; Odoo 19 and
+    20 load none unless --with-demo. Either wins over the config file
+    (checked 2026-12-09 with their own parse_config and a config file saying
+    the opposite)."""
+    if major <= 18:
+        return "--without-demo=" if demo_data else "--without-demo=all"
+    return "--with-demo" if demo_data else "--without-demo"
+
+
+def check_unknown_odoo_modules(job: Job, first_line: int) -> None:
+    """JobFailed when the job's log from first_line on has Odoo's warning
+    about modules it does not know (odoo -i ignores them and exits 0)."""
+    for line in job.lines[first_line:]:
+        if _UNKNOWN_MODULES in line:
+            ignored = line.split(_UNKNOWN_MODULES, 1)[1].strip()
+            raise JobFailed(f"Odoo does not know the modules {ignored}: they are not installed")
 
 
 ERROR, WARNING = "error", "warning"
@@ -308,6 +338,9 @@ class ServicePlugin(ABC):
     # True: restore() also takes a plain SQL dump (pg_dump --format=plain,
     # its name ends in .sql, sqldump.py), besides a backup zip
     restores_sql: bool = False
+    # True: recreate_database makes an instance's database again from
+    # nothing, and the type's servers may be demo servers (stage demo)
+    has_demo_database: bool = False
 
     # --- what every plugin does ----------------------------------------
 
@@ -384,6 +417,15 @@ class ServicePlugin(ABC):
         folder (the zip) and places each path on its disk. Raise JobFailed
         when it cannot be told."""
         raise JobFailed(f"{self.label} has no room check of a restore")
+
+    async def recreate_database(self, job: Job, instance: Instance, modules: list[str], demo_data: bool,
+                                language: str) -> None:
+        """A demo server's database made again from nothing (has_demo_database):
+        stop the instance, drop its database and its files, make a new one with
+        modules installed, with the type's demo data or without, in language
+        (empty: the type's default), start the instance. Raise
+        JobFailed when it cannot be done."""
+        raise NotImplementedError
 
     async def restore(self, job: Job, instance: Instance, backup_zip: Path, options: dict) -> None:
         """Load a file of backup (made here or by a linked instance) into the
@@ -551,7 +593,7 @@ async def restore_fetched(job: Job, instance: Instance, backup_zip: Path, option
 
 
 ASYNC_METHODS = ("checks", "after_pull", "backup", "backup_choices", "backup_estimate", "restore_room", "restore",
-                 "before_start", "dev_setup", "discover")
+                 "recreate_database", "before_start", "dev_setup", "discover")
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 

@@ -609,6 +609,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     app.state.pullers, app.state.publications, app.state.consumers = pullers, publications, consumers
     app.state.sessions, app.state.authenticator = sessions, authenticator
     app.state.live_shells = live_shells
+    app.state.scheduler = scheduler
 
     @app.middleware("http")
     async def error_pages(request: Request, call_next):
@@ -1026,6 +1027,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                               "web": c.test.web_url if c.test else None}
                              for c in settings.children(srv.name)],
                 "busy_job": {i.key: jobs.running_on(i.key) for i in shown},
+                # a demo server: its settings, next runs, last run and Recreate now
+                "demo": demo_view(request, srv, me),
                 # Odoo started by OmniaCLI: its pid, None when stopped
                 "running": {i.key: ops.managed_pid(i) for i in shown if i.restart.type == "process"},
                 "service_state": service_states,
@@ -1034,6 +1037,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "jobs": [j for j in jobs.recent(200) if any(k.startswith(f"{server}/") for k in j.instances)][:10],
             },
         )
+
+    def demo_view(request: Request, srv, me: Principal) -> dict | None:
+        """What the page of a demo server shows of its database made again."""
+        if srv.stage != "demo" or srv.demo is None or srv.test is None:
+            return None
+        demo = srv.demo
+        return {"cron": demo.cron, "modules": demo.modules, "demo_data": demo.demo_data, "language": demo.language,
+                "next": [t.isoformat(sep=" ", timespec="minutes") for t in schedules.next_runs(demo.cron, 3)],
+                "last": scheduler.demo_runs.get(srv.name),
+                "database": str(srv.test.plugin.describe(srv.test).get("database") or srv.test.key),
+                "url": f"{prefix_of(request)}/servers/{srv.name}/demo/recreate" if me.can("developer") else None}
 
     def settings_rows(inst: Instance) -> list[tuple]:
         """(label, value, kind) of the plugin's fields that apply to the instance."""
@@ -1159,6 +1173,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 lambda job: ops.pull(job, instance, only),
             )
         )
+
+    @app.post("/servers/{server}/demo/recreate")
+    async def action_demo_recreate(request: Request, server: str, user: Principal = Depends(developer)):
+        """Recreate now: a demo server's database made again from nothing."""
+        srv = active_server(server)
+        if srv.stage != "demo" or srv.demo is None or srv.test is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"{server} is not a demo server")
+        job = scheduler.fire_demo(srv, "manual", str(user))
+        if job is None:
+            return refuse(scheduler.demo_runs[srv.name]["message"])
+        return started(request, job)
 
     @app.post("/servers/{server}/{role}/pull-restart")
     async def action_pull_restart(request: Request, server: str, role: str, user: Principal = Depends(developer)):
@@ -1815,7 +1840,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     "logs_dir": str(settings.logs_dir),
                     # what the form offers: the loaded plugins, with their fields
                     "types": {n: {"label": p.label, "has_process": p.has_process, "has_compose": p.has_compose,
-                                  "has_restore": p.has_restore,
+                                  "has_restore": p.has_restore, "has_demo_database": p.has_demo_database,
                                   "fields": [_field_dict(f) for f in p.fields()]}
                               for n, p in plugins.registry().plugins.items()},
                     "default_type": plugins.DEFAULT_TYPE,
