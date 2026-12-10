@@ -166,7 +166,22 @@ run code as OmniaCLI's user.
   `.json.sig`), checked with `plugins.public_key`. A base template also ships
   in the package. Whoever controls the download server can withhold a
   template, not hand out one of their own.
-- Built from DockerOdooPLM, one per branch (`18.0`, `19.0`, `20.0`).
+- Built from DockerOdooPLM, one per branch (`18.0`, `19.0`, `20.0`):
+  `odooplm-18` (PostgreSQL 16, as the branch's own compose), `odooplm-19`
+  and `odooplm-20` (PostgreSQL 17). The images of the three branches share
+  the user `odoo` (100:101), `/mnt/odooplm-addons`, the entrypoint and
+  Python 3.12, and Odoo 18 and 19 have every parameter of the template,
+  with the same defaults as 20 (read in their `tools/config.py`).
+- *Verified* 2026-12-10 for `odooplm-18` and `odooplm-19` with the `-slim`
+  images, without root: a project written as the helper's `create` writes
+  it (its own functions), then the compose helper's `init odoo main plm`
+  and `start` (its `commands()`, the root safety check skipped): Odoo
+  answers, XML-RPC login admin/admin, `plm` installed without demo data;
+  then `stop`, `drop`, `init ... plm,contacts it_IT` with demo data
+  (`--without-demo=` on 18, `--with-demo` on 19), `start`: `DROP DB` in
+  the log, both modules with their demo data, `it_IT` the only language.
+  *Not verified*: a whole workspace job as root (disk, slice, firewall,
+  nginx names), the full images (not the slim ones).
 - Their sources live in this repository, `templates/<name>/`; the base
   template of the package is taken from there.
 - Published by `Setup/release.py` of OmniaConfigurator3, a target
@@ -341,6 +356,7 @@ cannot dump without the filestore: there only the copy is offered (the
 | `https://<domain>`, `https://test.<domain>` | production and test of the workspace's **main instance**, chosen by its admins |
 | `https://<instance>.<domain>`, `https://<instance>.test.<domain>` | production and test of every instance |
 | `https://<sub>.<domain>`, `https://<sub>.test.<domain>` | optional subdomains, each given to an instance (later also a service of the workspace, the API container) |
+| `https://<instance>.<domain>`, `https://<sub>.<domain>` | a **demo instance** (test only, stage demo): its test on the production's names, no `.test.` name (decided 2026-12-10) |
 
 - The domain is a field of the workspace, set by class 1; a domain belongs
   to one workspace, and is not under another workspace's. A subdomain is one

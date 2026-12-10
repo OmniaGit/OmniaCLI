@@ -346,6 +346,11 @@ instance of a workspace is one Docker project of both, made by the root
 helper (`workspacehelper.py`, its ports, subnets and `.env` per pair). Making
 them environments is a work of its own, not done.
 
+A **demo instance** of a workspace (New instance, Kind *demo*, 2026-12-10)
+is the exception: its test only (the root helper's `create-demo`), a server
+of stage `demo`, its database made by the demo job above when it is created
+and at its cron's times (README, Workspaces).
+
 ## Next steps
 
 1. Workspaces as environments (above).

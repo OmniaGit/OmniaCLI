@@ -43,6 +43,10 @@ def storage_path(ws: Workspace) -> Path:
     return Path(config.bound_root(ws.storage))
 
 
+# the type of every server a workspace's instance is (omniacli/docker)
+SERVER_TYPE = "docker"
+
+
 def server_name(ws: Workspace, instance: str) -> str:
     return f"{ws.name}-{instance}"
 
@@ -73,36 +77,49 @@ async def apply_limits(job: Job, ws: Workspace) -> dict:
 
 
 async def create_instance(job: Job, ws: Workspace, instance: str, template: stacktemplates.Template,
-                          values: dict[str, str]) -> dict:
+                          values: dict[str, str], demo: config.DemoSettings | None = None,
+                          logs_dir: Path | None = None) -> dict:
     """The disk, the two projects, their databases, started: the server's
-    data for the servers file (production and test, type docker)."""
+    data for the servers file (production and test, type docker). With
+    demo settings a demo instance: its test only, its database made by the
+    demo job itself (the plugin's recreate_database, as its cron does), the
+    server of stage demo."""
     if not ws.storage or not ws.limits.get("disk_gb"):
         raise JobFailed(f"workspace {ws.name} has no storage or no disk limit: the machine's admins set them")
     job.log(f"--- the disk of workspace {ws.name} ({ws.limits['disk_gb']:g} GB, in {ws.storage})")
     await _helper(job, "disk", ws.name, ws.storage, str(int(ws.limits["disk_gb"])))
     await apply_limits(job, ws)
-    job.log(f"--- instance {instance} from template {template.name} {template.version}")
-    made = await _helper(job, "create", ws.name, ws.storage, instance, template.name, json.dumps(values))
-    try:
-        modules = values.get("INIT_MODULES") or "base"
-        language = values.get("INIT_LANG") or ""
-        for role, info in made["roles"].items():
-            job.log(f"--- {role}: database {made['database']} with {modules}")
-            await run(job, compose(info["folder"], "init", made["odoo_service"], made["database"], modules,
-                                   *([language] if language else [])), timeout=INIT_TIMEOUT)
-            await run(job, compose(info["folder"], "start"), timeout=HELPER_TIMEOUT)
-    except BaseException:
-        job.log(f"--- the creation failed: instance {instance} removed")
-        await run(job, helper("remove", ws.name, ws.storage, instance), check=False, timeout=HELPER_TIMEOUT)
-        raise
-    job.log("The new databases have the user admin with password admin: change it at the first login.")
-    return {
-        "type": "docker",
+    job.log(f"--- {'demo ' if demo else ''}instance {instance} from template {template.name} {template.version}")
+    made = await _helper(job, "create-demo" if demo else "create", ws.name, ws.storage, instance, template.name,
+                         json.dumps(values))
+    data = {
+        "type": SERVER_TYPE,
         **{role: {"database": made["database"], "odoo_service": made["odoo_service"],
                   "db_service": made["db_service"], "http_port": info["http_port"], "update_modules": True,
                   "restart": {"type": "compose", "service": info["folder"], "sudo": True}, "repositories": []}
            for role, info in made["roles"].items()},
     }
+    if demo:
+        data = {**data, "stage": "demo", "demo": demo.to_dict()}
+    try:
+        if demo:
+            name = server_name(ws, instance)
+            test = config.parse_servers({name: data}, logs_dir)[name].test
+            await test.plugin.recreate_database(job, test, list(demo.modules), demo.demo_data, demo.language)
+        else:
+            modules = values.get("INIT_MODULES") or "base"
+            language = values.get("INIT_LANG") or ""
+            for role, info in made["roles"].items():
+                job.log(f"--- {role}: database {made['database']} with {modules}")
+                await run(job, compose(info["folder"], "init", made["odoo_service"], made["database"], modules,
+                                       *([language] if language else [])), timeout=INIT_TIMEOUT)
+                await run(job, compose(info["folder"], "start"), timeout=HELPER_TIMEOUT)
+    except BaseException:
+        job.log(f"--- the creation failed: instance {instance} removed")
+        await run(job, helper("remove", ws.name, ws.storage, instance), check=False, timeout=HELPER_TIMEOUT)
+        raise
+    job.log("The new databases have the user admin with password admin: change it at the first login.")
+    return data
 
 
 async def remove_instance(job: Job, ws: Workspace, instance: str) -> None:

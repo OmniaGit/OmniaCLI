@@ -2,6 +2,7 @@
 {% extends "base.html" %}
 {% from "_credentials.html" import credentials_table, credentials_script %}
 {% from "_repositories.html" import repositories as repositories_widget, repositories_script with context %}
+{% from "_demo.html" import demo_fields with context %}
 {% block title %}{{ ws.name }} · OmniaCLI{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
 {{ crumbs([("Dashboard", "/"), ("Workspace " ~ ws.name, None)]) }}
@@ -15,7 +16,8 @@ these users. A user created here sees this workspace's servers only.</p>
 <h2>Disk</h2>
 <div class="panel" style="margin-bottom: 16px"><div id="ws-disk"><span class="muted">Loading…</span></div></div>
 <h2>Instances</h2>
-<p class="muted">Each instance has a production and a test, made from a template, on the workspace's disk.
+<p class="muted">Each instance has a production and a test, made from a template, on the workspace's disk;
+a demo instance has its test only, whose database is made again from nothing at set times.
 A new database has the user <strong>admin</strong> with password <strong>admin</strong>: change it at the first login.</p>
 <div class="panel" style="margin-bottom: 16px">
   <div class="scroll">
@@ -24,6 +26,7 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
     {% for name in servers %}
     <tr data-server="{{ name }}">
       <td><a href="{{ prefix }}/servers/{{ name }}"><strong>{{ name }}</strong></a>
+        {% if demo.get(name) %}<span class="muted">· demo, made again at <span class="mono">{{ demo[name].cron }}</span></span>{% endif %}
         {{ repositories_widget(repositories.get(name) or {}, name, prefix ~ "/api/workspaces/" ~ (ws.name | urlencode) ~ "/repositories") }}
         {% for role, info in (parameters.get(name) or {}).items() if info %}
         <details style="margin-top: 6px" class="params" data-role="{{ role }}">
@@ -74,8 +77,18 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
     <input type="text" id="instance-name" class="mono" placeholder="a-z 0-9 -: the server is {{ ws.name }}-&lt;name&gt;">
     <label for="instance-template">Template</label>
     <select id="instance-template">{% for t in templates %}<option value="{{ t.name }}">{{ t.label }} ({{ t.version }})</option>{% endfor %}</select>
+    <label for="instance-kind">Kind</label>
+    <select id="instance-kind" title="A demo instance has its test only: its database is dropped and made again from nothing at the times set below">
+      <option value="pair">production and test</option><option value="demo" id="instance-kind-demo">demo (test only, made again at set times)</option>
+    </select>
   </div>
   <div class="form-grid" id="template-fields" style="margin-top: 8px"></div>
+  <fieldset id="instance-demo" hidden style="margin-top: 8px">
+    <legend>Demo database</legend>
+    <p class="muted" style="margin-top: 0">Made now with these modules, then dropped with its filestore and made
+      again from nothing at these times (Odoo 18, 19 and 20); the new one has the user admin with password admin.</p>
+    {{ demo_fields("new-demo", "plm, plm_web_3d") }}
+  </fieldset>
   <div class="actions"><button type="button" id="create-instance">Create</button></div>
   {% endif %}
 </div>
@@ -230,18 +243,30 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
   for (const button of document.querySelectorAll("[data-remove-instance]")) {
     button.onclick = async () => {
       const server = button.closest("tr").dataset.server;
-      if (!confirm(`Remove ${server}? Its production and test, their databases and files are deleted.`)) return;
+      if (!confirm(`Remove ${server}? Its production and test (a demo instance: its test), their databases and files are deleted.`)) return;
       const data = await postWs("instances/delete", {server});
       if (data) location.href = "{{ prefix }}/jobs/" + data.job;
     };
   }
   const templates = {{ templates | tojson }};
   const fieldsBox = document.getElementById("template-fields"), templateSelect = document.getElementById("instance-template");
+  const kindSelect = document.getElementById("instance-kind"), demoBox = document.getElementById("instance-demo");
+  // a demo instance's modules and language are its demo settings: the
+  // template's fields for the first database are not asked then
+  const DEMO_REPLACES = ["INIT_MODULES", "INIT_LANG"];
+  const isDemo = () => kindSelect && kindSelect.value === "demo";
   function drawFields() {
     if (!fieldsBox) return;
     fieldsBox.textContent = "";
     const t = templates.find((x) => x.name === templateSelect.value);
+    const option = document.getElementById("instance-kind-demo");
+    option.disabled = !{{ has_demo | tojson }};
+    if (option.disabled && kindSelect.value === "demo") kindSelect.value = "pair";
+    demoBox.hidden = !isDemo();
+    const modules = document.getElementById("new-demo-modules");
+    if (!modules.value) modules.value = ((t ? t.fields : []).find((f) => f.name === "INIT_MODULES") || {}).default || "";
     for (const f of t ? t.fields : []) {
+      if (isDemo() && DEMO_REPLACES.includes(f.name)) continue;
       const label = document.createElement("label");
       label.textContent = f.label;
       let input;
@@ -261,12 +286,14 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
   }
   if (templateSelect) {
     templateSelect.onchange = drawFields;
+    kindSelect.onchange = drawFields;
     drawFields();
     document.getElementById("create-instance").onclick = async () => {
       const values = {};
       for (const input of fieldsBox.querySelectorAll("[data-field]")) values[input.dataset.field] = input.value;
-      const data = await postWs("instances/create", {instance: document.getElementById("instance-name").value.trim(),
-                                                     template: templateSelect.value, values});
+      const body = {instance: document.getElementById("instance-name").value.trim(), template: templateSelect.value, values};
+      if (isDemo()) body.demo = OmniaDemo.read("new-demo");
+      const data = await postWs("instances/create", body);
       if (data) location.href = "{{ prefix }}/jobs/" + data.job;
     };
   }

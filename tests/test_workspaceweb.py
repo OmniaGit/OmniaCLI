@@ -158,6 +158,18 @@ def test_helper_web_letsencrypt(web_root):
     assert ["systemctl", "reload", "nginx"] in web_root["calls"] or ["systemctl", "is-active", "nginx"] in web_root["calls"]
 
 
+def test_helper_web_demo_instance(web_root):
+    """A demo instance (test only) answers on the production's names."""
+    storage = str(web_root["storage"])
+    port = workspacehelper.create_demo("acme", storage, "shop", "odooplm-20", "{}")["roles"]["test"]["http_port"]
+    made = workspacehelper.web("acme", storage, spec(subdomains={"demo": "shop"}))
+    assert made["names"] == ["acme.it", "main.acme.it", "test.acme.it", "main.test.acme.it",
+                             "shop.acme.it", "demo.acme.it"]
+    site = web_root["site"].read_text()
+    assert f"proxy_pass http://127.0.0.1:{port};" in site
+    assert "shop.test.acme.it" not in site and "demo.test.acme.it" not in site
+
+
 def test_helper_web_refusals_and_rollback(web_root):
     storage, state = str(web_root["storage"]), web_root["web"]
     for change, message in (({"domain": "not a domain"}, "not a domain name"), ({"main": "nope"}, "not an instance"),

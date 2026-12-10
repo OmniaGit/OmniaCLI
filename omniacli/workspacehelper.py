@@ -4,6 +4,7 @@
 
     omniacli workspace-helper disk <workspace> <storage> <size in GB>
     omniacli workspace-helper create <workspace> <storage> <instance> <template> <values as JSON>
+    omniacli workspace-helper create-demo <workspace> <storage> <instance> <template> <values as JSON>
     omniacli workspace-helper remove <workspace> <storage> <instance>
     omniacli workspace-helper limits <workspace> <cpus> <memory in GB>
     omniacli workspace-helper space
@@ -43,7 +44,8 @@ systemd slice /etc/systemd/system/omniacli_<workspace>.slice (CPUQuota of
 templates put every service in (cgroup_parent: ${SLICE}); written again
 with other limits, they apply to the containers running.
 
-create: an instance of the workspace from a template, production and test,
+create: an instance of the workspace from a template, production and test
+(create-demo: its test only, a demo instance),
 each a compose project <storage>/<workspace>/<instance>/<role> of root's
 (compose.yaml of the template, .env of its checked values and of what this
 helper makes: ports on 127.0.0.1, the database password, the project's
@@ -933,7 +935,8 @@ def _owner(spec: str) -> tuple[int, int]:
     return int(uid), int(gid)
 
 
-def create(name: str, storage: str, instance: str, template_name: str, values_json: str) -> dict:
+def create(name: str, storage: str, instance: str, template_name: str, values_json: str,
+           roles: tuple[str, ...] = ROLES) -> dict:
     image, mount = workspace(name, storage)
     _name("instance", instance)
     if not mounted(image, mount):
@@ -955,10 +958,10 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
     except stacktemplates.TemplateError as exc:
         raise HelperError(str(exc)) from None
     _, caller_uid, _ = caller()
-    ports = pick_ports(2 * len(ROLES))
+    ports = pick_ports(2 * len(roles))
     if not firewall_in_place():
         firewall("on")
-    subnets = pick_subnets(len(ROLES))
+    subnets = pick_subnets(len(roles))
     database = instance.replace("-", "_")
     made = {"workspace": name, "instance": instance, "template": template.name, "version": template.version,
             "database": database, "odoo_service": template.odoo_service, "db_service": template.db_service,
@@ -967,7 +970,7 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
     try:
         _write(folder / INSTANCE_FILE, json.dumps({"template": template.name, "version": template.version,
                                                    "database": database}) + "\n")
-        for index, role in enumerate(ROLES):
+        for index, role in enumerate(roles):
             project = folder / role
             project.mkdir(mode=0o755)
             # the customer's repositories of the role: OmniaCLI's user clones there
@@ -999,6 +1002,12 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
         shutil.rmtree(folder, ignore_errors=True)
         raise
     return made
+
+
+def create_demo(name: str, storage: str, instance: str, template_name: str, values_json: str) -> dict:
+    """A demo instance: its test only (a demo server has no production; its
+    database is made by the demo job, docs/environments.md)."""
+    return create(name, storage, instance, template_name, values_json, roles=("test",))
 
 
 def _admin_password(conf: str) -> str | None:
@@ -1039,6 +1048,8 @@ def conf(name: str, storage: str, instance: str, role: str, spec_json: str) -> d
     if not isinstance(spec, dict):
         raise HelperError("the configuration is a JSON object {repositories, parameters, debug, bounds}")
     project = folder / role
+    if not (project / ".env").is_file():
+        raise HelperError(f"instance {instance} has no {role}")
     state = role_state(project)
     repos = spec.get("repositories", state["repositories"])
     if not isinstance(repos, list) or not all(isinstance(r, str) and REPOSITORY.fullmatch(r) for r in repos):
@@ -1108,11 +1119,16 @@ def _env(project: Path) -> dict[str, str]:
     return values
 
 
-def instances_on_disk(mount: Path) -> list[str]:
-    """The instances of a mounted workspace: <instance>/<role>/.env of every role."""
-    return sorted(p.name for p in mount.iterdir()
-                  if WORKSPACE_NAME.fullmatch(p.name) and not p.is_symlink() and p.is_dir()
-                  and all((p / role / ".env").is_file() for role in ROLES))
+def instances_on_disk(mount: Path) -> dict[str, tuple[str, ...]]:
+    """The instances of a mounted workspace and their roles: <instance>/<role>/.env
+    (production and test; a demo instance has its test only)."""
+    found = {}
+    for p in sorted(mount.iterdir()):
+        if WORKSPACE_NAME.fullmatch(p.name) and not p.is_symlink() and p.is_dir():
+            roles = tuple(role for role in ROLES if (p / role / ".env").is_file())
+            if roles:
+                found[p.name] = roles
+    return found
 
 
 def web_spec(spec_json: str, instances: list[str]) -> dict:
@@ -1224,8 +1240,8 @@ def _hash_bucket(dump: str) -> None:
 def web(name: str, storage: str, spec_json: str) -> dict:
     image, mount = workspace(name, storage)
     path = NGINX_SITES / f"omniacli-{name}.conf"
-    instances = instances_on_disk(mount) if mounted(image, mount) else []
-    spec = web_spec(spec_json, instances)
+    instances = instances_on_disk(mount) if mounted(image, mount) else {}
+    spec = web_spec(spec_json, list(instances))
     made = {"workspace": name, "site": str(path), "names": [], "https": False, "certificate_error": None}
     if not spec["domain"] or not instances:
         made["nginx"] = _put_site(path, None) if path.exists() else "no site"
@@ -1307,7 +1323,8 @@ def owncert(name: str, storage: str, given: str | None = None) -> dict:
             "names": [part.strip()[4:] for part in alt.replace("\n", ",").split(",") if part.strip().startswith("DNS:")]}
 
 
-ACTIONS = {"disk": (disk, 3), "limits": (limits, 3), "create": (create, 5), "remove": (remove, 3),
+ACTIONS = {"disk": (disk, 3), "limits": (limits, 3), "create": (create, 5), "create-demo": (create_demo, 5),
+           "remove": (remove, 3),
            "web": (web, 3), "owncert": (owncert, 2), "firewall": (firewall, 1), "template-install": (template_install, 1),
            "conf": (conf, 5), "space": (space, 0),
            "storage-setup": (storage_setup, 0), "storage-check": (storage_check, 1), "storage-reset": (storage_reset, 1)}

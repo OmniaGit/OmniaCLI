@@ -81,7 +81,7 @@ def test_a_draft_keeps_its_demo_settings_as_written():
 def test_only_a_type_that_makes_a_database_from_nothing():
     plugin = types.SimpleNamespace(label="Docker Odoo", has_demo_database=False)
     with pytest.raises(ConfigError, match="a Docker Odoo server cannot be a demo server"):
-        config._parse_demo("shop", DEMO, plugin)
+        config.parse_demo("shop", DEMO, plugin)
 
 
 def test_the_demo_option_of_each_odoo_version():

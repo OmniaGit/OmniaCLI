@@ -1105,6 +1105,24 @@ The job, and that of **Remove** below, is the workspace's: its users see it on
 the Jobs page and its own page also when the creation failed (the server
 then leaves the workspace) or after the removal.
 
+**A demo instance**: New instance's **Kind** *demo* makes the instance's
+test only, a server of stage `demo` (see *Demo servers* in
+[docs/environments.md](docs/environments.md)). The page asks its demo
+settings with the same widget as the server form (`templates/_demo.html`):
+when the database is made again (crontab), the modules (in place of the
+template's modules and language), the demo data, the language. The job: the
+disk, the root helper's `create-demo` (the template's project for the test
+only: two ports, one network), then the demo job itself, the Docker
+plugin's `recreate_database` (Odoo's version asked to the started project,
+`drop`, `init` with the modules, the demo option and the language, start),
+the server saved with `stage: demo` and its settings; a step that fails
+removes what was made. From then on the demo's cron makes the database
+again, and **Recreate now** on its page. Its repositories take the test's
+branch only, its parameters are those of its test; **Remove** takes down
+its one project. Its names are the production's: `<instance>.<domain>` (and
+`<domain>` as main instance, `<sub>.<domain>` for its subdomains), no
+`.test.` name.
+
 **The customer's modules**: on the same page, **Add repository** on an
 instance takes an `https://` address (no user or token in it: those are the
 workspace's git credentials, above), a branch for production and one for
@@ -1158,8 +1176,12 @@ size: Odoo's `/tmp` is on the workspace's disk, so a backup needs the free space
 of its zip there), mounts of the instance's own folders
 only (`./…` and `../…`, never out of it), the configuration and the
 customer's addons read only, logging `json-file` with `max-size` and
-`max-file`. The first template is `odooplm-20` (the DockerOdooPLM image of
-Odoo 20, PostgreSQL 17). Its database's superuser is `postgres`, with a
+`max-file`. The templates are `odooplm-20` (the DockerOdooPLM image of
+Odoo 20, PostgreSQL 17), `odooplm-19` (Odoo 19, PostgreSQL 17) and
+`odooplm-18` (Odoo 18, PostgreSQL 16, as DockerOdooPLM's branch 18.0): the
+same files but for the images. On Odoo 18 a backup without filestore and
+test's filestore shared with production are not there (see the `docker`
+type). Each database's superuser is `postgres`, with a
 password Odoo does not know, and Odoo connects as `odoo`, without superuser;
 the top of the workspace's disk is `0750`, for root and OmniaCLI's group.
 
@@ -1237,6 +1259,7 @@ their names; the workspace's admins choose the rest on its page (**Names**):
 | `<domain>`, `test.<domain>` | production and test of the **main instance** (none chosen: these names go nowhere) |
 | `<instance>.<domain>`, `<instance>.test.<domain>` | production and test of every instance |
 | `<sub>.<domain>`, `<sub>.test.<domain>` | a **subdomain**: production and test of the instance it is given to |
+| `<instance>.<domain>`, `<sub>.<domain>` (and `<domain>` as main) | a **demo instance**'s test: it has no production, no `.test.` name |
 
 A subdomain is one label (`a-z 0-9 -`), never `test` nor an instance's name;
 an instance may not be named `test` or as a subdomain. **Save and publish**

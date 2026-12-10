@@ -5,7 +5,7 @@
 {{ crumbs([("Servers", "/config"), (title, None)]) }}
 {% endblock %}
 {% block content %}
-{% from "_cron.html" import cron_field with context %}
+{% from "_demo.html" import demo_fields with context %}
 <h1>{{ title }}</h1>
 <div id="error" class="banner" hidden></div>
 <form id="form" autocomplete="off">
@@ -31,18 +31,7 @@
     <legend>Demo database</legend>
     <p class="muted" style="margin-top: 0">At these times the database is dropped with its filestore and made again
       from nothing with these modules (Odoo 18, 19 and 20); the new one has the user admin with password admin.</p>
-    <div class="form-grid">
-      <label for="demo-cron">When (crontab)</label>
-      {{ cron_field("demo-cron", "0 3 * * 1  (every Monday at 03:00)") }}
-      <label for="demo-modules">Modules</label>
-      <input type="text" id="demo-modules" class="mono" placeholder="sale_management, stock, mrp"
-             title="The technical names of the modules to install, separated by commas: what they depend on comes with them">
-      <label for="demo-data">Demo data</label>
-      <input type="checkbox" id="demo-data" title="Install the modules' demo data">
-      <label for="demo-language">Language</label>
-      <input type="text" id="demo-language" class="mono" placeholder="empty: English; it_IT"
-             title="The language of the new database, as Odoo names it: it_IT, de_DE. Odoo makes it the only active language">
-    </div>
+    {{ demo_fields("demo") }}
   </fieldset>
   <div id="roles"></div>
   <div class="actions">
@@ -251,12 +240,7 @@ const offerDemo = () => {
   option.disabled = !currentType().has_demo_database;
   option.title = option.disabled ? `A ${currentType().label} server cannot be a demo server` : "";
 };
-const demoSaved = MODEL.server.demo || {};
-document.getElementById("demo-cron").value = demoSaved.cron || "";
-document.getElementById("demo-modules").value = (demoSaved.modules || []).join(", ");
-document.getElementById("demo-data").checked = !!demoSaved.demo_data;
-document.getElementById("demo-language").value = demoSaved.language || "";
-document.getElementById("demo-cron").cronPreview();
+OmniaDemo.fill("demo", MODEL.server.demo);
 offerDemo();
 showParent();
 
@@ -464,12 +448,7 @@ function formServer() {
     server.stage = stageSelect.value;
     if (!["production", "demo"].includes(stageSelect.value) && parentSelect.value) server.parent = parentSelect.value;
     if (stageSelect.value === "demo") {
-      server.demo = {
-        cron: document.getElementById("demo-cron").value.trim(),
-        modules: document.getElementById("demo-modules").value.split(",").map((m) => m.trim()).filter(Boolean),
-        demo_data: document.getElementById("demo-data").checked,
-        language: document.getElementById("demo-language").value.trim(),
-      };
+      server.demo = OmniaDemo.read("demo");
     }
   }
   for (const role of Object.keys(boxes)) {

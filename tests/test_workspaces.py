@@ -26,6 +26,7 @@ from omniacli.config import (
     parse_workspaces,
     save_workspaces,
     server_to_dict,
+    web_names,
 )
 from omniacli.sessions import COOKIE
 
@@ -464,15 +465,16 @@ async def test_create_and_remove_an_instance(workspaces, client, env, monkeypatc
     monkeypatch.setattr(workspaceops, "templates", lambda: {template.name: template})
     asked = []
 
-    async def create_instance(job, ws, instance, tpl, values):
-        asked.append((ws.name, instance, tpl.name, values))
+    async def create_instance(job, ws, instance, tpl, values, demo=None, logs_dir=None):
+        asked.append((ws.name, instance, tpl.name, values) + ((demo,) if demo else ()))
         if instance == "broken":
             raise JobFailed("the helper failed")
         folder = tmp_path / "storage" / ws.name / instance
-        return {"type": "docker", **{role: {
+        roles = (("test", 20004),) if demo else (("production", 20000), ("test", 20002))
+        return {"type": "docker", **({"stage": "demo", "demo": demo.to_dict()} if demo else {}), **{role: {
             "database": instance, "odoo_service": "odoo", "db_service": "db", "http_port": port,
             "update_modules": True, "restart": {"type": "compose", "service": str(folder / role), "sudo": True},
-            "repositories": []} for role, port in (("production", 20000), ("test", 20002))}}
+            "repositories": []} for role, port in roles}}
     removed = []
 
     async def remove_instance(job, ws, instance):
@@ -546,6 +548,39 @@ async def test_create_and_remove_an_instance(workspaces, client, env, monkeypatc
     assert "acme-main" not in settings.servers and settings.workspaces["acme"].servers == ["srv"]
     assert published[-1] == ["srv"]
     await check_job(job["id"], "success")
+    # a demo instance: its settings checked first, then its test only, a demo server
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert 'id="instance-kind-demo"' in page and 'id="new-demo-cron"' in page
+    for demo, message in (({"modules": ["plm"]}, "cron"), ({"cron": "nope", "modules": ["plm"]}, "cron"),
+                          ({"cron": "0 3 * * 1", "modules": ["plm;x"]}, "module")):
+        resp = await client.post(url + "create", headers=post_as("mario"),
+                                 json={"instance": "shop", "template": "odooplm-20", "demo": demo})
+        assert resp.status_code == 400 and message in resp.json()["error"], (demo, resp.text)
+    resp = await client.post(url + "create", headers=post_as("mario"), json={
+        "instance": "shop", "template": "odooplm-20",
+        "demo": {"cron": "0 3 * * 1", "modules": ["plm", "contacts"], "demo_data": True, "language": "it_IT"}})
+    assert resp.status_code == 200, resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success", job["lines"]
+    assert job["instances"] == ["acme-shop/test"]
+    assert list(asked[-1][-1].modules) == ["plm", "contacts"] and asked[-1][-1].language == "it_IT"
+    shop = settings.servers["acme-shop"]
+    assert (shop.stage, shop.production, shop.demo.cron, shop.demo.demo_data) == ("demo", None, "0 3 * * 1", True)
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert "demo, made again at" in page
+    # the names: its test on the production's names
+    names = {(s["instance"], s["role"]): s["names"] for s in web_names(
+        "acme.it", {"shop": ("test",), "main": ("production", "test")})}
+    assert names == {("shop", "test"): ["shop.acme.it"], ("main", "production"): ["main.acme.it"],
+                     ("main", "test"): ["main.test.acme.it"]}
+    # a role it has not: refused; removed as the others, its test only
+    resp = await client.post("/api/workspaces/acme/parameters/save", headers=post_as("mario"),
+                             json={"server": "acme-shop", "role": "production", "parameters": {}})
+    assert resp.status_code == 400 and "The role is test" in resp.json()["error"]
+    resp = await client.post(url + "delete", headers=post_as("mario"), json={"server": "acme-shop"})
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success" and job["instances"] == ["acme-shop/test"]
+    assert "acme-shop" not in settings.servers
 
 
 async def test_workspaceops_create_instance(monkeypatch):
@@ -592,3 +627,38 @@ async def test_workspaceops_create_instance(monkeypatch):
     with pytest.raises(JobFailed, match="no storage"):
         await workspaceops.create_instance(Job(id="l", title="t", instances=[], source="s"),
                                            Workspace("beta"), "main", template, values)
+    # a demo instance: create-demo (its test only), then the demo job makes its database
+    from omniacli.config import DemoSettings
+    from omniacli.docker import DockerPlugin
+    made = {"database": "shop", "odoo_service": "odoo", "db_service": "db",
+            "roles": {"test": {"folder": "/srv/omniacli/acme/shop/test", "http_port": 20004}}}
+    captured.clear(), ran.clear()
+    recreated = []
+
+    async def recreate(self, job, instance, modules, demo_data, language):
+        recreated.append((instance.key, instance.restart.service, modules, demo_data, language))
+        if fail_init:
+            raise JobFailed("init failed")
+    monkeypatch.setattr(DockerPlugin, "recreate_database", recreate)
+    monkeypatch.setattr(workspaceops, "capture", lambda cmd, **kw: capture(
+        [*cmd[:4], "create" if cmd[4] == "create-demo" else cmd[4], *cmd[5:]], **kw) if cmd[4] != "create-demo"
+        else _demo_made(cmd))
+    asked = []
+
+    async def _demo_made(cmd):
+        asked.append(cmd)
+        return 0, json.dumps(made)
+    fail_init = False
+    demo = DemoSettings(cron="0 3 * * 1", modules=["plm", "contacts"], demo_data=True, language="it_IT")
+    data = await workspaceops.create_instance(Job(id="m", title="t", instances=[], source="s"), ws, "shop", template,
+                                              values, demo)
+    assert asked[0][4:7] == ["create-demo", "acme", "/srv/omniacli"]
+    assert recreated == [("acme-shop/test", "/srv/omniacli/acme/shop/test", ["plm", "contacts"], True, "it_IT")]
+    assert not [c for c in ran if "init" in c]
+    assert data["stage"] == "demo" and "production" not in data and data["test"]["http_port"] == 20004
+    assert data["demo"] == demo.to_dict()
+    fail_init = True
+    with pytest.raises(JobFailed):
+        await workspaceops.create_instance(Job(id="n", title="t", instances=[], source="s"), ws, "shop", template,
+                                           values, demo)
+    assert ran[-1][-4:] == ["remove", "acme", "/srv/omniacli", "shop"]

@@ -1,0 +1,44 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- A demo server's settings (docs/environments.md, Demo servers): when its
+    database is made again (crontab), the modules, the demo data, the
+    language. One widget wherever they are asked: the server form, and New
+    instance of a workspace. Its inputs are <id>-cron, <id>-modules,
+    <id>-data, <id>-language; in the page's script OmniaDemo.fill(id, saved)
+    sets them and OmniaDemo.read(id) gives {cron, modules, demo_data,
+    language} as the servers file has them. -#}
+{% from "_cron.html" import cron_field with context %}
+{% macro demo_fields(id="demo", modules_placeholder="sale_management, stock, mrp") -%}
+<div class="form-grid">
+  <label for="{{ id }}-cron">When (crontab)</label>
+  {{ cron_field(id ~ "-cron", "0 3 * * 1  (every Monday at 03:00)") }}
+  <label for="{{ id }}-modules">Modules</label>
+  <input type="text" id="{{ id }}-modules" class="mono" placeholder="{{ modules_placeholder }}"
+         title="The technical names of the modules to install, separated by commas: what they depend on comes with them">
+  <label for="{{ id }}-data">Demo data</label>
+  <input type="checkbox" id="{{ id }}-data" title="Install the modules' demo data">
+  <label for="{{ id }}-language">Language</label>
+  <input type="text" id="{{ id }}-language" class="mono" placeholder="empty: English; it_IT"
+         title="The language of the new database, as Odoo names it: it_IT, de_DE. Odoo makes it the only active language">
+</div>
+<script>
+window.OmniaDemo = window.OmniaDemo || {
+  fill(id, saved) {
+    saved = saved || {};
+    const cron = document.getElementById(id + "-cron");
+    cron.value = saved.cron || "";
+    document.getElementById(id + "-modules").value = (saved.modules || []).join(", ");
+    document.getElementById(id + "-data").checked = !!saved.demo_data;
+    document.getElementById(id + "-language").value = saved.language || "";
+    cron.cronPreview();
+  },
+  read(id) {
+    return {
+      cron: document.getElementById(id + "-cron").value.trim(),
+      modules: document.getElementById(id + "-modules").value.split(",").map((m) => m.trim()).filter(Boolean),
+      demo_data: document.getElementById(id + "-data").checked,
+      language: document.getElementById(id + "-language").value.trim(),
+    };
+  },
+};
+</script>
+{%- endmacro %}

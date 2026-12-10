@@ -755,7 +755,7 @@ def parse_servers(data: dict, logs_dir: Path | None = None) -> dict[str, Server]
             continue
         try:
             servers[name] = _parse_server(name, srv, status, logs_dir, plugin)
-            servers[name].demo = _parse_demo(name, srv.get("demo"), plugin) if stage == "demo" else None
+            servers[name].demo = parse_demo(name, srv.get("demo"), plugin) if stage == "demo" else None
             if stage != "demo" and srv.get("demo") is not None:
                 raise ConfigError(f"servers.{name}.demo: only a demo server has demo settings")
         except (ConfigError, TypeError, ValueError, AttributeError) as exc:
@@ -790,7 +790,7 @@ def _parse_stage(name: str, srv: dict, written: dict) -> tuple[str, str | None]:
     return stage, parent
 
 
-def _parse_demo(name: str, data, plugin) -> DemoSettings:
+def parse_demo(name: str, data, plugin) -> DemoSettings:
     """The demo settings of a demo server: when (cron), the modules, the
     demo data, the language; only for a type that makes a database again
     from nothing (plugin.has_demo_database)."""
@@ -1347,11 +1347,17 @@ def web_names(domain: str, instances, main: str = "", subdomains: dict[str, str]
     """The names each instance and role of a workspace answers on:
     [{instance, role, names}], production first. The main instance takes
     <domain> and test.<domain>; every instance <instance>.<domain> and
-    <instance>.test.<domain>; a subdomain <sub>.<domain> and <sub>.test.<domain>."""
+    <instance>.test.<domain>; a subdomain <sub>.<domain> and <sub>.test.<domain>.
+    instances: names (production and test each), or {name: its roles}: an
+    instance with no production (a demo instance, test only) answers on the
+    production's names, it is what its visitors open."""
     found = []
-    for instance in instances:
+    roles_of = instances if isinstance(instances, dict) else dict.fromkeys(instances, ("production", "test"))
+    for instance, roles in roles_of.items():
         subs = [sub for sub, target in (subdomains or {}).items() if target == instance]
-        for role, base in (("production", domain), ("test", f"{TEST_LABEL}.{domain}")):
+        bases = (("production", domain), ("test", f"{TEST_LABEL}.{domain}")) if "production" in roles \
+            else (("test", domain),) if "test" in roles else ()
+        for role, base in bases:
             names = ([base] if instance == main else []) + [f"{label}.{base}" for label in (instance, *subs)]
             long = [n for n in names if len(n) > 253]
             if long:

@@ -76,6 +76,7 @@ from .config import (
     parse_options,
     parse_publication,
     parse_puller,
+    parse_demo,
     parse_servers,
     parse_workspaces,
     save_access,
@@ -2467,10 +2468,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def site_names(ws: Workspace) -> list[dict]:
         try:
-            return web_names(ws.domain, [i for i in ws.instances() if workspaceops.server_name(ws, i) in settings.servers],
+            return web_names(ws.domain, {i: instance_roles(settings.servers[workspaceops.server_name(ws, i)])
+                                         for i in ws.instances() if workspaceops.server_name(ws, i) in settings.servers},
                              ws.main, ws.subdomains) if ws.domain else []
         except ConfigError:
             return []
+
+    def instance_roles(server) -> tuple[str, ...]:
+        """The roles a workspace's instance has: production and test, or test
+        only (a demo instance)."""
+        return tuple(role for role in ROLES if getattr(server, role, None) is not None)
 
     def workspace_rows() -> list[dict]:
         return [{**ws.to_dict(), "name": ws.name, "storage_problem": settings.storage_problem(ws),
@@ -2776,11 +2783,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             {"ws": ws, "members": members, "roles": ACCESS_ROLES, "me": me.name, "min_password": _MIN_PASSWORD,
              "servers": [n for n in ws.servers if n in settings.servers],
              "templates": [t.to_dict() for t in found.values()],
+             "has_demo": bool(getattr(plugins.registry().get(workspaceops.SERVER_TYPE), "has_demo_database", False)),
              "can_create": bool(ws.storage and ws.limits.get("disk_gb")) and settings.storage_problem(ws) is None,
              "storage_problem": settings.storage_problem(ws),
              "instances": [i for i in ws.instances() if workspaceops.server_name(ws, i) in settings.servers],
-             "parameters": {n: {role: role_parameters(ws, n[len(ws.name) + 1:], role) for role in ROLES}
+             "parameters": {n: {role: role_parameters(ws, n[len(ws.name) + 1:], role)
+                                for role in instance_roles(settings.servers[n])}
                             for n in ws.servers if n in settings.servers and n.startswith(f"{ws.name}-")},
+             "demo": {n: settings.servers[n].demo.to_dict() for n in ws.servers
+                      if n in settings.servers and settings.servers[n].demo is not None},
              "repositories": {n: {role: [{"name": r.name, "branch": r.branch} for r in getattr(settings.servers[n], role).repositories]
                                   for role in ROLES if getattr(settings.servers[n], role) is not None}
                               for n in ws.servers if n in settings.servers},
@@ -2794,7 +2805,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def instance_create(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
         """A new instance of the workspace, production and test, from a
         template: a job (the disk, the projects, the databases); then the
-        server, of type docker, is the workspace's."""
+        server, of type docker, is the workspace's. With demo settings
+        ({cron, modules, demo_data, language}) a demo instance: its test
+        only, a server of stage demo whose database the demo job makes now
+        and again at the cron's times (docs/environments.md)."""
         ws = a_workspace(workspace)
         instance = str(payload.get("instance") or "").strip()
         if not WORKSPACE_NAME.fullmatch(instance):
@@ -2810,6 +2824,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             values = template.values({str(k): str(v) for k, v in (payload.get("values") or {}).items()})
         except stacktemplates.TemplateError as exc:
             return refuse(str(exc))
+        demo = None
+        if payload.get("demo") is not None:
+            plugin = plugins.registry().get(workspaceops.SERVER_TYPE)
+            if plugin is None:
+                return refuse(f"No plugin of type {workspaceops.SERVER_TYPE}: no demo instance")
+            try:
+                demo = parse_demo(name, payload.get("demo"), plugin)
+            except ConfigError as exc:
+                return refuse(str(exc))
+        roles = ("test",) if demo else ROLES
         if not ws.storage or not ws.limits.get("disk_gb"):
             return refuse(f"Workspace {ws.name} has no storage or no disk limit: the machine's admins set them")
         if settings.storage_problem(ws):
@@ -2829,7 +2853,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
         async def action(job):
             try:
-                data = await workspaceops.create_instance(job, ws, instance, template, values)
+                data = await workspaceops.create_instance(job, ws, instance, template, values, demo,
+                                                          settings.logs_dir)
                 parsed = parse_servers({name: {**data, "status": "active"}}, settings.logs_dir)[name]
                 async with config_lock:
                     error = await store({**settings.servers, name: parsed})
@@ -2839,8 +2864,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await rename_in_workspaces(name, None)
                 raise
             job.result = {"server": name}
-            job.log(f"Server {name}: production at http://127.0.0.1:{parsed.production.options.http_port}, "
-                    f"test at http://127.0.0.1:{parsed.test.options.http_port}")
+            job.log(f"Server {name}" + (" (demo)" if demo else "") + ": " + ", ".join(
+                f"{role} at http://127.0.0.1:{getattr(parsed, role).options.http_port}" for role in roles))
             current = settings.workspaces.get(ws.name)
             if current is not None and current.domain:
                 try:
@@ -2848,8 +2873,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 except JobFailed as exc:
                     job.log(f"The instance runs, its names are not published: {exc}")
 
-        job = jobs.submit(f"Create {name} from {template.name}", [f"{name}/production", f"{name}/test"],
-                          f"manual: {me}", action, workspace=ws.name)
+        job = jobs.submit(f"Create {'demo ' if demo else ''}{name} from {template.name}",
+                          [f"{name}/{role}" for role in roles], f"manual: {me}", action, workspace=ws.name)
         return {"job": job.id}
 
     @app.post("/api/workspaces/{workspace}/instances/delete", dependencies=[Depends(admin)])
@@ -2880,8 +2905,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 except JobFailed as exc:
                     job.log(f"The names of the workspace are not published again: {exc}")
 
-        job = jobs.submit(f"Remove {name}", [f"{name}/production", f"{name}/test"], f"manual: {me}", action,
-                          workspace=ws.name)
+        job = jobs.submit(f"Remove {name}", [f"{name}/{role}" for role in instance_roles(settings.servers[name])],
+                          f"manual: {me}", action, workspace=ws.name)
         return {"job": job.id}
 
     @app.post("/api/workspaces/{workspace}/web/save", dependencies=[Depends(admin)])
@@ -2936,8 +2961,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         prefix = f"{ws.name}-"
         if name not in ws.servers or not name.startswith(prefix) or name not in settings.servers:
             return refuse(f"No instance {name} in workspace {ws.name}", status.HTTP_404_NOT_FOUND)
-        if any(getattr(settings.servers[name], role) is None for role in ROLES):
-            return refuse(f"{name} has no production and test")
+        if not instance_roles(settings.servers[name]):
+            return refuse(f"{name} has no production nor test")
         if server_busy(name):
             return refuse(f"A job is running on {name}: try again when it ends")
         return name, name[len(prefix):]
@@ -2966,46 +2991,47 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         cloned into production and test of an instance, each on its branch
         (a test branch is merged into production's as for every server),
         named in their odoo.conf, both restarted: its modules can then be
-        installed from Odoo's Apps."""
+        installed from Odoo's Apps. A demo instance has its test only."""
         ws = a_workspace(workspace)
         found = workspace_instance(ws, payload)
         if not isinstance(found, tuple):
             return found
         name, instance = found
+        roles = instance_roles(settings.servers[name])
         repo, url = str(payload.get("name") or "").strip(), str(payload.get("url") or "").strip()
-        branches = {role: str(payload.get(f"{role}_branch") or "").strip() for role in ROLES}
+        branches = {role: str(payload.get(f"{role}_branch") or "").strip() for role in roles}
         try:
             for branch in branches.values():
                 workspaceops.check_repository(repo, url, branch)
         except JobFailed as exc:
             return refuse(str(exc))
         server = settings.servers[name]
-        if any(r.name == repo for role in ROLES for r in getattr(server, role).repositories):
+        if any(r.name == repo for role in roles for r in getattr(server, role).repositories):
             return refuse(f"{name} has a repository {repo} already")
 
         async def action(job):
             options = gitcredentials.options_for(settings, name)
-            current = {role: list(getattr(server, role).repositories) for role in ROLES}
+            current = {role: list(getattr(server, role).repositories) for role in roles}
             cloned = {}
             try:
-                for role in ROLES:
+                for role in roles:
                     cloned[role] = await workspaceops.clone(job, ws, instance, role, repo, url, branches[role], options)
-                for role in ROLES:
+                for role in roles:
                     await workspaceops.write_conf(job, ws, instance, role, [*(r.name for r in current[role]), repo])
                 done = await set_repositories(name, {role: [*repository_rows(current[role]), {
                     "name": repo, "path": str(cloned[role]), "branch": branches[role], "remote": "origin"}]
-                    for role in ROLES})
+                    for role in roles})
             except BaseException:
-                for role in ROLES:
+                for role in roles:
                     await workspaceops.write_conf(job, ws, instance, role, [r.name for r in current[role]])
                     if role in cloned:
                         workspaceops.remove_clone(cloned[role])
                 raise
-            for role in ROLES:
+            for role in roles:
                 await ops.restart(job, getattr(done, role))
             job.log(f"{repo} is in {name}: install its modules from Odoo's Apps")
 
-        job = jobs.submit(f"Add repository {repo} to {name}", [f"{name}/{role}" for role in ROLES],
+        job = jobs.submit(f"Add repository {repo} to {name}", [f"{name}/{role}" for role in roles],
                           f"manual: {me}", action)
         return {"job": job.id}
 
@@ -3018,22 +3044,23 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if not isinstance(found, tuple):
             return found
         name, instance = found
+        roles = instance_roles(settings.servers[name])
         repo = str(payload.get("name") or "")
         server = settings.servers[name]
-        if not any(r.name == repo for role in ROLES for r in getattr(server, role).repositories):
+        if not any(r.name == repo for role in roles for r in getattr(server, role).repositories):
             return refuse(f"{name} has no repository {repo}", status.HTTP_404_NOT_FOUND)
 
         async def action(job):
-            kept = {role: [r for r in getattr(server, role).repositories if r.name != repo] for role in ROLES}
-            for role in ROLES:
+            kept = {role: [r for r in getattr(server, role).repositories if r.name != repo] for role in roles}
+            for role in roles:
                 await workspaceops.write_conf(job, ws, instance, role, [r.name for r in kept[role]])
-            done = await set_repositories(name, {role: repository_rows(kept[role]) for role in ROLES})
-            for role in ROLES:
+            done = await set_repositories(name, {role: repository_rows(kept[role]) for role in roles})
+            for role in roles:
                 await ops.restart(job, getattr(done, role))
                 workspaceops.remove_clone(workspaceops.addons_folder(ws, instance, role) / repo)
             job.log(f"{repo} removed from {name}")
 
-        job = jobs.submit(f"Remove repository {repo} from {name}", [f"{name}/{role}" for role in ROLES],
+        job = jobs.submit(f"Remove repository {repo} from {name}", [f"{name}/{role}" for role in roles],
                           f"manual: {me}", action)
         return {"job": job.id}
 
@@ -3074,8 +3101,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return found
         name, instance = found
         role = str(payload.get("role") or "")
-        if role not in ROLES:
-            return refuse(f"The role is {' or '.join(ROLES)}")
+        roles = instance_roles(settings.servers[name])
+        if role not in roles:
+            return refuse(f"The role is {' or '.join(roles)}")
         template = await asyncio.to_thread(instance_template, ws, instance)
         if template is None:
             return refuse(f"{name} was not made from a template installed here")

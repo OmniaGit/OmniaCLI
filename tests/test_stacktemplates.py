@@ -40,6 +40,23 @@ def test_the_template_of_the_repository():
         stacktemplates.env_text({"A": "x\nB=2"})
 
 
+@pytest.mark.parametrize("version, postgres", [("18", "16"), ("19", "17")])
+def test_the_templates_of_odoo_18_and_19(version, postgres):
+    """odooplm-18 and -19 are odooplm-20 with their own images (DockerOdooPLM
+    and the PostgreSQL its branch uses), loaded under the same compose rules."""
+    template = stacktemplates.load_template(REPO_TEMPLATES / f"odooplm-{version}")
+    twenty = stacktemplates.load_template(REPO_TEMPLATES / "odooplm-20")
+    assert template.name == f"odooplm-{version}" and f"Odoo {version} + PostgreSQL {postgres}" in template.label
+    assert template.values({})["IMAGE"] == f"ghcr.io/omniagit/odooplm:{version}.0"
+    assert template.values({"IMAGE": f"ghcr.io/omniagit/odooplm:{version}.0-slim"})
+    with pytest.raises(stacktemplates.TemplateError):
+        template.values({"IMAGE": "ghcr.io/omniagit/odooplm:20.0"})
+    assert f"image: postgres:{postgres}\n" in template.compose
+    assert (template.odoo_service, template.db_service, template.data) == (
+        twenty.odoo_service, twenty.db_service, twenty.data)
+    assert [p.name for p in template.parameters] == [p.name for p in twenty.parameters]
+
+
 @pytest.mark.parametrize("change, message", [
     (("    cgroup_parent: ${SLICE}\n    depends_on:", "    cgroup_parent: ${SLICE}\n    privileged: true\n    depends_on:"),
      "privileged: not allowed"),
@@ -282,6 +299,33 @@ def test_create_and_remove(root, monkeypatch):
     workspacehelper.remove("acme", str(storage), "main")
     assert [c[-3:] for c in downs] == [["down", "-v", "--remove-orphans"]] * 2
     assert not (storage / "acme" / "main").exists()
+
+
+def test_create_demo(root, monkeypatch):
+    """A demo instance: its test only, next to an instance with both; conf
+    refuses the role it has not; remove takes down its one project."""
+    storage = root["storage"]
+    workspacehelper.disk("acme", str(storage), "2")
+    workspacehelper.limits("acme", "2", "4")
+    workspacehelper.create("acme", str(storage), "main", "odooplm-20", "{}")
+    made = workspacehelper.create_demo("acme", str(storage), "shop", "odooplm-20", "{}")
+    assert list(made["roles"]) == ["test"] and made["database"] == "shop"
+    folder = storage / "acme" / "shop"
+    assert (folder / "test" / ".env").is_file() and not (folder / "production").exists()
+    assert "PROJECT=acme-shop-test\n" in (folder / "test" / ".env").read_text()
+    # one role: two ports (pick_ports is answered here) and the next network of the pool
+    assert made["roles"]["test"]["websocket_port"] == made["roles"]["test"]["http_port"] + 1
+    assert made["roles"]["test"]["subnet"] == "10.213.2.0/24"
+    assert workspacehelper.instances_on_disk(storage / "acme") == {"main": ("production", "test"), "shop": ("test",)}
+    assert workspacehelper.ACTIONS["create-demo"] == (workspacehelper.create_demo, 5)
+    with pytest.raises(HelperError, match="has no production"):
+        workspacehelper.conf("acme", str(storage), "shop", "production", "{}")
+    downs = []
+    monkeypatch.setattr(workspacehelper.subprocess, "run",
+                        lambda cmd, **kw: downs.append(cmd) or type("Done", (), {"returncode": 0})())
+    monkeypatch.setattr(composehelper.shutil, "which", lambda name, path=None: "/usr/bin/docker")
+    workspacehelper.remove("acme", str(storage), "shop")
+    assert len(downs) == 1 and not folder.exists()
 
 
 def test_the_template_is_refused_when_the_caller_may_change_it(root, monkeypatch, tmp_path):
