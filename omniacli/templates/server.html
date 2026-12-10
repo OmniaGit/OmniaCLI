@@ -49,6 +49,37 @@
     <dt>Language</dt><dd>{{ demo.language or "English" }}</dd>
     <dt>Last run</dt><dd>{% if demo.last %}{{ demo.last.time | replace("T", " ") }} ({{ demo.last.trigger }}){% if demo.last.job %} <a href="{{ prefix }}/jobs/{{ demo.last.job }}">job</a>{% endif %}{% if demo.last.message %} <span class="muted">{{ demo.last.message }}</span>{% endif %}{% else %}<span class="muted">none since OmniaCLI started</span>{% endif %}</dd>
   </dl>
+  {% if demo.save_url %}{% from "_demo.html" import demo_fields with context %}
+  <details id="demo-edit-box">
+    <summary>Change these settings</summary>
+    <p class="muted">The database made again next has them: at the next time above, or now with
+      <em>Save and recreate now</em>. A module installed from Odoo's Apps in the meantime is gone at the next run.</p>
+    {{ demo_fields("demo-edit") }}
+    <div id="demo-edit-error" class="banner" hidden></div>
+    <div class="actions">
+      <button type="button" data-demo-save>Save</button>
+      <button type="button" class="danger" data-demo-save="recreate" {% if busy.values() | select | list %}disabled title="A job is running"{% endif %}>Save and recreate now</button>
+    </div>
+  </details>
+  <script>
+  (function () {
+    OmniaDemo.fill("demo-edit", {{ {"cron": demo.cron, "modules": demo.modules, "demo_data": demo.demo_data, "language": demo.language} | tojson }});
+    const errorBox = document.getElementById("demo-edit-error");
+    for (const button of document.querySelectorAll("[data-demo-save]")) {
+      button.onclick = async () => {
+        const recreate = button.dataset.demoSave === "recreate";
+        if (recreate && !confirm({{ ("Drop database " ~ demo.database ~ " of " ~ server.name ~ " with its filestore and make it again from nothing with these settings?") | tojson }})) return;
+        errorBox.hidden = true;
+        const resp = await fetch({{ demo.save_url | tojson }}, {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({demo: OmniaDemo.read("demo-edit"), recreate})});
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) { errorBox.textContent = data.error || data.detail || ("Error " + resp.status); errorBox.hidden = false; return; }
+        location.href = data.job ? {{ (prefix ~ "/jobs/") | tojson }} + data.job : location.href;
+      };
+    }
+  })();
+  </script>
+  {% endif %}
 </section>
 {% endif %}
 {% if children or child_form %}

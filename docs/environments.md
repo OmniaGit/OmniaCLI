@@ -312,6 +312,13 @@ servers:
   while a job runs on the instance, that run is skipped (the server page
   says so). A run missed while OmniaCLI was stopped is not made up.
   **Recreate now** on the server page (a developer's) starts it at once.
+- **Changing the settings** of a live demo server: *Change these settings*
+  in its Demo database panel (an admin's, of the machine or of the
+  workspace of an instance; the same `_demo.html` widget), checked as the
+  form checks them, saved with the server live as it was; **Save and
+  recreate now** also starts the job with them. A module forgotten at the
+  creation is added this way: one installed from Odoo's Apps is gone at the
+  next run (`POST /api/servers/<name>/demo/save`, `{demo, recreate}`).
 - The server page shows the settings, the next three runs and the last
   run. The form (Configure) shows them when the stage is demo, with the
   crontab field of the schedules (`_cron.html`, one widget for both). MCP:

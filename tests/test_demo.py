@@ -214,3 +214,41 @@ async def test_the_form_saves_a_demo_server(client, env):
     resp = await client.post("/api/servers/save", headers=headers(), json={
         "original": None, "name": "fair2", "server": {**server, "parent": "srv"}})
     assert resp.status_code == 400 and "no parent" in resp.json()["error"]
+
+
+async def test_a_live_demo_server_changes_its_settings(client, env):
+    srv, calls = demo_server(env)
+    # its admins see the form, a developer does not, and may not save
+    page = (await client.get("/servers/shop", headers=headers())).text
+    assert 'id="demo-edit-modules"' in page and "/api/servers/shop/demo/save" in page
+    assert "/api/servers/shop/demo/save" not in (await client.get("/servers/shop", headers=headers("dev"))).text
+    new = {"cron": "0 3 * * 0", "modules": ["sale_management", "stock", "mrp"], "demo_data": False, "language": ""}
+    resp = await client.post("/api/servers/shop/demo/save", headers=headers("dev"), json={"demo": new})
+    assert resp.status_code == 403
+    # a setting it refuses: nothing saved
+    resp = await client.post("/api/servers/shop/demo/save", headers=headers(), json={"demo": {**new, "modules": []}})
+    assert resp.status_code == 400 and "at least one module" in resp.json()["error"]
+    assert env["settings"].servers["shop"].demo.modules == ["sale_management", "stock"]
+    # saved: live as it was, on disk, and nothing run
+    resp = await client.post("/api/servers/shop/demo/save", headers=headers(), json={"demo": new})
+    assert resp.status_code == 200 and "job" not in resp.json(), resp.text
+    saved = env["settings"].servers["shop"]
+    assert saved.active and saved.stage == "demo" and saved.demo.cron == "0 3 * * 0"
+    assert saved.demo.modules == ["sale_management", "stock", "mrp"] and not saved.demo.demo_data
+    on_disk = yaml.safe_load(env["settings"].servers_file.read_text())["servers"]["shop"]
+    assert on_disk["demo"]["modules"] == ["sale_management", "stock", "mrp"]
+    assert not calls.exists()
+    # and made again now with them
+    resp = await client.post("/api/servers/shop/demo/save", headers=headers(), json={"demo": new, "recreate": True})
+    assert resp.status_code == 200, resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success", job["lines"]
+    conf = env["tmp"] / "odoo.conf"
+    assert calls.read_text().splitlines()[-1] == (
+        f"python odoo-bin -c {conf} -d DB_demo -i sale_management,stock,mrp --without-demo --stop-after-init "
+        "--workers=0 --no-http --logfile=")
+
+
+async def test_only_a_demo_server_has_demo_settings_to_change(client, env):
+    resp = await client.post("/api/servers/srv/demo/save", headers=headers(), json={"demo": DEMO})
+    assert resp.status_code in (404,), resp.text
