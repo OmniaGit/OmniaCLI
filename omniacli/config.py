@@ -233,6 +233,9 @@ class Instance:
     # the base URL users open the instance at (its domain name); None: this
     # computer's localhost at the port the plugin knows
     domain: str | None = None
+    # where a workspace's nginx site publishes it with https (https://<its
+    # first name>), set by the app from the site as it is; not saved
+    published: str | None = field(default=None, compare=False, repr=False)
     # the folder the Claude button of the server page opens a shell in, to
     # run claude there; None: no button
     claude_dir: Path | None = None
@@ -246,9 +249,12 @@ class Instance:
     @property
     def web_url(self) -> str | None:
         """Where the instance's web interface is opened: its domain, else
-        http://localhost:<port>; None when neither is known."""
+        its workspace's published name, else http://localhost:<port>; None
+        when none is known."""
         if self.domain:
             return self.domain
+        if self.published:
+            return self.published
         port = self.plugin.web_port(self)
         return f"http://localhost:{port}" if port else None
 

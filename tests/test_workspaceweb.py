@@ -13,7 +13,7 @@ from omniacli import workspacehelper, workspaceops, workspaceweb
 from omniacli.composehelper import HelperError
 from omniacli.config import ConfigError, Workspace, parse_workspaces, server_to_dict, web_names
 
-from .test_app import POST, client, wait_job  # noqa: F401 - the client fixture
+from .test_app import AUTH, POST, client, wait_job  # noqa: F401 - the client fixture
 from .test_stacktemplates import root  # noqa: F401 - the root fixture
 from .test_workspaces import basic, post_as, workspaces  # noqa: F401 - the workspaces fixture
 
@@ -319,3 +319,46 @@ async def test_names_follow_their_instance(workspaces, client, env, monkeypatch)
         assert (await wait_job(client, resp.json()["job"]))["status"] == "success"
     acme = settings.workspaces["acme"]
     assert acme.servers == ["other"] and (acme.main, acme.subdomains) == ("", {})
+
+
+async def test_an_instance_opens_at_its_published_name(workspaces, client, env, monkeypatch, tmp_path):
+    """A workspace's instance served by its nginx site with https opens at
+    that name (Dashboard and server page); with no certificate yet, or a
+    name not published again, at localhost as before."""
+    settings = env["settings"]
+    monkeypatch.setattr(workspacehelper, "NGINX_SITES", tmp_path)
+    server = {k: v for k, v in server_to_dict(settings.servers["srv"]).items() if k != "production"}
+    resp = await client.post("/api/servers/save", headers=POST, json={"original": None, "name": "acme-main", "server": server})
+    assert resp.status_code == 200, resp.text
+    settings.servers["acme-main"].status = "active"
+    settings.workspaces["acme"] = Workspace("acme", domain="acme.it", servers=["srv", "acme-main"],
+                                            members={"mario": "admin"})
+    settings.servers["acme-main"].test.options.http_port = port = 18069
+    local = f"http://localhost:{port}"
+    sites = [{"instance": "main", "role": "test", "names": ["main.acme.it"], "http_port": port, "websocket_port": None}]
+
+    async def links() -> tuple[str, str]:
+        page = (await client.get("/servers/acme-main", headers={"Authorization": AUTH})).text
+        dashboard = (await client.get("/dashboard/servers", headers={"Authorization": AUTH})).text
+        return page, dashboard
+    # no site, then a site on http only (no certificate yet): localhost
+    for conf in (None, workspaceweb.conf_text("acme", sites, None, False)):
+        if conf:
+            (tmp_path / "omniacli-acme.conf").write_text(conf)
+        page, dashboard = await links()
+        assert f'href="{local}"' in page and f'href="{local}"' in dashboard and "main.acme.it" not in page
+    # served with https: its name
+    (tmp_path / "omniacli-acme.conf").write_text(workspaceweb.conf_text("acme", sites, ("/c", "/k"), False))
+    page, dashboard = await links()
+    assert 'href="https://main.acme.it"' in page and 'href="https://main.acme.it"' in dashboard
+    assert f'href="{local}"' not in page
+    # the domain changed and not published again: localhost
+    settings.workspaces["acme"].domain = "acme.com"
+    page, dashboard = await links()
+    assert f'href="{local}"' in page and "main.acme.it" not in page
+    assert workspaceops.published_urls(settings.workspaces, settings.servers) == {}
+    # a domain set on the server itself still wins
+    settings.workspaces["acme"].domain = "acme.it"
+    settings.servers["acme-main"].test.domain = "https://erp.acme.it"
+    page, dashboard = await links()
+    assert 'href="https://erp.acme.it"' in page and "main.acme.it" not in page

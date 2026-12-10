@@ -13,7 +13,7 @@ import stat
 import sys
 from pathlib import Path
 
-from . import config, stacktemplates, templatestore, workspacehelper
+from . import config, stacktemplates, templatestore, workspacehelper, workspaceweb
 from .config import OMNIACLI_COMMAND, Workspace
 from .jobs import Job, JobFailed
 from .ops import capture, run
@@ -255,6 +255,35 @@ async def own_certificate(ws: Workspace, certificate: str, key: str) -> tuple[bo
 
 def instance_folder(ws: Workspace, instance: str) -> Path:
     return storage_path(ws) / ws.name / instance
+
+
+def published_urls(workspaces: dict[str, Workspace], servers) -> dict[str, str]:
+    """{instance key: https://<its first name>}: the instances the nginx
+    site of their workspace serves with https now (the site as the root
+    helper last wrote it, its certificate there). An instance not served
+    yet (no domain, no certificate, names changed and not published again)
+    is left out: localhost stays its link."""
+    found = {}
+    for ws in workspaces.values():
+        if not ws.domain:
+            continue
+        try:
+            text = (workspacehelper.NGINX_SITES / f"omniacli-{ws.name}.conf").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        served = {name for block in text.split("server {") if "listen 443" in block
+                  for match in workspaceweb.SERVER_NAME.finditer(block) for name in match.group(1).split()}
+        roles = {instance: tuple(role for role in ("production", "test")
+                                 if getattr(servers.get(server_name(ws, instance)), role, None) is not None)
+                 for instance in ws.instances() if server_name(ws, instance) in servers}
+        try:
+            sites = config.web_names(ws.domain, roles, ws.main, ws.subdomains)
+        except config.ConfigError:
+            continue
+        for site in sites:
+            if site["names"] and site["names"][0] in served:
+                found[f"{server_name(ws, site['instance'])}/{site['role']}"] = f"https://{site['names'][0]}"
+    return found
 
 
 def left_on_disk(ws: Workspace, servers) -> list[dict] | None:

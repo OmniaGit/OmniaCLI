@@ -894,6 +894,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         workspaces sees its workspaces' servers only, with no groups."""
         shown = visible_servers(me)
         live = [srv for srv in settings.active_servers() if shown is None or srv.name in shown]
+        await mark_published()
         states = await run_states(live)
         rows = [
             {
@@ -955,6 +956,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.get("/servers/{server}")
     async def server_page(request: Request, server: str, view: str = "both"):
         srv = active_server(server)
+        await mark_published()
         roles = [r for r in ("production", "test") if r in srv.instances]
         if view in srv.instances:
             roles = [view]
@@ -2544,6 +2546,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.result = await workspaceops.publish(job, current)
         return jobs.submit(f"Names of workspace {ws.name}", [f"{s}/{r}" for s in ws.servers for r in ROLES],
                            source, action)
+
+    async def mark_published() -> None:
+        """Every instance a workspace's nginx site serves with https opens at
+        that name, not at localhost (Instance.web_url): read from the site
+        as it is now, so a certificate not there yet keeps localhost."""
+        urls = await asyncio.to_thread(workspaceops.published_urls, settings.workspaces, settings.servers)
+        for srv in settings.servers.values():
+            for inst in srv.instances.values():
+                inst.published = urls.get(inst.key)
 
     def site_names(ws: Workspace) -> list[dict]:
         try:

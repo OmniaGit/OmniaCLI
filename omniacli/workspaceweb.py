@@ -72,7 +72,7 @@ def conf_text(workspace: str, sites: list[dict], tls: tuple[str, str] | None, ip
 
 
 _FILE = re.compile(r"^# configuration file (.+):$")
-_SERVER_NAME = re.compile(r"(?:^|[;{}\s])server_name\s+([^;]*);")
+SERVER_NAME = re.compile(r"(?:^|[;{}\s])server_name\s+([^;]*);")
 
 
 def names_elsewhere(dump: str, own_file: str) -> dict[str, str]:
@@ -90,7 +90,7 @@ def names_elsewhere(dump: str, own_file: str) -> dict[str, str]:
     for path, lines in chunks.items():
         if path == own_file:
             continue
-        for match in _SERVER_NAME.finditer("\n".join(lines)):
+        for match in SERVER_NAME.finditer("\n".join(lines)):
             for name in match.group(1).split():
                 name = name.lower().strip("\"'")
                 if name and name != "_" and not name.startswith("~"):

@@ -1137,7 +1137,8 @@ plugin's `recreate_database` (Odoo's version asked to the started project,
 `drop`, `init` with the modules, the demo option and the language, start),
 the server saved with `stage: demo` and its settings; a step that fails
 removes what was made. From then on the demo's cron makes the database
-again, and **Recreate now** on its page. Its repositories take the test's
+again, and **Recreate now** on its page; *Change these settings* there
+changes its modules, cron, demo data and language. Its repositories take the test's
 branch only, its parameters are those of its test; **Remove** takes down
 its one project. Its names are the production's: `<instance>.<domain>` (and
 `<domain>` as main instance, `<sub>.<domain>` for its subdomains), no
@@ -1190,6 +1191,12 @@ and folder go, then the names are published again. Until then its names
 are published too, and one of them without DNS fails the Let's Encrypt
 certificate of the whole workspace. A server whose folder is gone already
 is removed by its **Remove** all the same.
+
+An instance its workspace's nginx site serves with https opens at that
+name (`https://<its first name>`) on the Dashboard and its server page,
+read from the site as the root helper last wrote it: with no certificate
+yet, or names changed and not published again, it opens at localhost and
+its port as before. A domain set on the server itself still wins.
 
 A template is a folder (`templates/<name>/` in this repository, installed
 by the package in `/usr/share/omniacli/templates`, root's): `template.json`
