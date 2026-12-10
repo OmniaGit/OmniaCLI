@@ -1179,6 +1179,18 @@ A new database has the user **admin** with password **admin**: change it
 at the first login. **Remove** on the same page takes down both projects,
 deletes their databases, files and folders, then the server.
 
+An instance is its folder on the workspace's disk, and the root helper
+publishes the names of the folders it finds there. So the configuration
+page neither deletes nor renames an instance (`<workspace>-<instance>`):
+**Remove** on the workspace's page does. An instance folder left with no
+server (an older version deleted the server only, or a failed creation
+could not take its folder away) is listed on the workspace's page, *left
+on disk with no server*, with the same **Remove**: its containers, volumes
+and folder go, then the names are published again. Until then its names
+are published too, and one of them without DNS fails the Let's Encrypt
+certificate of the whole workspace. A server whose folder is gone already
+is removed by its **Remove** all the same.
+
 A template is a folder (`templates/<name>/` in this repository, installed
 by the package in `/usr/share/omniacli/templates`, root's): `template.json`
 (what it is and the fields it asks, each with its choices or pattern),

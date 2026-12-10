@@ -283,9 +283,11 @@ async def test_workspace_page_sets_the_names(workspaces, client, env, monkeypatc
     assert resp.status_code == 400 and "Let's Encrypt" in resp.json()["error"]
 
 
-async def test_names_follow_their_instance(workspaces, client, env):
-    """A server renamed or deleted on the configuration page: the main
-    instance and the subdomains follow it, or are dropped."""
+async def test_names_follow_their_instance(workspaces, client, env, monkeypatch):
+    """An instance is not renamed or deleted on the configuration page (its
+    folder on the disk keeps its name, and the root helper publishes the
+    folders): refused. Removed on the workspace's page, the main instance
+    and the subdomains that named it are dropped."""
     settings = env["settings"]
     # one environment per new server: its test
     server = {k: v for k, v in server_to_dict(settings.servers["srv"]).items() if k != "production"}
@@ -293,17 +295,27 @@ async def test_names_follow_their_instance(workspaces, client, env):
         resp = await client.post("/api/servers/save", headers=POST, json={"original": None, "name": name, "server": server})
         assert resp.status_code == 200, resp.text
     settings.workspaces["acme"] = Workspace("acme", domain="acme.it", servers=["srv", "acme-main", "acme-shop"],
-                                            main="main", subdomains={"www": "main", "negozio": "shop"})
+                                            main="main", subdomains={"www": "main", "negozio": "shop"},
+                                            members={"mario": "admin"})
+    for original, name in (("acme-main", "acme-first"), ("acme-main", "elsewhere")):
+        resp = await client.post("/api/servers/save", headers=POST,
+                                 json={"original": original, "name": name, "server": server})
+        assert resp.status_code == 400 and "cannot be renamed" in resp.json()["error"]
+    resp = await client.post("/api/servers/delete", headers=POST, json={"name": "acme-shop"})
+    assert resp.status_code == 409
+    acme = settings.workspaces["acme"]
+    assert (acme.main, acme.subdomains) == ("main", {"www": "main", "negozio": "shop"})
+    # srv is in the workspace but no instance of it: renamed as any server
     resp = await client.post("/api/servers/save", headers=POST,
-                             json={"original": "acme-main", "name": "acme-first", "server": server})
+                             json={"original": "srv", "name": "other", "server": server_to_dict(settings.servers["srv"])})
     assert resp.status_code == 200, resp.text
+
+    async def nothing(job, ws, *args):
+        return {}
+    monkeypatch.setattr(workspaceops, "remove_instance", nothing)
+    monkeypatch.setattr(workspaceops, "publish", nothing)
+    for name in ("acme-main", "acme-shop"):
+        resp = await client.post("/api/workspaces/acme/instances/delete", headers=post_as("mario"), json={"server": name})
+        assert (await wait_job(client, resp.json()["job"]))["status"] == "success"
     acme = settings.workspaces["acme"]
-    assert (acme.main, acme.subdomains) == ("first", {"www": "first", "negozio": "shop"})
-    # out of the workspace's names (no acme- prefix): dropped
-    resp = await client.post("/api/servers/save", headers=POST,
-                             json={"original": "acme-first", "name": "elsewhere", "server": server})
-    acme = settings.workspaces["acme"]
-    assert (acme.main, acme.subdomains) == ("", {"negozio": "shop"})
-    assert (await client.post("/api/servers/delete", headers=POST, json={"name": "acme-shop"})).status_code == 200
-    acme = settings.workspaces["acme"]
-    assert acme.servers == ["srv", "elsewhere"] and acme.subdomains == {}
+    assert acme.servers == ["other"] and (acme.main, acme.subdomains) == ("", {})

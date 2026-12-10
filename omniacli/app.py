@@ -202,9 +202,11 @@ WORKSPACE_ROUTES = frozenset({
     "/servers/{server}/{role}/backup", "/api/servers/{server}/{role}/backups",
     "/backups/{server}/{role}/{name}", "/servers/{server}/{role}/x/{plugin}/{action}",
     "/servers/{server}/{role}/log", "/api/servers/{server}/{role}/log",
+    "/servers/{server}/demo/recreate", "/api/servers/{server}/demo/save",
     "/workspaces/{workspace}", "/api/workspaces/{workspace}/members/save",
     "/api/workspaces/{workspace}/members/delete", "/api/workspaces/{workspace}/instances/create",
-    "/api/workspaces/{workspace}/instances/delete", "/api/workspaces/{workspace}/web/save",
+    "/api/workspaces/{workspace}/instances/delete", "/api/workspaces/{workspace}/instances/left/remove",
+    "/api/workspaces/{workspace}/web/save",
     "/api/workspaces/{workspace}/web/publish", "/api/workspaces/{workspace}/web/certificate",
     "/api/workspaces/{workspace}/credentials/save", "/api/workspaces/{workspace}/credentials/delete",
     "/api/workspaces/{workspace}/repositories/add", "/api/workspaces/{workspace}/repositories/remove",
@@ -1083,7 +1085,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "next": [t.isoformat(sep=" ", timespec="minutes") for t in schedules.next_runs(demo.cron, 3)],
                 "last": scheduler.demo_runs.get(srv.name),
                 "database": str(srv.test.plugin.describe(srv.test).get("database") or srv.test.key),
-                "url": f"{prefix_of(request)}/servers/{srv.name}/demo/recreate" if me.can("developer") else None}
+                "url": f"{prefix_of(request)}/servers/{srv.name}/demo/recreate" if me.can("developer") else None,
+                "save_url": f"{prefix_of(request)}/api/servers/{quote(srv.name)}/demo/save" if me.can("admin") else None}
 
     def settings_rows(inst: Instance) -> list[tuple]:
         """(label, value, kind) of the plugin's fields that apply to the instance."""
@@ -1220,6 +1223,31 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if job is None:
             return refuse(scheduler.demo_runs[srv.name]["message"])
         return started(request, job)
+
+    @app.post("/api/servers/{server}/demo/save")
+    async def demo_save(server: str, payload: dict = Body(...), user: Principal = Depends(admin)):
+        """A demo server's settings changed (when, modules, demo data,
+        language): the next database made again has them; with recreate,
+        it is made again now."""
+        async with config_lock:
+            srv = active_server(server)
+            if srv.stage != "demo" or srv.demo is None or srv.test is None:
+                return refuse(f"{server} is not a demo server", status.HTTP_404_NOT_FOUND)
+            try:
+                demo = parse_demo(server, payload.get("demo"), srv.test.plugin)
+            except ConfigError as exc:
+                return refuse(str(exc))
+            updated = dataclasses.replace(srv, demo=demo)
+            error = await store({k: updated if k == server else v for k, v in settings.servers.items()})
+            if error:
+                return error
+        if not payload.get("recreate"):
+            return {"ok": True}
+        job = scheduler.fire_demo(settings.servers[server], "manual", str(user))
+        if job is None:
+            return refuse("Saved, but the database is not made again now: "
+                          + scheduler.demo_runs[server]["message"])
+        return {"ok": True, "job": job.id}
 
     @app.post("/servers/{server}/{role}/pull-restart")
     async def action_pull_restart(request: Request, server: str, role: str, user: Principal = Depends(developer)):
@@ -1946,6 +1974,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"Server {original} no longer exists", status.HTTP_404_NOT_FOUND)
             if name != original and name in settings.servers:
                 return refuse(f"A server named {name} already exists")
+            if original is not None and name != original and instance_of(original) is not None:
+                # the name is <workspace>-<its folder>: the folder would stay under the old one
+                return refuse(f"{original} is an instance of workspace {instance_of(original)}: "
+                              "its name is its folder's, it cannot be renamed")
             for busy_name in {original, name} - {None}:
                 if server_busy(busy_name):
                     return refuse(f"A job is running on {busy_name}: try again when it ends")
@@ -2396,10 +2428,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"No server {name}", status.HTTP_404_NOT_FOUND)
             if server_busy(name):
                 return refuse(f"A job is running on {name}: try again when it ends")
+            workspace = instance_of(name)
+            if workspace is not None:
+                # its containers and folder would stay, unseen, and keep its name in the certificate
+                return refuse(f"{name} is an instance of workspace {workspace}: remove it on the workspace's page, "
+                              "which removes its containers and files too", status.HTTP_409_CONFLICT)
             error = await forget_server(name)
             if error:
                 return error
         return {"ok": True}
+
+    def instance_of(name: str) -> str | None:
+        """The workspace whose instance the server name is (<workspace>-<instance>,
+        a folder on its disk), None: none. A workspace's other servers are not."""
+        workspace = settings.workspace_of(name)
+        return workspace if workspace is not None and name in settings.workspaces[workspace].servers \
+            and name.startswith(f"{workspace}-") else None
 
     async def forget_server(name: str):
         """name out of the servers file and of its workspaces (under
@@ -2822,6 +2866,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
              "can_create": bool(ws.storage and ws.limits.get("disk_gb")) and settings.storage_problem(ws) is None,
              "storage_problem": settings.storage_problem(ws),
              "instances": [i for i in ws.instances() if workspaceops.server_name(ws, i) in settings.servers],
+             "left": await asyncio.to_thread(workspaceops.left_on_disk, ws, settings.servers),
              "parameters": {n: {role: role_parameters(ws, n[len(ws.name) + 1:], role)
                                 for role in instance_roles(settings.servers[n])}
                             for n in ws.servers if n in settings.servers and n.startswith(f"{ws.name}-")},
@@ -2926,7 +2971,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         instance = name[len(prefix):]
 
         async def action(job):
-            await workspaceops.remove_instance(job, ws, instance)
+            try:
+                await workspaceops.remove_instance(job, ws, instance)
+            except JobFailed as exc:
+                # a server whose folder is gone already: only the server is left to remove
+                if f"no instance {instance} in workspace {ws.name}" not in str(exc):
+                    raise
+                job.log(f"No folder {instance} on the disk of workspace {ws.name}: only the server is removed")
             async with config_lock:
                 error = await store({k: v for k, v in settings.servers.items() if k != name})
             if error is not None:
@@ -2941,6 +2992,35 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     job.log(f"The names of the workspace are not published again: {exc}")
 
         job = jobs.submit(f"Remove {name}", [f"{name}/{role}" for role in instance_roles(settings.servers[name])],
+                          f"manual: {me}", action, workspace=ws.name)
+        return {"job": job.id}
+
+    @app.post("/api/workspaces/{workspace}/instances/left/remove", dependencies=[Depends(admin)])
+    async def instance_left_remove(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
+        """An instance folder left on the workspace's disk with no server (a
+        failed creation, a server deleted before): its containers, data and
+        folder removed, then the names published again without it."""
+        ws = a_workspace(workspace)
+        instance = str(payload.get("instance") or "")
+        left = await asyncio.to_thread(workspaceops.left_on_disk, ws, settings.servers)
+        found = next((item for item in left or [] if item["instance"] == instance), None)
+        if found is None:
+            return refuse(f"No instance {instance} left on the disk of workspace {ws.name}", status.HTTP_404_NOT_FOUND)
+        name = found["server"]
+        if server_busy(name):
+            return refuse(f"A job is running on {name}: try again when it ends")
+
+        async def action(job):
+            await workspaceops.remove_instance(job, ws, instance)
+            job.log(f"Instance {instance} removed from the disk of workspace {ws.name}")
+            current = settings.workspaces.get(ws.name)
+            if current is not None:
+                try:
+                    await workspaceops.publish(job, current)
+                except JobFailed as exc:
+                    job.log(f"The names of the workspace are not published again: {exc}")
+
+        job = jobs.submit(f"Remove {name} left on disk", [f"{name}/{role}" for role in found["roles"]],
                           f"manual: {me}", action, workspace=ws.name)
         return {"job": job.id}
 

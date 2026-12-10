@@ -662,3 +662,72 @@ async def test_workspaceops_create_instance(monkeypatch):
         await workspaceops.create_instance(Job(id="n", title="t", instances=[], source="s"), ws, "shop", template,
                                            values, demo)
     assert ran[-1][-4:] == ["remove", "acme", "/srv/omniacli", "shop"]
+
+
+async def test_an_instance_left_on_disk_is_removed_from_the_page(workspaces, client, env, monkeypatch, tmp_path):
+    """An instance folder with no server (a failed creation, a server deleted
+    before) is shown on the workspace's page and removed from there; an
+    instance cannot be deleted from the servers' configuration or renamed,
+    which would leave its folder so."""
+    from omniacli import workspaceops
+
+    settings = env["settings"]
+    disk = tmp_path / "disk"
+    monkeypatch.setattr(workspaceops, "storage_path", lambda ws: disk)
+    settings.workspaces["acme"].storage = "default"
+    for instance, roles in (("main", ("production", "test")), ("20", ("test",)), ("half", ())):
+        for role in ("production", "test"):
+            (disk / "acme" / instance / role).mkdir(parents=True)
+            if role in roles:
+                (disk / "acme" / instance / role / ".env").write_text("HTTP_PORT=1\n")
+    (disk / "acme" / "lost+found").mkdir()
+    one = {k: v for k, v in server_to_dict(settings.servers["srv"]).items() if k != "production"}
+    resp = await client.post("/api/servers/save", headers=POST, json={"original": None, "name": "acme-main", "server": one})
+    assert resp.status_code == 200, resp.text
+    settings.workspaces["acme"].servers.append("acme-main")
+    assert workspaceops.left_on_disk(settings.workspaces["acme"], settings.servers) == [
+        {"instance": "20", "server": "acme-20", "roles": ["test"]}]
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert 'data-left="20"' in page and "left on disk with no server" in page and 'data-left="main"' not in page
+    removed, published = [], []
+
+    async def remove_instance(job, ws, instance):
+        removed.append(instance)
+
+    async def publish(job, ws):
+        published.append(ws.name)
+        return {}
+    monkeypatch.setattr(workspaceops, "remove_instance", remove_instance)
+    monkeypatch.setattr(workspaceops, "publish", publish)
+    url = "/api/workspaces/acme/instances/left/remove"
+    # only a folder with no server; a user who is no admin of acme: refused
+    for instance in ("main", "half", "lost+found", "../acme", ""):
+        resp = await client.post(url, headers=post_as("mario"), json={"instance": instance})
+        assert resp.status_code == 404, instance
+    assert (await client.post(url, headers=post_as("luca"), json={"instance": "20"})).status_code == 403
+    assert (await client.post(url, headers=post_as("eva"), json={"instance": "20"})).status_code == 403
+    resp = await client.post(url, headers=post_as("mario"), json={"instance": "20"})
+    assert resp.status_code == 200, resp.text
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success" and job["instances"] == ["acme-20/test"]
+    assert removed == ["20"] and published == ["acme"] and "acme-main" in settings.servers
+    # an instance of a workspace: not deleted from the configuration, not renamed
+    resp = await client.post("/api/servers/delete", headers=POST, json={"name": "acme-main"})
+    assert resp.status_code == 409 and "workspace's page" in resp.json()["error"]
+    resp = await client.post("/api/servers/save", headers=POST,
+                             json={"original": "acme-main", "name": "acme-other", "server": one})
+    assert resp.status_code == 400 and "cannot be renamed" in resp.json()["error"]
+    assert "acme-main" in settings.servers and "acme-main" in settings.workspaces["acme"].servers
+    # its Remove on the page, when its folder is gone already: the server only
+    from omniacli.jobs import JobFailed
+
+    async def no_folder(job, ws, instance):
+        raise JobFailed(f"workspace-helper: no instance {instance} in workspace {ws.name}")
+    monkeypatch.setattr(workspaceops, "remove_instance", no_folder)
+    resp = await client.post("/api/workspaces/acme/instances/delete", headers=post_as("mario"), json={"server": "acme-main"})
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "success" and "only the server is removed" in "\n".join(job["lines"])
+    assert "acme-main" not in settings.servers
+    # the disk unreadable: said on the page
+    monkeypatch.setattr(workspaceops, "storage_path", lambda ws: tmp_path / "missing")
+    assert "cannot be read" in (await client.get("/workspaces/acme", headers=basic("mario"))).text

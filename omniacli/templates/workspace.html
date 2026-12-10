@@ -58,8 +58,19 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
       <td><button type="button" class="danger" data-remove-instance>Remove</button></td>
     </tr>
     {% else %}
-    <tr><td colspan="2" class="muted">No instances yet.</td></tr>
+    {% if not left %}<tr><td colspan="2" class="muted">No instances yet.</td></tr>{% endif %}
     {% endfor %}
+    {% for item in left or [] %}
+    <tr data-left="{{ item.instance }}">
+      <td><strong>{{ item.server }}</strong> <span class="muted">· left on disk with no server
+        ({{ item.roles | join(", ") }}): its containers may still run, and its names are still
+        published{% if ws.domain %} (a name without DNS stops the certificate of the whole workspace){% endif %}</span></td>
+      <td><button type="button" class="danger" data-remove-instance>Remove</button></td>
+    </tr>
+    {% endfor %}
+    {% if left is none %}
+    <tr><td colspan="2" class="muted">The workspace's disk cannot be read: instances left there with no server are not shown.</td></tr>
+    {% endif %}
   </table>
   </div>
   {% if storage_problem %}
@@ -242,9 +253,11 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
   }
   for (const button of document.querySelectorAll("[data-remove-instance]")) {
     button.onclick = async () => {
-      const server = button.closest("tr").dataset.server;
-      if (!confirm(`Remove ${server}? Its production and test (a demo instance: its test), their databases and files are deleted.`)) return;
-      const data = await postWs("instances/delete", {server});
+      // a server of the workspace, or an instance folder left on its disk with no server
+      const row = button.closest("tr"), server = row.dataset.server, left = row.dataset.left;
+      const what = server || `{{ ws.name }}-${left}`;
+      if (!confirm(`Remove ${what}? Its production and test (a demo instance: its test), their databases and files are deleted.`)) return;
+      const data = server ? await postWs("instances/delete", {server}) : await postWs("instances/left/remove", {instance: left});
       if (data) location.href = "{{ prefix }}/jobs/" + data.job;
     };
   }

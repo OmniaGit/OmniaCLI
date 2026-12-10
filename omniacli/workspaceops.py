@@ -257,6 +257,21 @@ def instance_folder(ws: Workspace, instance: str) -> Path:
     return storage_path(ws) / ws.name / instance
 
 
+def left_on_disk(ws: Workspace, servers) -> list[dict] | None:
+    """The instance folders on the workspace's disk that no server holds (a
+    failed creation, a server deleted before): [{instance, server, roles}].
+    The root helper still publishes their names, so they are shown to be
+    removed. None: the disk cannot be read."""
+    if not ws.storage:
+        return []
+    try:
+        found = workspacehelper.instances_on_disk(storage_path(ws) / ws.name)
+    except OSError:
+        return None
+    return [{"instance": instance, "server": server_name(ws, instance), "roles": list(roles)}
+            for instance, roles in found.items() if server_name(ws, instance) not in servers]
+
+
 # a customer's repository: https only, no user or token in it (they are the
 # interface's git credentials), no query
 REPOSITORY_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::\d{1,5})?/[A-Za-z0-9._~/-]+")
