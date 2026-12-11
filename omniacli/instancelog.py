@@ -253,6 +253,8 @@ class InstanceLog:
         # the space's reader (instancespace.InstanceSpace): its daily point read in the same queue, when it is due
         # (AD-019 slice 4)
         self.space = None
+        # the logins' archive (odoologins.LoginArchive): the logins of Odoo's users picked out of the same lines
+        self.logins = None
         self._locks: dict[str, asyncio.Lock] = {}
         self._task: asyncio.Task | None = None
         # {key: {"at": time, "state": None or a reason, "gap": [t, why]}}: the last read of each, for the page
@@ -335,6 +337,11 @@ class InstanceLog:
             counter = odoolog.Counter(span=300)
             for line in lines:
                 counter.line(line)
+            if self.logins is not None and counter.logins:
+                try:
+                    self.logins.add(key, counter.logins, now)
+                except (OSError, ValueError) as exc:  # the logins must not stop the counts
+                    _logger.info("monitor: the logins of %s are not kept: %s", key, exc)
             spans = {int(t): v for t, v in (cursor.get("spans") or {}).items()}
             hours = {int(t): v for t, v in (cursor.get("hours") or {}).items()}
             touched = []

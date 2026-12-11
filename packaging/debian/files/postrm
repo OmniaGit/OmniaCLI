@@ -165,6 +165,8 @@ case "$1" in
             /var/lib/omniacli/placed-jobs.json /var/lib/omniacli/placed-jobs.json.tmp
         # each instance's monitor, a file a day of its 5-minute points (instancemonitor.py, AD-019)
         rm -rf /var/lib/omniacli/monitor
+        # the logins of Odoo's users of each instance, a file a day (odoologins.py)
+        rm -rf /var/lib/omniacli/logins
         # the copies of Odoo Enterprise root kept for the instances (enterprise.py)
         rm -rf /var/lib/omniacli-enterprise
         # the templates installed from the download server (the instances

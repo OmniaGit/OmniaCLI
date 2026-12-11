@@ -281,7 +281,7 @@ prepared before Test & activate. The job's log opens in a new tab.
   staging**) with their last deploys as cards (below), **Backups** (the list, the
   automatic backups, the copies out, the recovery at a minute), **Log**,
   **Monitoring** (whether it is well now and why, its load over a period, the
-  database's health),
+  database's health; for its admins, who logs in to its Odoo and from where),
   **Modules** (the repositories, the updates of the code, the catalog of the
   OCA) and **Settings** (the Odoo options, the technical details). A staging
   has **Overview** in place of Environments and, when its mail is caught,
@@ -4083,6 +4083,28 @@ a zero. The same answer at
 `instance_monitor`; a workspace's people never read the machine's PostgreSQL
 nor a host. A linked machine of an older release, drawn by the central panel,
 says it has to be updated.
+
+### The logins to Odoo
+
+**Monitoring › Logins to Odoo** of an instance (its admins: the machine's and
+its workspace's; read when it opens) says who logs in to its Odoo, how often and from where, over 24 hours, 7, 30
+or 90 days: the successful and the failed logins by hour or day, the people
+with their counts and addresses, the addresses with theirs, the addresses
+with 10 failed logins or more, and the last 50 logins (`odoologins.py`).
+Nothing is added to Odoo: they are the records Odoo 16 to 20 write at INFO
+for every login, from the browser and from an integration's XML-RPC or
+JSON-RPC alike (`Login successful|failed for [db:…] login:… from <address>`),
+picked out of the lines the monitor reads every 5 minutes, so only of the
+instances it measures. The address is the client's when Odoo runs with
+`proxy_mode` behind a proxy that sends `X-Forwarded-Host` (a workspace's
+sites do); else the proxy's. With a log level above info there is none.
+
+They are kept apart from the monitor's history, which keeps numbers only:
+`logins/<server>/<role>/<day>.jsonl` in the machine's state (folders 700,
+files 600), time, success, login and address only, 90 days. A login is what somebody typed, and a failed login whose name holds line
+breaks writes lines of its own choosing into Odoo's log: the line Odoo
+appends the real address to is counted as failed, but a forged line before
+it cannot be told from a real one.
 
 ### The database: its health, back to a minute
 

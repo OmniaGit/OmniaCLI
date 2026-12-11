@@ -4,6 +4,8 @@
 slice 2): its requests with their times, and its errors, warnings, workers
 stopped for memory, database out of memory, conflicts retried, API calls and
 mail; only numbers, never a line, an address, a query string or a message.
+The logins of Odoo's users are picked out on the way (Counter.logins,
+odoologins.parse) for their own archive, never in the counts.
 
 An access line is the record of logger werkzeug (Odoo 16-19) or
 odoo.http.server (Odoo 20), its message as werkzeug writes it, and Odoo's
@@ -30,6 +32,8 @@ import calendar
 import re
 import time
 import urllib.parse
+
+from . import odoologins
 
 # the bounds of the 12 classes of a response's time, seconds; 1 s and 3 s are bounds: «slow» reads them exactly
 EDGES = (0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0)
@@ -181,6 +185,8 @@ class Counter:
         # {hour: {path: [requests, total ms, most ms]}}
         self.hours: dict[int, dict] = {}
         self.newest: int | None = None  # the time of the last record read
+        # the logins read ({t, ok, login, ip}: odoologins.parse), kept apart from the counts by their reader
+        self.logins: list[dict] = []
 
     def tally(self, start: int) -> dict:
         return self.spans.setdefault(start, empty_tally())
@@ -198,6 +204,10 @@ class Counter:
         tally["ln"] += 1
         if logger in ACCESS_LOGGERS:
             self.access(tally, when, message)
+        elif logger == odoologins.LOGGER:
+            event = odoologins.parse(logger, message, when)
+            if event is not None:
+                self.logins.append(event)
         if level in ("ERROR", "CRITICAL"):
             tally["e"] += 1
         elif level == "WARNING" and logger not in DEPRECATION_LOGGERS and not _IGNORED_ARGS.search(message):

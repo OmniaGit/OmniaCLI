@@ -32,6 +32,8 @@ SENSITIVE_READS = {
     # the detail of a row of its slowest pages; Odoo's profiles of a page (their URL and SQL: the customer's data,
     # the machine's admins only), read on demand (AD-019, «Dettaglio di una pagina e profilazione»)
     "/api/servers/{server}/{role}/monitor/page": "monitor of the instance (a page's detail)",
+    # who logged in to its Odoo and from which address (odoologins.py)
+    "/api/servers/{server}/{role}/logins": "logins to Odoo of the instance (people and addresses)",
     "/api/v1/instances/{server}/{role}/monitor/page": "monitor of the instance (a page's detail, REST API)",
     "/api/servers/{server}/{role}/profiling": "Odoo's profiles of the instance",
     "/api/v1/instances/{server}/{role}/profiling": "Odoo's profiles of the instance (REST API)",

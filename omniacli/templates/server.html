@@ -890,6 +890,14 @@ dialog.sd { --dialog-w: 560px; }
     <p class="muted mon-log-zero" hidden></p>
   </details>
   {% endif %}
+  {# the logins to its Odoo (odoologins.py): who, how often, from which address; its admins only, a login and an
+     address being a person's; read when it opens #}
+  {% if is_admin_here %}{% from "_odoo_logins.html" import odoo_logins with context %}
+  <details class="mon-section" data-mon="logins">
+    <summary title="{{ _('Who logs in to its Odoo, how often and from which address') }}"><span class="mon-title">{{ _("Logins to Odoo") }}</span></summary>
+    {{ odoo_logins(prefix ~ "/api/servers/" ~ (server.name | urlencode) ~ "/" ~ inst.role ~ "/logins") }}
+  </details>
+  {% endif %}
 </section>
 <style>
 .mon-head { flex-wrap: wrap; gap: 8px 16px; }

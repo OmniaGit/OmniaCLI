@@ -69,6 +69,7 @@ from . import stagingmail
 from . import deploys, zerodowntime
 from . import github
 from . import moduleupload, selfupdate, sshkeys
+from . import odoologins
 from . import bell, brand, osupdates
 from . import offsite
 from . import dumpinfo
@@ -457,6 +458,8 @@ WORKSPACE_ROUTES = frozenset({
     "/api/servers/{server}/{role}/monitor", "/api/v1/instances/{server}/{role}/monitor",
     # the detail of a row of its slowest pages, as the table (Odoo's profiler is the machine's admins')
     "/api/servers/{server}/{role}/monitor/page",
+    # the logins of its Odoo's users (odoologins.py): its admins
+    "/api/servers/{server}/{role}/logins",
     "/api/servers/{server}/{role}/database", "/api/servers/{server}/{role}/database/terminate",
     "/servers/{server}/{role}/restart", "/servers/{server}/{role}/start", "/servers/{server}/{role}/stop",
     "/servers/{server}/{role}/backup", "/api/servers/{server}/{role}/backups",
@@ -838,6 +841,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # history recorded it last
     instance_space = instancespace.InstanceSpace(instance_history)
     instance_log.space = instance_space
+    # the logins of Odoo's users picked out of the same lines (odoologins.py): kept apart, KEEP_DAYS days, for the
+    # admins of the instance only
+    odoo_logins = odoologins.LoginArchive(settings.jobs_dir.parent / "logins")
+    instance_log.logins = odoo_logins
 
     def instance_disk(instance, customer: bool = False) -> tuple[dict | None, bool]:
         """The disk that holds the instance ({kind, used, free, total, percent, day, full}; mount for the machine's
@@ -4282,6 +4289,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"The period is one of {', '.join(instancemonitor.PERIODS)}")
         return await instance_monitor_view(instance, period, customer_view(request) is not None,
                                            **monitor_audience(request.state.user))
+
+    def odoo_logins_view(instance: Instance, period: str, me: Principal) -> tuple[int, dict]:
+        """(status, answer) of the logins of an instance's Odoo over a period (odoologins.stats): its admins
+        only, the machine's or its workspace's, since a login and an address are a person's."""
+        if not me.can("admin"):
+            return 403, {"error": "The logins of Odoo are read by the admins of the instance", "code": "forbidden"}
+        if period not in odoologins.PERIODS:
+            return 400, {"error": f"The period is one of {', '.join(odoologins.PERIODS)}", "code": "invalid_request"}
+        now = time.time()
+        events = odoo_logins.events(instance.key, now - odoologins.PERIODS[period], now)
+        return 200, {"instance": instance.key, "read": monitored(instance.key), "keep_days": odoo_logins.keep_days,
+                     **odoologins.stats(events, period, now)}
+
+    @app.get("/api/servers/{server}/{role}/logins")
+    async def instance_logins(request: Request, server: str, role: str, period: str = odoologins.DEFAULT_PERIOD):
+        """The logins of an instance's Odoo over the period (24h, 7d, 30d, 90d): totals, by hour or day, who,
+        from which address, the addresses with many failures, the last ones."""
+        instance = get_instance(server, role)
+        code, data = await asyncio.to_thread(odoo_logins_view, instance, period, request.state.user)
+        return data if code == 200 else JSONResponse(data, status_code=code)
 
     # --- the detail of a row of the slowest pages, and Odoo's profiler (AD-019, «Dettaglio di una pagina e
     # profilazione»): one function each for the page, the REST API and MCP

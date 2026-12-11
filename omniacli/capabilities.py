@@ -287,7 +287,9 @@ ROUTES = {
         ("POST", "/api/workspaces/{workspace}/roles/save"), ("POST", "/api/workspaces/{workspace}/roles/delete"),
         ("POST", "/api/workspaces/{workspace}/tokens/save"), ("POST", "/api/workspaces/{workspace}/tokens/delete"),
         ("POST", "/api/workspaces/{workspace}/sso/save"), ("POST", "/api/workspaces/{workspace}/sso/delete"),
-        ("GET", "/workspaces/{workspace}/audit"), ("GET", "/api/workspaces/{workspace}/audit/export"))},
+        ("GET", "/workspaces/{workspace}/audit"), ("GET", "/api/workspaces/{workspace}/audit/export"),
+        # who logged in to an instance's Odoo and from which address (odoologins.py), as the workspace's audit
+        ("GET", "/api/servers/{server}/{role}/logins"))},
     **{(m, p): PLUGIN_ACTION for m, p in (
         ("POST", "/servers/{server}/{role}/x/{plugin}/{action}"), ("POST", "/servers/{server}/x/{plugin}/{action}"))},
 }

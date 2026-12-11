@@ -1,0 +1,149 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{#- The logins of Odoo's users on an instance (odoologins.py): how many,
+    who, from which address, the addresses with many failures and the last
+    ones, over a period. One widget wherever they are shown, inside a
+    <details> of the page that names it (the Monitoring tab's sections, a
+    fold of the instance's panel): it reads them when that opens, at once
+    when it is in none. api: the instance's GET .../logins. Needs OmniaCharts
+    (_charts.html) on the page. Every text of a login or an address is put
+    as text, never as HTML: a login is what anybody typed. -#}
+{% macro odoo_logins(api) -%}
+<section class="logins" data-api="{{ api }}">
+  <div class="period" role="group" aria-label="{{ _('Period of the logins') }}">
+    <button type="button" data-period="24h" aria-pressed="false" title="{{ _('The logins of the last 24 hours, by hour') }}">{{ _("24 hours") }}</button>
+    <button type="button" data-period="7d" aria-pressed="true" title="{{ _('The logins of the last 7 days, by day') }}">{{ _("7 days") }}</button>
+    <button type="button" data-period="30d" aria-pressed="false" title="{{ _('The logins of the last 30 days, by day') }}">{{ _("30 days") }}</button>
+    <button type="button" data-period="90d" aria-pressed="false" title="{{ _('The logins of the last 90 days, all those kept, by day') }}">{{ _("90 days") }}</button>
+  </div>
+  <p class="muted">{{ _("Read from the log of Odoo every 5 minutes: the logins from the browser and those of other programs connected to it alike. The address is the one Odoo saw.") }}</p>
+  <p class="muted logins-state" role="status">{{ _("Reading the logins…") }}</p>
+  <div class="tiles logins-tiles" hidden>
+    <div class="tile"><div class="tile-label">{{ _("Successful") }}</div><div class="tile-value" data-total="ok">–</div></div>
+    <div class="tile"><div class="tile-label">{{ _("Failed") }}</div><div class="tile-value" data-total="failed">–</div></div>
+    <div class="tile"><div class="tile-label">{{ _("People") }}</div><div class="tile-value" data-total="people">–</div></div>
+    <div class="tile"><div class="tile-label">{{ _("Addresses") }}</div><div class="tile-value" data-total="addresses">–</div></div>
+  </div>
+  <div class="logins-body" hidden>
+    <div class="chart-box"><svg class="chart logins-chart" role="img" aria-label="{{ _('Logins over the period: successful and failed') }}"></svg><div class="chart-tip" hidden></div></div>
+    <div class="logins-legend"></div>
+    <h3>{{ _("Who logs in") }}</h3>
+    <table class="logins-people"><thead><tr><th scope="col">{{ _("Login") }}</th><th scope="col">{{ _("Successful") }}</th><th scope="col">{{ _("Failed") }}</th><th scope="col">{{ _("Addresses") }}</th><th scope="col">{{ _("Last") }}</th></tr></thead><tbody></tbody></table>
+    <h3>{{ _("From where") }}</h3>
+    <table class="logins-addresses"><thead><tr><th scope="col">{{ _("Address") }}</th><th scope="col">{{ _("Successful") }}</th><th scope="col">{{ _("Failed") }}</th><th scope="col">{{ _("Logins") }}</th><th scope="col">{{ _("Last") }}</th></tr></thead><tbody></tbody></table>
+    <div class="logins-failing" hidden>
+      <h3>{{ _("Addresses with many failed logins") }}</h3>
+      <table><thead><tr><th scope="col">{{ _("Address") }}</th><th scope="col">{{ _("Failed") }}</th><th scope="col">{{ _("Logins tried") }}</th><th scope="col">{{ _("First") }}</th><th scope="col">{{ _("Last") }}</th></tr></thead><tbody></tbody></table>
+    </div>
+    <h3>{{ _("Last logins") }}</h3>
+    <table class="logins-recent"><thead><tr><th scope="col">{{ _("When") }}</th><th scope="col">{{ _("Login") }}</th><th scope="col">{{ _("Address") }}</th><th scope="col">{{ _("Result") }}</th></tr></thead><tbody></tbody></table>
+  </div>
+</section>
+<script>
+(function () {
+  const box = document.currentScript.previousElementSibling;
+  const T = {
+    none: {{ _("No login in this period.") | tojson }},
+    notRead: {{ _("The logins of this instance are not read: its log is not read by OmniaCLI.") | tojson }},
+    failedRead: {{ _("The logins could not be read.") | tojson }},
+    ok: {{ _("successful") | tojson }}, failed: {{ _("failed") | tojson }},
+    okLegend: {{ _("Successful") | tojson }}, failedLegend: {{ _("Failed") | tojson }},
+    privateNet: {{ _("private network") | tojson }},
+  };
+  let period = "7d", loading = false;
+  const when = (t) => new Date(t * 1000).toLocaleString([], {dateStyle: "short", timeStyle: "short"});
+  const day = (t) => new Date(t * 1000).toLocaleDateString([], {day: "2-digit", month: "2-digit"});
+  const hour = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  function cell(row, text, cls) {
+    const td = document.createElement("td");
+    td.textContent = text;
+    if (cls) td.className = cls;
+    row.appendChild(td);
+    return td;
+  }
+  function address(row, item) {
+    const td = cell(row, item.ip, "mono");
+    if (item.private) {
+      const note = document.createElement("span");
+      note.className = "muted";
+      note.textContent = " (" + T.privateNet + ")";
+      td.appendChild(note);
+    }
+  }
+  function fill(table, items, draw) {
+    const body = table.querySelector("tbody");
+    body.textContent = "";
+    for (const item of items) {
+      const row = document.createElement("tr");
+      draw(row, item);
+      body.appendChild(row);
+    }
+  }
+  function show(data) {
+    const state = box.querySelector(".logins-state"), tiles = box.querySelector(".logins-tiles");
+    const body = box.querySelector(".logins-body");
+    if (data.read === false) {
+      state.textContent = T.notRead; state.hidden = false; tiles.hidden = body.hidden = true;
+      return;
+    }
+    for (const [k, v] of Object.entries(data.totals)) {
+      const el = box.querySelector(`[data-total="${k}"]`);
+      if (el) el.textContent = String(v);
+    }
+    tiles.hidden = false;
+    const empty = data.totals.ok + data.totals.failed === 0;
+    state.textContent = empty ? T.none : ""; state.hidden = !empty;
+    body.hidden = empty;
+    if (empty) return;
+    const fmt = data.step >= 86400 ? day : hour;
+    OmniaCharts.draw(box.querySelector(".logins-chart"), data.series, "ok",
+                     {also: "failed", format: (v) => String(Math.round(v)), from: data.since, to: data.until, when: fmt});
+    OmniaCharts.legend(box.querySelector(".logins-legend"), [{label: T.okLegend, cls: "s1", value: String(data.totals.ok)},
+                                                             {label: T.failedLegend, cls: "s2", value: String(data.totals.failed)}]);
+    fill(box.querySelector(".logins-people"), data.people, (row, p) => {
+      cell(row, p.login, "mono"); cell(row, p.ok); cell(row, p.failed); cell(row, p.addresses); cell(row, when(p.last));
+    });
+    fill(box.querySelector(".logins-addresses"), data.addresses, (row, a) => {
+      address(row, a); cell(row, a.ok); cell(row, a.failed); cell(row, a.logins); cell(row, when(a.last));
+    });
+    const failing = box.querySelector(".logins-failing");
+    failing.hidden = !data.failing.length;
+    fill(failing.querySelector("table"), data.failing, (row, a) => {
+      address(row, a); cell(row, a.failed); cell(row, a.logins); cell(row, when(a.first)); cell(row, when(a.last));
+    });
+    fill(box.querySelector(".logins-recent"), data.recent, (row, e) => {
+      cell(row, when(e.t)); cell(row, e.login, "mono"); address(row, e); cell(row, e.ok ? T.ok : T.failed, e.ok ? "" : "error");
+    });
+  }
+  async function load() {
+    if (loading) return;
+    loading = true;
+    try {
+      const resp = await fetch(box.dataset.api + "?period=" + encodeURIComponent(period));
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || data.detail || String(resp.status));
+      show(data);
+    } catch (err) {
+      const state = box.querySelector(".logins-state");
+      state.textContent = T.failedRead + " " + err.message; state.hidden = false;
+    } finally {
+      loading = false;
+    }
+  }
+  for (const button of box.querySelectorAll("[data-period]")) {
+    button.addEventListener("click", () => {
+      period = button.dataset.period;
+      for (const b of box.querySelectorAll("[data-period]")) b.setAttribute("aria-pressed", String(b === button));
+      load();
+    });
+  }
+  // read when the fold that holds it opens (and again at each opening), at once when there is none; after the page
+  // is read in both cases: OmniaCharts may come after this widget
+  const fold = box.closest("details");
+  const start = () => {
+    if (fold) fold.addEventListener("toggle", () => { if (fold.open) load(); });
+    if (!fold || fold.open) load();
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+})();
+</script>
+{%- endmacro %}
