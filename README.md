@@ -145,6 +145,7 @@ stopped with *Stop job*.
 | Copy from link | ✓ (admin) | ✓ | for an instance with a **Database from link**: a popup asks which backup of that instance of the linked OmniaCLI: a new one, made there now (with or without the filestore; an OmniaCLI there older than 2026.1.12 makes it with the filestore), or one already there; whether to neutralize; whether to set every user's password to `admin` (on by default: after the restore `click-odoo` runs `odoo/reset_passwords.py`, which writes the pbkdf2_sha512 hash in SQL, so no password policy refuses it; in `password` from Odoo 12, in `password_crypt` on Odoo 10 and 11 with auth_crypt; refused before anything is touched when the Odoo version is unknown); whether to **only load the database** (off by default, for development: the instance is not stopped, its modules are not updated and it is not restarted; Odoo's drop of the database ends its connections); and for a production its database name, typed. The zip is downloaded into this instance's backups as `<link>_<file>` (through `<file>.part`: a cut download leaves nothing), then restored as above: stop, `click-odoo-restoredb --copy --force [--neutralize]`, the passwords, `click-odoo-update`, start. Refused, before anything is touched, when the backup's `manifest.json` names another Odoo version than the instance's. What comes from the other machine is checked before anything is touched: a file that is no backup fails the job, also in a schedule, with the instance and its database intact |
 | Restore | ✓ (admin) | ✓ (admin) | for a type that can restore, an admin who logs in: a popup asks for a zip from this computer (uploaded into the instance's backups through a `.part` file; refused when it is not a zip, or a file of that name is there, or less than 1 GiB would stay free) or one of the instance's backups, with the choices of Copy from link and, for a production, its database name typed. Refused before anything is touched when the zip has no `dump.sql`. Then as Copy from link: stop, `click-odoo-restoredb --copy --force [--neutralize]`, the passwords, `click-odoo-update`, start. Odoo unpacks the zip before loading it: OmniaCLI gives `click-odoo-restoredb` a `TMPDIR` on the disk of the backups, a folder `.restore-…` (mode 700) beside the zip, not `/tmp` on the system's disk; with `run_as`, the private folder in `/var/tmp` where the zip is staged. Removed at the end, failed or not. A zip without `manifest.json` (an Odoo.sh one) is not compared with the instance's Odoo version: the job warns. Not on native Odoo 20 and later (click-odoo-restoredb refuses it). An admin's because a `dump.sql` goes through `psql`, whose `\!` runs commands as the instance's user. **A plain SQL dump** (`pg_dump --format=plain`, type `odoo`): the popup also takes one, of any name (`17.11.2026.bck`), told by its head (`-- PostgreSQL database dump`; a custom-format dump or a `pg_dumpall` one is refused), kept in the backups as `<name>.sql` (mode 600), listed with the backups. Its restore replaces only the database, the **filestore stays as it is**: stop, `omniacli/odoo/load_sql.py` in the instance's venv as its `run_as` user (the dump on its standard input, no copy): the database dropped and made again by Odoo's `_create_empty_database`, the dump loaded by `psql` (Odoo's `find_pg_tool` and `exec_pg_environ`: the connection of the Odoo config), with **Neutralize** Odoo's own `neutralize_database` (what `odoo-bin neutralize` runs: from Odoo 16; on an older Odoo the job warns and does not neutralize), then what Odoo's restore of a copy does: a new `database.uuid`, `database.secret`, `database.create_date`, and `web.base.url` set to the instance's address (its domain, else `http://localhost:<port>`); then the passwords, `click-odoo-update`, start. `psql` goes past an SQL error, as Odoo's restore and `psql < dump` do: each error is in the job log and the job warns with their count (a dump of PostgreSQL 16 loaded into 12 fails on `CREATE OR REPLACE VIEW` of three report views, which the update of their modules makes again); the job fails when `psql` itself does. The `\restrict` / `\unrestrict` lines of pg_dump's releases since August 2025 are left out (an older `psql` takes them for an unknown command). A SQL dump names no Odoo version: not compared, the job warns. Not on Odoo 20 and later (not verified). The `docker` type takes zips only |
 | Log | ✓ | ✓ | `tail -F` of the Odoo log in the browser, with an "errors only" filter; of a compose instance, `docker compose logs` of its service (see below) |
+| Logins to Odoo | – | admins | who logs in to its Odoo, how often and from which address, read from its log (see below) |
 
 The two pip buttons are also next to the **Venv bin** field of the server
 form (admins), as soon as it is set: they run on the venv, odoo-bin and
@@ -1522,6 +1523,31 @@ services:
         max-size: "50m"
         max-file: "5"
 ```
+
+#### The logins to Odoo
+
+**Logins to Odoo**, under the charts of an instance on its server page (its
+admins: the machine's and its workspace's), says who logs in to its Odoo,
+how often and from where, over 24 hours, 7, 30 or 90 days: the successful
+and the failed logins by hour or day, the people with their counts and
+addresses, the addresses with theirs, those with 10 failed logins or more,
+and the last 50 (`odoologins.py`, the widget `_odoo_logins.html`). Nothing
+is added to Odoo: they are the records Odoo 16 to 20 write at INFO for every
+login, from the browser and from an integration's XML-RPC or JSON-RPC alike
+(`Login successful|failed for [db:…] login:… from <address>`), read every 5
+minutes from the log of every live instance as the Log page reads it
+(`odoologinsreader.py`, a stand-in for the instances' monitor that reads
+them on the branch it comes from). The address is the client's when Odoo
+runs with `proxy_mode` behind a proxy that sends `X-Forwarded-Host` (a
+workspace's sites do); else the proxy's. With a log level above info there
+is none.
+
+They are kept in `logins/<server>/<role>/<day>.jsonl` in OmniaCLI's state
+(folders 700, files 600), time, success, login and address only, 90 days;
+the purge deletes them. A login is what somebody typed, and a failed login whose name holds line
+breaks writes lines of its own choosing into Odoo's log: the line Odoo
+appends the real address to is counted as failed, but a forged line before
+it cannot be told from a real one.
 
 #### Docker Compose: what the helper does
 

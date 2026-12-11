@@ -253,6 +253,15 @@
     <h3 class="chart-title">Memory, MiB resident</h3>
     <div class="chart-box"><svg class="chart" data-chart="mem" role="img" aria-label="Memory of {{ inst.key }} over the last hour"></svg><div class="chart-tip" hidden></div></div>
 
+    {# who logs in to its Odoo and from where (odoologins.py): its admins #}
+    {% if is_admin %}
+    {% from "_odoo_logins.html" import odoo_logins with context %}
+    <details class="logins-fold" style="margin-top: 12px">
+      <summary title="Who logs in to its Odoo, how often and from which address">Logins to Odoo</summary>
+      {{ odoo_logins(prefix ~ "/api/servers/" ~ (server.name | urlencode) ~ "/" ~ inst.role ~ "/logins") }}
+    </details>
+    {% endif %}
+
     {% if can_act %}
     <details class="backups" style="margin-top: 12px" data-url="{{ prefix }}/api/servers/{{ server.name }}/{{ inst.role }}/backups{{ '?dumps=1' if inst.plugin.restores_sql }}">
       <summary>Backups</summary>

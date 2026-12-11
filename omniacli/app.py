@@ -92,6 +92,7 @@ from .config import (
     server_to_dict,
 )
 from . import odoohelper, odooservers
+from . import odoologins, odoologinsreader
 from .jobs import JobFailed, JobManager, filter_jobs
 from .plugin_api import ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, restore_fetched
 from .pullcrypto import new_key
@@ -158,6 +159,8 @@ _TEMPLATES = Jinja2Templates(
     context_processors=[_page_context])
 # a server row whose state ({role: run_state}) has an instance running
 _TEMPLATES.env.tests["running_any"] = lambda state: "running" in (state or {}).values()
+# the texts of a template shared with the branch that has the languages (i18n.py there): English here
+_TEMPLATES.env.globals["_"] = lambda text, **values: text.format(**values) if values else text
 # The OmniaSolutions "O" (Client2019 Setup/dist/images/omnia.ico, 355x280,
 # centred on a transparent square); served without login, like any favicon.
 _STATIC = Path(__file__).parent / "static"
@@ -202,6 +205,8 @@ WORKSPACE_ROUTES = frozenset({
     "/servers/{server}/{role}/backup", "/api/servers/{server}/{role}/backups",
     "/backups/{server}/{role}/{name}", "/servers/{server}/{role}/x/{plugin}/{action}",
     "/servers/{server}/{role}/log", "/api/servers/{server}/{role}/log",
+    # the logins of its Odoo's users (odoologins.py): its admins
+    "/api/servers/{server}/{role}/logins",
     "/servers/{server}/demo/recreate", "/api/servers/{server}/demo/save",
     "/workspaces/{workspace}", "/api/workspaces/{workspace}/members/save",
     "/api/workspaces/{workspace}/members/delete", "/api/workspaces/{workspace}/instances/create",
@@ -361,6 +366,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return result
 
     disk_recorder = DiskRecorder(settings, disk_history, workspaces=workspace_disks)
+    # the logins of Odoo's users read from the instances' logs every 5 minutes (odoologins.py), kept apart,
+    # KEEP_DAYS days, for the admins of the instance only
+    odoo_logins = odoologins.LoginArchive(settings.jobs_dir.parent / "logins")
+    logins_reader = odoologinsreader.LoginsReader(settings, odoo_logins)
     link_clients = LinkClients(link_transport)
     # the links through SSH: their ssh -L, and OmniaCLI's key, next to the links file
     ssh_tunnels = sshlinks.SshTunnels((settings.links_file or settings.servers_file).parent / "ssh")
@@ -575,6 +584,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         scheduler.start()
         sampler.start()
         disk_recorder.start()
+        logins_reader.start()
         tunnels.start()
         ssh_tunnels.sync(settings.link_targets)
         pullers.start()
@@ -592,6 +602,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         await tunnels.stop()
         await ssh_tunnels.close()
         await disk_recorder.stop()
+        await logins_reader.stop()
         await sampler.stop()
         await updater.stop()
         await scheduler.stop()
@@ -609,6 +620,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     app.state.settings, app.state.jobs, app.state.updater = settings, jobs, updater
     app.state.sampler = sampler
     app.state.disk_history, app.state.disk_recorder = disk_history, disk_recorder
+    app.state.odoo_logins, app.state.logins_reader = odoo_logins, logins_reader
     app.state.access_log = access_log
     app.state.tunnels = tunnels
     app.state.ssh_tunnels = ssh_tunnels
@@ -1811,6 +1823,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except OSError as exc:
             return JSONResponse({"error": f"Cannot read {instance.log_file}: {exc.strerror}"},
                                 status_code=404)
+
+    @app.get("/api/servers/{server}/{role}/logins")
+    async def instance_logins(server: str, role: str, period: str = odoologins.DEFAULT_PERIOD,
+                              me: Principal = Depends(current_user)):
+        """The logins of an instance's Odoo over the period (24h, 7d, 30d, 90d): totals, by hour or day, who,
+        from which address, the addresses with many failures, the last ones. Its admins only, the machine's or
+        its workspace's, since a login and an address are a person's."""
+        instance = get_instance(server, role)
+        if not me.can("admin"):
+            return JSONResponse({"error": "The logins of Odoo are read by the admins of the instance"}, status_code=403)
+        if period not in odoologins.PERIODS:
+            return JSONResponse({"error": f"The period is one of {', '.join(odoologins.PERIODS)}"}, status_code=400)
+        now = time.time()
+        events = await asyncio.to_thread(odoo_logins.events, instance.key, now - odoologins.PERIODS[period], now)
+        return {"instance": instance.key, "read": logins_reader.covers(instance), "keep_days": odoo_logins.keep_days,
+                **odoologins.stats(events, period, now)}
 
     @app.get("/omniacli/log", dependencies=[Depends(admin)])
     async def own_log_page(request: Request):

@@ -29,6 +29,8 @@ case "$1" in
         rm -rf /var/lib/omniacli/jobs /var/lib/omniacli/logs /var/lib/omniacli/scripts \
             /var/lib/omniacli/pullers /var/lib/omniacli/publications /var/lib/omniacli/connections \
             /var/lib/omniacli/packages /var/lib/omniacli/plugins /var/lib/omniacli/templates
+        # the logins of Odoo's users of each instance, a file a day (odoologins.py)
+        rm -rf /var/lib/omniacli/logins
         # the templates installed from the download server (the instances
         # made from them keep their own files)
         rm -rf /var/lib/omniacli-templates
