@@ -23,15 +23,18 @@ leaves the VM as it is.</p>
     <thead><tr><th>Machine</th><th>State</th><th>Type</th><th>Backup</th><th></th></tr></thead>
     {% for m in machines %}
     <tr {{ item(m.name ~ " " ~ m.label ~ " " ~ m.type_label ~ " " ~ m.state ~ " " ~ m.describe ~ " " ~ m.backup_text) }}
-        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "type": m.type, "backup": m.backup, "values": m.settings} | tojson }}'>
+        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "type": m.type, "backup": m.backup, "values": m.settings, "commands": m.commands, "account": m.account} | tojson }}'>
       <td><strong>{{ m.name }}</strong>{% if m.label %}<br><span class="muted">{{ m.label }}</span>{% endif %}</td>
       <td>{% if m.error %}<span class="error">{{ m.error }}</span>
         {% else %}<span class="status {{ 'success' if m.ready else ('running' if m.state in ('running', 'starting', 'stopping', 'paused') else '') }}">{{ m.state }}</span>
         {% if m.detail %}<br><span class="muted">{{ m.detail }}</span>{% endif %}{% if m.busy %}<br><span class="muted">a job is running on it</span>{% endif %}{% endif %}</td>
-      <td>{{ m.type_label }}{% if m.describe %}<br><span class="muted">{{ m.describe }}</span>{% endif %}</td>
+      <td>{{ m.type_label }}{% if m.describe %}<br><span class="muted">{{ m.describe }}</span>{% endif %}
+        {% if m.uses_credentials and not m.error %}<br><span class="muted">{% if m.account %}commands as {{ m.account }}{% else %}no account saved: its commands cannot run{% endif %}</span>{% endif %}</td>
       <td>{% if m.backup %}{{ m.backup.vm }}{% if m.backup.link %}<br><span class="muted">on <a href="/links/{{ m.backup.link | urlencode }}/">{{ m.backup.link }}</a></span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
       <td><div class="actions" style="margin: 0">
         {% if not m.error %}{{ power_buttons(m.state, m.can_poweroff) }}{% endif %}
+        {% if not m.error and m.can_run %}{% for c in m.commands %}<button type="button" data-run="{{ c.name }}" title="{{ c.script }} {{ c.args }}">{{ c.label or c.name }}</button>{% endfor %}
+        <button type="button" data-script title="Run a program or script of the machine once, by its path">Run script…</button>{% endif %}
         <button type="button" data-edit>Change</button>
         <button type="button" data-delete title="Take it off OmniaCLI's list: the VM itself is not touched">Remove</button>
       </div><span class="result muted"></span></td>
@@ -54,7 +57,7 @@ leaves the VM as it is.</p>
       <label for="machine-label">Description</label>
       <div><input type="text" id="machine-label" maxlength="200"></div>
       <label for="machine-type">Type</label>
-      <div><select id="machine-type">{% for t in vm_types %}<option value="{{ t.name }}" {% if t.why %}disabled{% endif %}>{{ t.label }}{% if t.why %} ({{ t.why }}){% endif %}</option>{% endfor %}</select></div>
+      <div><select id="machine-type">{% for t in vm_types %}<option value="{{ t.name }}" data-account="{{ t.default_user if t.uses_credentials else '' }}" data-uses-account="{{ 1 if t.uses_credentials else '' }}" {% if t.why %}disabled{% endif %}>{{ t.label }}{% if t.why %} ({{ t.why }}){% endif %}</option>{% endfor %}</select></div>
     </div>
     {% for t in vm_types %}
     <div class="form-grid" data-type-fields="{{ t.name }}" hidden>
@@ -64,6 +67,22 @@ leaves the VM as it is.</p>
       {% endfor %}
     </div>
     {% endfor %}
+    <div class="form-grid" id="machine-account" hidden>
+      <label for="machine-guest-user">Account in it</label>
+      <div><input type="text" id="machine-guest-user" class="mono" autocomplete="off">
+        <span class="muted">the user its commands run as</span></div>
+      <label for="machine-guest-password">Its password</label>
+      <div><input type="password" id="machine-guest-password" autocomplete="new-password" placeholder="blank: the saved one stays">
+        <span class="muted">kept by OmniaCLI, readable by its owner only</span></div>
+    </div>
+    <h3 style="margin-bottom: 4px">Commands</h3>
+    <p class="muted" style="margin-top: 0">Called by their name from its row and by <span class="mono">omniacli machine run</span>; a backup machine
+      declares the same names. Script: its full path in the machine. Arguments: one line, split as a shell does.</p>
+    <table id="machine-commands">
+      <thead><tr><th>Name</th><th>Label</th><th>Script</th><th>Arguments</th><th>Timeout (s)</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="actions"><button type="button" id="machine-command-add">Add command</button></div>
     <div class="form-grid">
       <label for="machine-backup-link">Backup on</label>
       <div><select id="machine-backup-link"><option value="">this OmniaCLI</option>{% for l in links %}<option value="{{ l }}">link {{ l }}</option>{% endfor %}</select></div>
@@ -76,6 +95,26 @@ leaves the VM as it is.</p>
     <div class="actions">
       <button type="submit" value="save">Save</button>
       <button type="button" id="machine-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="script-dialog">
+  <form method="dialog" id="script-form">
+    <h2 id="script-title">Run a script</h2>
+    <p class="muted">Once, as a job of the machine: started first if it is stopped, and then shut down again.</p>
+    <div class="form-grid">
+      <label for="script-path">Script</label>
+      <div><input type="text" id="script-path" class="mono" required placeholder="/root/build.sh"></div>
+      <label for="script-args">Arguments</label>
+      <div><input type="text" id="script-args" class="mono"></div>
+      <label for="script-timeout">Timeout (s)</label>
+      <div><input type="number" id="script-timeout" class="mono" min="1" value="3600"></div>
+    </div>
+    <p class="error" id="script-error"></p>
+    <div class="actions">
+      <button type="submit" value="run">Run</button>
+      <button type="button" id="script-cancel">Cancel</button>
     </div>
   </form>
 </dialog>
@@ -177,7 +216,27 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
   const dialog = document.getElementById("machine-dialog"), dialogError = document.getElementById("machine-error");
   const typeSelect = document.getElementById("machine-type");
   const groups = () => document.querySelectorAll("[data-type-fields]");
-  const showType = () => { for (const g of groups()) g.hidden = g.dataset.typeFields !== typeSelect.value; };
+  const accountBox = document.getElementById("machine-account");
+  const showType = () => {
+    for (const g of groups()) g.hidden = g.dataset.typeFields !== typeSelect.value;
+    const option = typeSelect.selectedOptions[0];
+    accountBox.hidden = !(option && option.dataset.usesAccount);
+  };
+  const commandRows = document.querySelector("#machine-commands tbody");
+  function addCommand(c) {
+    const tr = commandRows.insertRow();
+    for (const [key, size, cls] of [["name", 12, "mono"], ["label", 14, ""], ["script", 26, "mono"], ["args", 18, "mono"], ["timeout", 6, "mono"]]) {
+      const input = document.createElement("input");
+      input.type = key === "timeout" ? "number" : "text"; input.dataset.c = key; input.size = size;
+      if (cls) input.className = cls;
+      input.value = c[key] === undefined || c[key] === null ? (key === "timeout" ? 3600 : "") : c[key];
+      tr.insertCell().appendChild(input);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.textContent = "Remove"; remove.onclick = () => tr.remove();
+    tr.insertCell().appendChild(remove);
+  }
+  document.getElementById("machine-command-add").onclick = () => addCommand({});
   typeSelect.onchange = showType;
   let original = "";
   // model: {name, label, type, backup, values}; values: the type's keys
@@ -199,12 +258,25 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
         if (input.type === "checkbox") input.checked = !!value; else input.value = value;
       }
     }
+    commandRows.replaceChildren();
+    for (const c of model.commands || []) addCommand(c);
+    document.getElementById("machine-guest-user").value = model.account || (typeSelect.selectedOptions[0] || {dataset: {}}).dataset.account || "";
+    document.getElementById("machine-guest-password").value = "";
     document.getElementById("machine-backup-link").value = (model.backup || {}).link || "";
     document.getElementById("machine-backup-vm").value = (model.backup || {}).vm || "";
     dialogError.textContent = "";
     dialog.showModal();
   }
   document.getElementById("machine-cancel").onclick = () => dialog.close();
+  let scriptOf = "";
+  document.getElementById("script-cancel").onclick = () => document.getElementById("script-dialog").close();
+  document.getElementById("script-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = await post(`${encodeURIComponent(scriptOf)}/script`, {
+      script: document.getElementById("script-path").value.trim(), args: document.getElementById("script-args").value,
+      timeout: Number(document.getElementById("script-timeout").value) || 3600}, document.getElementById("script-error"));
+    if (data) location.href = "{{ prefix }}/jobs/" + data.job;
+  });
   document.getElementById("machine-add").onclick = () => open({});
   for (const button of document.querySelectorAll("[data-add-machine]")) {
     button.onclick = () => {
@@ -219,7 +291,15 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
     for (const input of group ? group.querySelectorAll("[data-k]") : []) {
       values[input.dataset.k] = input.type === "checkbox" ? input.checked : input.value.trim();
     }
+    const commands = {};
+    for (const tr of commandRows.rows) {
+      const get = (key) => tr.querySelector(`[data-c="${key}"]`).value.trim();
+      if (!get("name") && !get("script")) continue;
+      commands[get("name")] = {script: get("script"), args: get("args"), label: get("label"), timeout: Number(get("timeout")) || 3600};
+    }
     const data = await post("save", {original, name: document.getElementById("machine-name").value.trim(),
+      commands, guest_user: document.getElementById("machine-guest-user").value.trim(),
+      guest_password: document.getElementById("machine-guest-password").value,
       label: document.getElementById("machine-label").value, type: typeSelect.value, values,
       backup_vm: document.getElementById("machine-backup-vm").value.trim(),
       backup_link: document.getElementById("machine-backup-link").value}, dialogError);
@@ -237,6 +317,20 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
       };
     }
     row.querySelector("[data-edit]").onclick = () => open({...JSON.parse(row.dataset.values), original: name});
+    for (const button of row.querySelectorAll("[data-run]")) {
+      button.onclick = async () => {
+        button.disabled = true;
+        const data = await post(`${url}/run/${encodeURIComponent(button.dataset.run)}`);
+        if (data) location.href = "{{ prefix }}/jobs/" + data.job; else button.disabled = false;
+      };
+    }
+    const scriptButton = row.querySelector("[data-script]");
+    if (scriptButton) scriptButton.onclick = () => {
+      scriptOf = name;
+      document.getElementById("script-title").textContent = `Run a script on ${name}`;
+      document.getElementById("script-error").textContent = "";
+      document.getElementById("script-dialog").showModal();
+    };
     row.querySelector("[data-delete]").onclick = async () => {
       if (!confirm(`Take ${name} off OmniaCLI's list? The VM itself is not touched.`)) return;
       if (await post(`${url}/delete`)) location.reload();

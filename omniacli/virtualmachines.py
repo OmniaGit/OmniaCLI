@@ -29,6 +29,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
+import shlex
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -42,8 +44,80 @@ from .config import SERVER_NAME, ConfigError
 _logger = logging.getLogger(__name__)
 
 # the keys of a machine's mapping the core reads
-CORE_KEYS = ("type", "label", "backup")
+CORE_KEYS = ("type", "label", "backup", "commands")
 MAX_NAME = 63
+# a command's name: what omniacli machine run and the page call it by
+COMMAND_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+DEFAULT_COMMAND_TIMEOUT = 3600
+MAX_COMMAND_TIMEOUT = 24 * 3600
+
+
+@dataclass
+class Command:
+    """A command of a machine, called by its name: a program or script in
+    the machine (its full path there), with its arguments."""
+
+    name: str
+    script: str
+    args: list[str] = field(default_factory=list)
+    label: str = ""
+    timeout: int = DEFAULT_COMMAND_TIMEOUT
+
+    def to_dict(self) -> dict:
+        out: dict = {"script": self.script}
+        if self.args:
+            out["args"] = list(self.args)
+        if self.label:
+            out["label"] = self.label
+        if self.timeout != DEFAULT_COMMAND_TIMEOUT:
+            out["timeout"] = self.timeout
+        return out
+
+
+def parse_args(value, where: str) -> list[str]:
+    """A list of strings, or one line split as a shell splits it."""
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        try:
+            return shlex.split(value)
+        except ValueError as exc:
+            raise ConfigError(f"{where}: args: {exc}") from None
+    if isinstance(value, list) and all(isinstance(a, (str, int, float)) for a in value):
+        return [str(a) for a in value]
+    raise ConfigError(f"{where}: args is a list of strings")
+
+
+def parse_command(name: str, data, where: str) -> Command:
+    where = f"{where}, command {name}"
+    if not COMMAND_NAME.fullmatch(name or ""):
+        raise ConfigError(f"{where}: a command's name is lower case letters, digits, _ and -, at most 32")
+    if isinstance(data, str):
+        data = {"script": data}
+    if not isinstance(data, dict):
+        raise ConfigError(f"{where}: a mapping {{script, args, label, timeout}} is needed")
+    unknown = set(data) - {"script", "args", "label", "timeout"}
+    if unknown:
+        raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
+    script = str(data.get("script") or "").strip()
+    if not script:
+        raise ConfigError(f"{where}: no script")
+    try:
+        timeout = int(DEFAULT_COMMAND_TIMEOUT if data.get("timeout") in (None, "") else data["timeout"])
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where}: timeout is a number of seconds") from None
+    if not 1 <= timeout <= MAX_COMMAND_TIMEOUT:
+        raise ConfigError(f"{where}: timeout from 1 to {MAX_COMMAND_TIMEOUT} seconds")
+    return Command(name=name, script=script, args=parse_args(data.get("args"), where),
+                   label=str(data.get("label") or "").strip()[:200], timeout=timeout)
+
+
+def parse_commands(value, where: str) -> dict[str, Command]:
+    if value in (None, "", {}):
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: commands is a mapping of names")
+    return {str(name): parse_command(str(name), data, where) for name, data in value.items()}
 
 
 @dataclass
@@ -67,6 +141,8 @@ class VirtualMachine:
     type: str
     label: str = ""
     backup: Backup | None = None
+    # its commands, by name
+    commands: dict[str, Command] = field(default_factory=dict)
     # what the type's parse_options returned (None while error is set)
     options: Any = None
     # the whole mapping as the file has it: written back unchanged when the
@@ -116,7 +192,8 @@ def parse_machine(name: str, data, types: dict) -> VirtualMachine:
     backup = parse_backup(data.get("backup"), where)
     if backup is not None and not backup.link and backup.vm == name:
         raise ConfigError(f"{where}: it cannot be its own backup")
-    vm = VirtualMachine(name=name, type=type_name, label=label, backup=backup, data=dict(data))
+    commands = parse_commands(data.get("commands"), where)
+    vm = VirtualMachine(name=name, type=type_name, label=label, backup=backup, commands=commands, data=dict(data))
     vm_type = types.get(type_name)
     if vm_type is None:
         vm.error = f"no plugin of the type {type_name} is loaded"
@@ -156,6 +233,8 @@ def to_dict(vm: VirtualMachine, vm_type=None) -> dict:
         out["label"] = vm.label
     if vm.backup is not None:
         out["backup"] = vm.backup.to_dict()
+    if vm.commands:
+        out["commands"] = {name: vm.commands[name].to_dict() for name in sorted(vm.commands)}
     out.update(own)
     return out
 

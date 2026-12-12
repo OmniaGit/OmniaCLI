@@ -16,6 +16,7 @@ import logging
 import os
 import pwd
 import re
+import shlex
 import shutil
 import socket
 import tempfile
@@ -95,7 +96,7 @@ from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
 from .jobs import JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
-                         VmState, restore_fetched)
+                         VmHost, VmState, restore_fetched)
 from .pullcrypto import new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .logtail import read_since
@@ -3911,11 +3912,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                "backup_text": str(vm.backup) if vm.backup else "", "error": vm.error,
                "describe": "", "state": "unknown", "detail": "", "ready": False,
                "can_poweroff": bool(vm_type and vm_type.can_poweroff), "busy": jobs.is_busy(vm.key),
+               "commands": [{"name": c.name, "label": c.label, "script": c.script, "args": shlex.join(c.args),
+                             "timeout": c.timeout} for c in vm.commands.values()],
+               "can_run": bool(vm_type and vm_type.can_run_commands),
+               "uses_credentials": bool(vm_type and vm_type.uses_credentials), "account": "",
                "settings": virtualmachines.to_dict(vm, vm_type)}
         if vm.error:
             return row
         why = vm_type.available()
         row["describe"] = vm_type.describe(vm)
+        if vm_type.uses_credentials and not why:
+            try:
+                saved = vm_host.credentials(await vm_type.credentials_key(vm))
+            except JobFailed:
+                saved = None
+            row["account"] = (saved or {}).get("user", "") if (saved or {}).get("password") else ""
         if why:
             row.update(state="unknown", detail=why)
             return row
@@ -3956,7 +3967,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 row["link"] = link if link in settings.link_targets else ""
                 row["machines"] = by_vbox.get(m.name, []) + by_vbox.get(m.uuid, [])
                 rows.append(row)
-        types = [{"name": n, "label": t.label, "why": t.available(), "fields": t.fields()}
+        types = [{"name": n, "label": t.label, "why": t.available(), "fields": t.fields(),
+                  "uses_credentials": t.uses_credentials, "default_user": t.default_user}
                  for n, t in sorted(vm_types().items())]
         return _TEMPLATES.TemplateResponse(request, "vms.html", {
             "vms": rows, "error": error, "templates": [r for r in rows if r["template"] is not None],
@@ -4000,6 +4012,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         label = str(payload.get("label") or "").strip()[:200]
         if label:
             data["label"] = label
+        if payload.get("commands"):
+            data["commands"] = payload["commands"]
         backup_vm = str(payload.get("backup_vm") or "").strip()
         if backup_vm:
             data["backup"] = {"vm": backup_vm, **({"link": str(payload["backup_link"]).strip()}
@@ -4034,6 +4048,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     if other.backup and not other.backup.link and other.backup.vm == original:
                         other.backup.vm = name
                         other.data["backup"] = other.backup.to_dict()
+            # its account, when the form gives one: kept with the VMs' passwords
+            guest_user = str(payload.get("guest_user") or "").strip()
+            guest_password = str(payload.get("guest_password") or "")
+            if guest_password and types[vm.type].uses_credentials:
+                try:
+                    key = await types[vm.type].credentials_key(vm)
+                except JobFailed as exc:
+                    return refuse(f"The account cannot be saved: {exc}")
+                known = vm_passwords()
+                known[key] = {"name": name, "user": guest_user or types[vm.type].default_user,
+                              "password": guest_password}
+                try:
+                    await asyncio.to_thread(vbox.save_passwords, settings.vm_passwords_file, known)
+                except OSError as exc:
+                    return refuse(f"Cannot write {settings.vm_passwords_file}: {exc}", 500)
             vms[name] = vm
             try:
                 await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, types)
@@ -4063,26 +4092,115 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     _VM_ACTIONS = {"start": "Start", "shutdown": "Shut down", "restart": "Restart", "poweroff": "Power off"}
 
+    class _VmHost(VmHost):
+        """The account of each machine, in vm_passwords.yaml (0600) with the
+        VirtualBox templates' passwords, and its private folder."""
+
+        def credentials(self, key: str) -> dict | None:
+            try:
+                return vbox.load_passwords(settings.vm_passwords_file).get(key)
+            except vbox.VBoxError:
+                return None
+
+        @property
+        def private_dir(self) -> Path:
+            return settings.vm_passwords_file.parent
+
+    vm_host = _VmHost()
+
+    def usable_machine(name: str):
+        """The machine and its type, or the refusal to answer."""
+        vm = a_machine(name)
+        if vm.error:
+            return vm, None, refuse(f"{name}: {vm.error}")
+        vm_type = vm_types()[vm.type]
+        why = vm_type.available()
+        if why:
+            return vm, None, refuse(f"{name}: {why}")
+        return vm, vm_type, None
+
+    def submit_machine_job(vm, vm_type, title: str, me: Principal, action) -> dict:
+        job = jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], f"manual: {me}", action)
+        return {"job": job.id}
+
+    async def run_in_machine(job, vm, vm_type, script: str, args: list[str], timeout: float) -> None:
+        """A command in the machine: started first when it is stopped, and
+        shut down at the end when this job started it (as the build scripts
+        do with their VM)."""
+        now = await vm_type.state(vm)
+        if now.state in ("missing", "unknown"):
+            raise JobFailed(f"{vm.name} is {now.state}: {now.detail}")
+        # a start that fails leaves the machine running: shut down too
+        started = now.state == "stopped"
+        try:
+            if started:
+                job.log(f"--- {vm.name} is stopped: starting it (this job shuts it down at its end)")
+                await vm_type.start(job, vm)
+            elif not now.ready:
+                job.log(f"--- {vm.name} is {now.state}: waiting until it takes commands")
+                await vm_type.start(job, vm)
+            job.log(f"--- {script} {shlex.join(args)}".rstrip())
+            await vm_type.run_command(job, vm, vm_host, script, args, timeout)
+        finally:
+            if started:
+                job.log(f"--- shutting {vm.name} down: this job started it")
+                try:
+                    await vm_type.shutdown(job, vm)
+                except JobFailed as exc:
+                    job.log(f"It did not shut down: {exc}")
+
+    @app.post("/api/virtual-machines/{name}/run/{command}")
+    async def vm_run(name: str, command: str, me: Principal = Depends(admin)):
+        """Run a command of the machine, by its name: a job of the machine."""
+        vm, vm_type, refused = usable_machine(name)
+        if refused is not None:
+            return refused
+        cmd = vm.commands.get(command)
+        if cmd is None:
+            return refuse(f"{name} has no command {command}", status.HTTP_404_NOT_FOUND)
+        if not vm_type.can_run_commands:
+            return refuse(f"A machine of type {vm.type} runs no commands")
+
+        async def action(job):
+            await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
+
+        return submit_machine_job(vm, vm_type, f"{cmd.label or cmd.name} on {name}", me, action)
+
+    @app.post("/api/virtual-machines/{name}/script")
+    async def vm_script(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """Run a program or script of the machine given by its path, once
+        (an admin's: the named commands are the everyday ones)."""
+        vm, vm_type, refused = usable_machine(name)
+        if refused is not None:
+            return refused
+        if not vm_type.can_run_commands:
+            return refuse(f"A machine of type {vm.type} runs no commands")
+        try:
+            cmd = virtualmachines.parse_command("once", {"script": payload.get("script"), "args": payload.get("args"),
+                                                         "timeout": payload.get("timeout")}, name)
+        except ConfigError as exc:
+            return refuse(str(exc).replace(", command once", ""))
+
+        async def action(job):
+            await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
+
+        return submit_machine_job(vm, vm_type, f"Run {cmd.script} on {name}", me, action)
+
     @app.post("/api/virtual-machines/{name}/{what}")
     async def vm_action(name: str, what: str, me: Principal = Depends(admin)):
         """Start, shut down, restart or power off a machine: a job of it."""
         if what not in _VM_ACTIONS:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No action {what}")
-        vm = a_machine(name)
-        if vm.error:
-            return refuse(f"{name}: {vm.error}")
-        vm_type = vm_types()[vm.type]
-        why = vm_type.available()
-        if why:
-            return refuse(f"{name}: {why}")
+        vm, vm_type, refused = usable_machine(name)
+        if refused is not None:
+            return refused
         if what == "poweroff" and not vm_type.can_poweroff:
             return refuse(f"A machine of type {vm.type} cannot be powered off")
 
         async def action(job):
             await getattr(vm_type, what)(job, vm)
 
-        job = jobs.submit(f"{_VM_ACTIONS[what]} {name}", [vm.key, *vm_type.lock_keys(vm)], f"manual: {me}", action)
-        return {"job": job.id}
+        return submit_machine_job(vm, vm_type, f"{_VM_ACTIONS[what]} {name}", me, action)
 
     @app.post("/api/vms/{vm}/start", dependencies=[Depends(admin)])
     async def vm_start(vm: str):

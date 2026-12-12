@@ -96,14 +96,15 @@ name ends with `/`.
 
 Above the VirtualBox list, the page lists the **virtual machines** of
 OmniaCLI: machines it starts, shuts down, restarts and powers off, each time
-as a job (its log on the Jobs page, its Stop). Later steps run commands on
-them (install a program, run a script that is in the machine), send a job to
-a machine's backup when the machine is busy or does not answer, and let a
-build script ask OmniaCLI for those jobs (`omniacli machine run … --wait`).
+as a job (its log on the Jobs page, its Stop), and on which it runs
+commands (install a program, run a script that is in the machine), each a
+job too. Later steps send a job to a machine's backup when the machine is
+busy or does not answer, and let a build script ask OmniaCLI for those jobs
+(`omniacli machine run … --wait`).
 
 They are kept in `virtual_machines.yaml`, next to the servers file, one
-mapping per machine. The core reads `type`, `label` and `backup`; the type
-reads the rest:
+mapping per machine. The core reads `type`, `label`, `backup` and
+`commands`; the type reads the rest:
 
 ```yaml
 build-windows:
@@ -113,6 +114,13 @@ build-windows:
   vm: OdooPLM 2.12 Compile                  # VirtualBox VM, name or UUID
   shutdown: poweroff                        # acpi (default) or poweroff
   shutdown_timeout: 300                     # seconds, 10 to 3600
+  commands:
+    build-client:
+      script: C:\Windows\System32\cmd.exe     # its full path in the machine
+      args: /c Z:\build\client.bat --release   # one line split as a shell does, or a list
+      label: Build the client                 # the button's text (default: the name)
+      timeout: 3600                           # seconds, 1 to 86400 (default 3600)
+    clean: /home/builder/clean.sh             # only a script: no arguments
 ```
 
 - **The type is a plugin** (`plugin_api.VmType`, entry point group
@@ -131,7 +139,13 @@ build-windows:
   15-21 s at the lock screen with nobody logged in, and `guestcontrol run
   cmd.exe /c ver` then answered; start, restart and power off through the
   type worked. Once, of four starts, the level stayed below 2 for 300 s and
-  the start failed: the cause is *not verified* (it did not happen again).
+  the start failed; the same happened again later, and a screenshot showed
+  Windows' "Recovery - It looks like Windows hasn't loaded correctly"
+  screen. Both starts came a second after a power off made a few seconds
+  after level 2 (the tests' own): Windows was still starting. "Restart my
+  PC" was not needed: the next start after a power off made with Windows
+  settled was clean. So level 2 says guestcontrol answers, not that Windows
+  has finished starting: power off such a VM only once it has settled.
   A program that needs a logged-in user (a task in the console session)
   needs more than level 2: a later step. Shut down: the power button, then a wait until
   it is stopped (`shutdown_timeout`), or a power off when `shutdown:
@@ -139,6 +153,28 @@ build-windows:
   down, then start. Its jobs also hold the key `vms/<VM>` of the VirtualBox
   list's jobs (a VM made from a template), so the two never run at once on
   the same VM.
+- **Commands**: each machine has its own, given a name (lower case, digits,
+  `-`, `_`) in its form on the page: a button per command on its row, and
+  the name a build script will call (`omniacli machine run`, a later step);
+  a backup machine declares the same names. **Run script…** on the row runs
+  a program or script of the machine once, by its path. Either is a job of
+  the machine: a stopped machine is started first and shut down again at
+  the end (also when the start or the command fails); a running one is left
+  running. The job fails when the program exits with a code other than 0.
+  Its output goes to the job's log. The timeout stops the waiting on this
+  computer (VBoxManage), not the program in the machine.
+- **The account** commands run as: `vbox_linux` asks for a user (`root` by
+  default) and its password in the form, and keeps them in
+  `vm_passwords.yaml` (readable by OmniaCLI's user only), under the VM's
+  UUID, where the VMs made from a template keep theirs. A blank password in
+  the form keeps the saved one. With no account saved the row says so and
+  its commands fail saying so. `guestcontrol run` exits 0 when the program
+  succeeded, 32 plus the program's exit code when it failed, and 1 when it
+  could not run it (a missing program, a refused login): *verified* on the
+  Windows 11 build VM (`exit 3` gave 35, `exit 1` 33, a missing exe 1), and
+  the job reports the program's own code ("exited with 3"). Run end to end
+  there through the page's routes: a command on a stopped VM (started,
+  output in the log, powered off) and a failing one on a running VM.
 - **Backup**: a machine of this OmniaCLI, or of a linked one (`link`). The
   page checks that the machine or the link exists; renaming a machine
   renames it in the backups that name it, and a machine that is another's

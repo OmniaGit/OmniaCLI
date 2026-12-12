@@ -45,7 +45,7 @@ from . import sqldump as _sqldump
 from .composehelper import TOOLS as COMPOSE_TOOLS
 from .config import ROLES, SERVER_NAME, USER_NAME, ConfigError, Instance, Repository, Server
 from .jobs import Job, JobFailed
-from .virtualmachines import Backup, VirtualMachine
+from .virtualmachines import Backup, Command, VirtualMachine
 
 # the version of this contract; a plugin declares the one it was written for
 PLUGIN_API = 1
@@ -81,7 +81,8 @@ __all__ = [
     "ROLES", "SERVER_NAME", "USER_NAME", "Field", "FormButton", "Action", "ActionRefused", "Host",
     "Discovered", "COMPOSE_TOOLS", "is_sql_dump", "sql_dump_problem",
     "DEMO_ODOO_MAJORS", "odoo_demo_option", "check_unknown_odoo_modules",
-    "VM_TYPE_API", "VM_ENTRY_POINT_GROUP", "VmType", "VmState", "VmUsage", "VM_STATES", "VirtualMachine", "Backup",
+    "VM_TYPE_API", "VM_ENTRY_POINT_GROUP", "VmType", "VmState", "VmUsage", "VmHost", "VM_STATES", "VirtualMachine",
+    "Backup", "Command",
 ]
 
 
@@ -702,6 +703,22 @@ class VmUsage:
     tx_bytes: int | None = None
 
 
+class VmHost(ABC):
+    """What OmniaCLI gives a type of virtual machine that runs commands."""
+
+    @abstractmethod
+    def credentials(self, key: str) -> dict | None:
+        """The account saved for key (the type's credentials_key): {user,
+        password}; None when none is saved."""
+
+    @property
+    @abstractmethod
+    def private_dir(self) -> Path:
+        """A folder readable by OmniaCLI's user only, for the files a
+        command needs for a moment (a password file); the type removes
+        what it puts there."""
+
+
 class VmType(ABC):
     """A type of virtual machine: a VirtualBox VM, a Docker container... A
     package declares it with an entry point of the group
@@ -720,6 +737,11 @@ class VmType(ABC):
     label: str = ""
     # the VM_TYPE_API this type was written for
     api_version: int = 0
+    # True: its commands run as an account of the machine, whose user and
+    # password the machine form asks (kept by OmniaCLI, readable by its
+    # owner only, under credentials_key); default_user fills the form
+    uses_credentials: bool = False
+    default_user: str = ""
 
     def available(self) -> str | None:
         """Why no machine of this type can be used on this computer (a
@@ -780,6 +802,23 @@ class VmType(ABC):
     def can_poweroff(self) -> bool:
         return type(self).poweroff is not VmType.poweroff
 
+    async def run_command(self, job: Job, vm: VirtualMachine, host: VmHost, script: str, args: list[str],
+                          timeout: float) -> None:
+        """Run script (its full path in the machine) with args in the
+        running machine, its output into the job; JobFailed when it cannot
+        run or exits with an error. can_run_commands says whether the type
+        can."""
+        raise JobFailed(f"A machine of type {self.name} runs no commands")
+
+    @property
+    def can_run_commands(self) -> bool:
+        return type(self).run_command is not VmType.run_command
+
+    async def credentials_key(self, vm: VirtualMachine) -> str:
+        """Under which key its account is kept (a VirtualBox VM: its UUID,
+        so that the VMs OmniaCLI made from a template need none typed)."""
+        return f"machine:{vm.name}"
+
     async def usage(self, vm: VirtualMachine) -> VmUsage | None:
         """What it uses now; None: not running, or the type cannot say.
         Called every few seconds: it must be quick, and never raise."""
@@ -795,7 +834,8 @@ class VmType(ABC):
         return []
 
 
-VM_ASYNC_METHODS = ("state", "start", "shutdown", "restart", "poweroff", "usage", "disks")
+VM_ASYNC_METHODS = ("state", "start", "shutdown", "restart", "poweroff", "usage", "disks", "run_command",
+                    "credentials_key")
 
 
 def vm_type_problems(cls) -> list[str]:

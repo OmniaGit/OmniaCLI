@@ -391,8 +391,8 @@ class Guest:
     """Commands run in a running VM as root through its Guest Additions; the
     password goes in a file of a private folder, never on a command line."""
 
-    def __init__(self, vm: str, password: str, folder: Path):
-        self.vm, self.folder = vm, folder
+    def __init__(self, vm: str, password: str, folder: Path, user: str = GUEST_USER):
+        self.vm, self.folder, self.user = vm, folder, user
         self.password_file = folder / "guest_password"
         self.set_password(password)
 
@@ -402,7 +402,7 @@ class Guest:
             fh.write(password)
 
     def _auth(self) -> list[str]:
-        return ["--username", GUEST_USER, "--passwordfile", str(self.password_file)]
+        return ["--username", self.user, "--passwordfile", str(self.password_file)]
 
     async def capture(self, exe: str, *args: str, timeout: float = CALL_TIMEOUT) -> tuple[int, str]:
         cmd = [VBOXMANAGE, "guestcontrol", self.vm, "run", *self._auth(), "--exe", exe]
@@ -410,11 +410,12 @@ class Guest:
             cmd += ["--", *args]
         return await capture(cmd, timeout=timeout)
 
-    async def run(self, job: Job, exe: str, *args: str, timeout: float = CALL_TIMEOUT) -> None:
+    async def run(self, job: Job, exe: str, *args: str, timeout: float = CALL_TIMEOUT, check: bool = True) -> int:
+        """check False: its exit code, as VBoxManage gives it (guest_exit)."""
         cmd = [VBOXMANAGE, "guestcontrol", self.vm, "run", *self._auth(), "--exe", exe]
         if args:
             cmd += ["--", *args]
-        await run(job, cmd, timeout=timeout)
+        return await run(job, cmd, timeout=timeout, check=check)
 
     async def copy_to(self, job: Job, files: list[Path], target: str) -> None:
         """The files into a folder of root's only. guestcontrol mkdir is not
@@ -458,6 +459,17 @@ class Guest:
                 raise JobFailed(f"{self.vm}: no Guest Additions answered within {timeout:.0f} s ({last}): "
                                 "are they installed in the template?")
             await asyncio.sleep(POLL)
+
+
+def guest_exit(code: int) -> int | None:
+    """What guestcontrol run's exit code says of the program in the guest:
+    0 it succeeded; 32 + its own exit code when it failed (*verified*,
+    VirtualBox 7.0.26, Windows guest: exit 3 -> 35, exit 1 -> 33); None when
+    VBoxManage could not run it at all (1: a program that does not exist,
+    a refused login)."""
+    if code == 0:
+        return 0
+    return code - 32 if code >= 32 else None
 
 
 async def host_only_address(vm: str, mac: str, since: str = "", timeout: float = ADDRESS_TIMEOUT) -> str:

@@ -73,10 +73,19 @@ def guest_run(vm: dict, args: list):
     if not vm.get("booted"):
         fail("Waiting for guest process (flags 0x1) failed: The guest execution service is not ready (yet)")
     password = Path(option(args, "--passwordfile")).read_text()
-    if option(args, "--username") != "root" or password != vm["root_password"]:
+    if option(args, "--username") != vm.get("guest_user", "root") or password != vm["root_password"]:
         fail("The guest process could not be started: authentication failure")
     exe = option(args, "--exe")
     rest = args[args.index("--") + 1:] if "--" in args else []
+    script = vm.get("scripts", {}).get(exe)
+    if script is not None:
+        # a program of the guest: its output, then 32 + its exit code when it fails, as VirtualBox 7.0.26 does
+        vm.setdefault("ran", []).append([exe, *rest])
+        print(script.get("output", ""))
+        if script.get("exit"):
+            save()
+            sys.exit(32 + script["exit"])
+        return
     if exe == "/bin/true":
         return
     if exe == "/bin/mkdir" and rest == ["-p", "-m", "700", "/root/.omniacli-vm"]:

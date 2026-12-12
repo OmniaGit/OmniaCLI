@@ -349,3 +349,96 @@ async def test_the_dashboard_shows_the_machines_load(client, fake_vbox):
     page = (await client.get("/", headers=auth())).text
     assert 'id="vm-rows"' in page and 'data-vm="build"' in page and "The build VM" in page
     assert 'id="vm-rows"' not in (await client.get("/", headers=auth("dev"))).text
+
+
+# --- commands ------------------------------------------------------------------
+
+
+def test_commands_in_the_file():
+    vm = virtualmachines.parse_machine("build", {"type": "vbox_linux", "vm": "x", "commands": {
+        "build-client": {"script": "/root/build.sh", "args": "--release 'two words'", "label": "Build the client"},
+        "list": {"script": "/bin/ls", "args": ["-l", 2], "timeout": 60},
+        "short": "/root/short.sh"}}, TYPES)
+    assert vm.commands["build-client"].args == ["--release", "two words"]
+    assert vm.commands["list"].args == ["-l", "2"] and vm.commands["list"].timeout == 60
+    assert vm.commands["short"].script == "/root/short.sh" and vm.commands["short"].timeout == 3600
+    assert virtualmachines.to_dict(vm, TYPES["vbox_linux"])["commands"] == {
+        "build-client": {"script": "/root/build.sh", "args": ["--release", "two words"], "label": "Build the client"},
+        "list": {"script": "/bin/ls", "args": ["-l", "2"], "timeout": 60},
+        "short": {"script": "/root/short.sh"}}
+    for commands, message in [({"Bad Name": "/x"}, "lower case"), ({"a": {"args": "x"}}, "no script"),
+                              ({"a": {"script": "/x", "timeout": 0}}, "timeout from 1"),
+                              ({"a": {"script": "/x", "args": "'open"}}, "args"),
+                              ({"a": {"script": "/x", "shell": True}}, "no key shell"), (["a"], "mapping of names")]:
+        with pytest.raises(ConfigError, match=message):
+            virtualmachines.parse_machine("build", {"type": "vbox_linux", "vm": "x", "commands": commands}, TYPES)
+
+
+def test_guest_exit_codes():
+    # as VirtualBox 7.0.26 gives them (a Windows guest: exit 3 -> 35, exit 1 -> 33, no such program -> 1)
+    assert [vbox.guest_exit(c) for c in (0, 35, 33, 1)] == [0, 3, 1, None]
+
+
+async def test_commands_through_the_routes(client, fake_vbox):
+    data = fake_vbox()
+    vm = data["vms"][0]  # debian13, stopped
+    vm.update(guest_user="builder", root_password="s3cret", scripts={
+        "/home/builder/build.sh": {"output": "compiling\ndone"},
+        "/home/builder/broken.sh": {"output": "it broke", "exit": 3}})
+    fake_vbox(vms=data["vms"])
+    save = "/api/virtual-machines/save"
+    resp = await client.post(save, headers=auth(), json={
+        "name": "build", "type": "vbox_linux", "values": {"vm": "debian13"},
+        "commands": {"build": {"script": "/home/builder/build.sh", "args": "--release 'a b'", "label": "Build"},
+                     "broken": {"script": "/home/builder/broken.sh"}}})
+    assert resp.status_code == 200, resp.text
+    # no account yet: the command fails saying so, and the VM it started is shut down again
+    job = (await client.post("/api/virtual-machines/build/run/build", headers=auth())).json()["job"]
+    data = await wait_job(client, job)
+    assert data["status"] == "failed" and "no account of the VM is saved" in data["error"]
+    assert fake_vbox()["vms"][0]["state"] == "poweroff"
+    # the account from the form, kept with the VMs' passwords (0600)
+    resp = await client.post(save, headers=auth(), json={
+        "original": "build", "name": "build", "type": "vbox_linux", "values": {"vm": "debian13"},
+        "guest_user": "builder", "guest_password": "s3cret",
+        "commands": {"build": {"script": "/home/builder/build.sh", "args": "--release 'a b'", "label": "Build"},
+                     "broken": {"script": "/home/builder/broken.sh"}}})
+    assert resp.status_code == 200, resp.text
+    passwords = yaml.safe_load(client.settings.vm_passwords_file.read_text())
+    assert passwords["26b4f8bc-ec48-403b-aa2a-40159342cdae"] == {"name": "build", "user": "builder", "password": "s3cret"}
+    assert client.settings.vm_passwords_file.stat().st_mode & 0o777 == 0o600
+    listed = {m["name"]: m for m in (await client.get("/api/virtual-machines", headers=auth())).json()["machines"]}
+    assert listed["build"]["account"] == "builder"
+    assert [c["name"] for c in listed["build"]["commands"]] == ["broken", "build"]
+
+    job = (await client.post("/api/virtual-machines/build/run/build", headers=auth())).json()["job"]
+    data = await wait_job(client, job)
+    assert data["status"] == "success", data
+    log = "\n".join(data["lines"])
+    assert "starting it" in log and "compiling" in log and "shutting build down" in log
+    assert fake_vbox()["vms"][0]["ran"][-1] == ["/home/builder/build.sh", "--release", "a b"]
+    assert fake_vbox()["vms"][0]["state"] == "poweroff"
+    assert (await client.get(f"/api/jobs/{job}", headers=auth())).json()["title"] == "Build on build"
+
+    job = (await client.post("/api/virtual-machines/build/run/broken", headers=auth())).json()["job"]
+    data = await wait_job(client, job)
+    assert data["status"] == "failed" and data["error"] == "/home/builder/broken.sh exited with 3 on build"
+
+    # a running VM stays running after the command
+    await client.post("/api/virtual-machines/build/start", headers=auth())
+    for _ in range(100):
+        if fake_vbox()["vms"][0]["state"] == "running":
+            break
+        await __import__("asyncio").sleep(0.02)
+    resp = await client.post("/api/virtual-machines/build/script", headers=auth(),
+                             json={"script": "/home/builder/build.sh", "args": "once", "timeout": 60})
+    data = await wait_job(client, resp.json()["job"])
+    assert data["status"] == "success" and fake_vbox()["vms"][0]["state"] == "running"
+    assert fake_vbox()["vms"][0]["ran"][-1] == ["/home/builder/build.sh", "once"]
+
+    assert (await client.post("/api/virtual-machines/build/run/nope", headers=auth())).status_code == 404
+    resp = await client.post("/api/virtual-machines/build/script", headers=auth(), json={"script": ""})
+    assert resp.status_code == 400 and "no script" in resp.json()["error"]
+    assert (await client.post("/api/virtual-machines/build/run/build", headers=auth("dev"))).status_code == 403
+    page = (await client.get("/vms", headers=auth())).text
+    assert 'data-run="build"' in page and "commands as builder" in page

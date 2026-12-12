@@ -16,10 +16,13 @@ The commands run in its guest are a later step.
 from __future__ import annotations
 
 import asyncio
+import shutil
+import tempfile
+from pathlib import Path
 
 from . import vbox
 from .config import ConfigError
-from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmState, VmType, VmUsage
+from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmHost, VmState, VmType, VmUsage
 
 DEFAULT_SHUTDOWN = "acpi"
 DEFAULT_SHUTDOWN_TIMEOUT = 300
@@ -40,6 +43,8 @@ class VBoxLinux(VmType):
     name = "vbox_linux"
     label = "VirtualBox VM"
     api_version = VM_TYPE_API
+    uses_credentials = True
+    default_user = vbox.GUEST_USER
 
     def available(self) -> str | None:
         return None if vbox.available() else f"{vbox.VBOXMANAGE} is not on the PATH of OmniaCLI's user"
@@ -186,3 +191,31 @@ class VBoxLinux(VmType):
             return []
         return [{"label": m.disk.rsplit("/", 1)[-1], "title": f"{m.disk} ({fmt}): its file on the host against its size",
                  "used": min(on_disk, capacity) if capacity else on_disk, "total": capacity or on_disk}]
+
+    async def credentials_key(self, vm: VirtualMachine) -> str:
+        """The VM's UUID: the key of vm_passwords.yaml, where the template
+        marking and the VMs made from a template keep root's password."""
+        return (await self._machine(vm)).uuid
+
+    async def run_command(self, job: Job, vm: VirtualMachine, host: VmHost, script: str, args: list[str],
+                          timeout: float) -> None:
+        """Through the Guest Additions (guestcontrol run), as the account
+        saved for the VM; the password in a file of host.private_dir, never
+        on a command line. A Linux guest: script is a program or a script
+        with its #! line, by its full path."""
+        m = await self._machine(vm)
+        account = host.credentials(m.uuid)
+        if not account or not account.get("password"):
+            raise JobFailed(f"{vm.name}: no account of the VM is saved: give its user and password in the "
+                            "machine's form (Virtual machines page)")
+        folder = Path(tempfile.mkdtemp(prefix="cmd-", dir=host.private_dir))
+        try:
+            guest = vbox.Guest(m.uuid, account["password"], folder, user=account.get("user") or vbox.GUEST_USER)
+            code = await guest.run(job, script, *args, timeout=timeout, check=False)
+            exit_code = vbox.guest_exit(code)
+            if exit_code is None:
+                raise JobFailed(f"{vm.name}: VirtualBox could not run {script} (VBoxManage exit {code}): see its log")
+            if exit_code:
+                raise JobFailed(f"{script} exited with {exit_code} on {vm.name}")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
