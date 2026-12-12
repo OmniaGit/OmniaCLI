@@ -114,6 +114,7 @@ build-windows:
   vm: OdooPLM 2.12 Compile                  # VirtualBox VM, name or UUID
   shutdown: poweroff                        # acpi (default) or poweroff
   shutdown_timeout: 300                     # seconds, 10 to 3600
+  settle: 180                               # running at least this long before a shut down (0 to 3600)
   commands:
     build-client:
       script: C:\Windows\System32\cmd.exe     # its full path in the machine
@@ -145,7 +146,13 @@ build-windows:
   after level 2 (the tests' own): Windows was still starting. "Restart my
   PC" was not needed: the next start after a power off made with Windows
   settled was clean. So level 2 says guestcontrol answers, not that Windows
-  has finished starting: power off such a VM only once it has settled.
+  has finished starting: a shut down or restart (by hand, or at the end of a
+  command's job) first waits until the VM has been running `settle`
+  seconds (180 by default), from VirtualBox's own `VMStateChangeTime` (UTC,
+  so the wait holds also after OmniaCLI restarts); Power off does not wait.
+  *Verified* on the build VM: a command on the stopped VM, the job logged
+  "started 20 s ago: waiting 160 s more", powered it off at 180 s, and the
+  next start reached the lock screen.
   A program that needs a logged-in user (a task in the console session)
   needs more than level 2: a later step. Shut down: the power button, then a wait until
   it is stopped (`shutdown_timeout`), or a power off when `shutdown:

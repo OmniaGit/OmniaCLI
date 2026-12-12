@@ -31,7 +31,8 @@ def test_machines_file_round_trip(tmp_path):
         "later": {"type": "docker_container", "image": "debian:13"},
     }))
     vms = virtualmachines.load(path, TYPES)
-    assert vms["build"].options == {"vm": "OdooPLM 2.12 Compile", "shutdown": "acpi", "shutdown_timeout": 300}
+    assert vms["build"].options == {"vm": "OdooPLM 2.12 Compile", "shutdown": "acpi", "shutdown_timeout": 300,
+                                     "settle": 180}
     assert str(vms["build-2"].backup) == "build on office"
     assert vms["build"].key == "vm/build"
     # a type not installed: kept with the reason, written back as it was
@@ -442,3 +443,33 @@ async def test_commands_through_the_routes(client, fake_vbox):
     assert (await client.post("/api/virtual-machines/build/run/build", headers=auth("dev"))).status_code == 403
     page = (await client.get("/vms", headers=auth())).text
     assert 'data-run="build"' in page and "commands as builder" in page
+
+
+async def test_shutdown_waits_until_it_ran_long_enough(client, fake_vbox):
+    import datetime
+    data = fake_vbox()
+    vm = data["vms"][0]
+    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=1)
+    vm.update(state="running", booted=True, since=since.strftime("%Y-%m-%dT%H:%M:%S.000000000"))
+    fake_vbox(vms=data["vms"])
+    resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+        "name": "build", "type": "vbox_linux", "values": {"vm": "debian13", "shutdown": "poweroff", "settle": 3}})
+    assert resp.status_code == 200, resp.text
+    start = __import__("time").monotonic()
+    job = (await client.post("/api/virtual-machines/build/shutdown", headers=auth())).json()["job"]
+    data = await wait_job(client, job)
+    assert data["status"] == "success", data
+    # started 1-2 s ago (VMStateChangeTime has whole seconds here): it waits the rest of the 3 s
+    assert __import__("time").monotonic() - start >= 0.9
+    assert any(__import__("re").search(r"waiting [12] s more before shutting it down", line) for line in data["lines"])
+    # Power off is asked for at once: no wait
+    vm = fake_vbox()["vms"][0]
+    vm.update(state="running", since=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.0"))
+    fake_vbox(vms=fake_vbox()["vms"][:0] + [vm] + fake_vbox()["vms"][1:])
+    data = await wait_job(client, (await client.post("/api/virtual-machines/build/poweroff", headers=auth())).json()["job"])
+    assert data["status"] == "success" and not any("waiting" in line for line in data["lines"])
+    assert "settle from 0 to 3600" in virtualmachines.parse_machine(
+        "b", {"type": "vbox_linux", "vm": "x", "settle": -1}, TYPES).error
+    assert vbox.state_time("2026-12-12T18:53:57.287000000") == datetime.datetime(
+        2026, 12, 12, 18, 53, 57, tzinfo=datetime.timezone.utc)
+    assert vbox.state_time("") is None

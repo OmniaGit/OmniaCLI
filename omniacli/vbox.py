@@ -168,6 +168,9 @@ class Machine:
     # module, 2 the service guestcontrol needs, 3 the desktop's (seen 3 on a
     # running Windows 11 VM, VirtualBox 7.0.26; a stopped VM has no value)
     guest_level: int = 0
+    # when it entered its state (showvminfo VMStateChangeTime, UTC): for a
+    # running VM, when it started; None when VBoxManage gives none
+    state_since: datetime.datetime | None = None
 
     @property
     def stopped(self) -> bool:
@@ -213,7 +216,16 @@ def machine_from_info(info: dict[str, str], template: str | None, managed: str |
                    ostype=info.get("ostype", ""), cpus=number("cpus"), memory_mb=number("memory"),
                    folder=str(Path(cfg).parent) if cfg else "", disk=disk, nics=nics,
                    template=_mark(template), managed=_mark(managed),
-                   guest_level=number("GuestAdditionsRunLevel"))
+                   guest_level=number("GuestAdditionsRunLevel"),
+                   state_since=state_time(info.get("VMStateChangeTime", "")))
+
+
+def state_time(text: str) -> datetime.datetime | None:
+    """VMStateChangeTime ("2026-12-12T18:53:57.287000000", UTC, nanoseconds) as an aware datetime."""
+    try:
+        return datetime.datetime.fromisoformat(text[:19]).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
 
 
 async def extradata(vm: str, key: str) -> str | None:

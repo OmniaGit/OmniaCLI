@@ -54,6 +54,8 @@ def info(vm: dict) -> str:
     lines = [f'name="{vm["name"]}"', 'groups="/"', f'ostype="{vm["ostype"]}"', f'UUID="{vm["uuid"]}"',
              f'CfgFile="{vm["folder"]}/{vm["name"]}.vbox"', f'memory={vm["memory"]}', f'cpus={vm["cpus"]}',
              f'VMState="{vm["state"]}"', 'storagecontrollername0="SATA"',
+             # UTC, as VirtualBox 7.0.26 writes it; a test sets "since" to make a VM just started
+             f'VMStateChangeTime="{vm.get("since", "2020-01-01T00:00:00.000000000")}"',
              f'"SATA-0-0"="{vm["disk"]}"', '"SATA-ImageUUID-0-0"="5be00c4c-0e8d-45d9-aae4-bbe03d8dafc5"',
              '"SATA-1-0"="/isos/debian.iso"', '"SATA-IsEjected-1-0"="off"', '"IDE-1-0"="emptydrive"']
     for n in range(1, 9):

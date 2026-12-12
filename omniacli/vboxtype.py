@@ -16,6 +16,7 @@ The commands run in its guest are a later step.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import shutil
 import tempfile
 from pathlib import Path
@@ -26,6 +27,12 @@ from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmHo
 
 DEFAULT_SHUTDOWN = "acpi"
 DEFAULT_SHUTDOWN_TIMEOUT = 300
+# how long a VM must have been running before it is shut down: a Windows
+# guest powered off a few seconds after its Guest Additions answered came
+# back at its "Recovery" screen at the next start (seen twice on the build
+# VM, 2026-12-12): it was still starting
+DEFAULT_SETTLE = 180
+MAX_SETTLE = 3600
 # the Guest Additions' run level guestcontrol needs
 READY_LEVEL = 2
 POWEROFF_TIMEOUT = 60.0
@@ -62,7 +69,13 @@ class VBoxLinux(VmType):
             raise ConfigError(f"{where}: shutdown_timeout is a number of seconds") from None
         if not 10 <= timeout <= 3600:
             raise ConfigError(f"{where}: shutdown_timeout from 10 to 3600 seconds")
-        return {"vm": vm, "shutdown": shutdown, "shutdown_timeout": timeout}
+        try:
+            settle = int(DEFAULT_SETTLE if data.get("settle") in (None, "") else data["settle"])
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}: settle is a number of seconds") from None
+        if not 0 <= settle <= MAX_SETTLE:
+            raise ConfigError(f"{where}: settle from 0 to {MAX_SETTLE} seconds")
+        return {"vm": vm, "shutdown": shutdown, "shutdown_timeout": timeout, "settle": settle}
 
     def options_to_dict(self, options: dict) -> dict:
         out = {"vm": options["vm"]}
@@ -70,6 +83,8 @@ class VBoxLinux(VmType):
             out["shutdown"] = options["shutdown"]
         if options["shutdown_timeout"] != DEFAULT_SHUTDOWN_TIMEOUT:
             out["shutdown_timeout"] = options["shutdown_timeout"]
+        if options["settle"] != DEFAULT_SETTLE:
+            out["settle"] = options["settle"]
         return out
 
     def fields(self) -> list[Field]:
@@ -81,6 +96,9 @@ class VBoxLinux(VmType):
                 ("poweroff", "Power off at once: for a VM that does not answer the power button"))),
             Field("shutdown_timeout", "Shutdown wait (s)", kind="number", default=DEFAULT_SHUTDOWN_TIMEOUT,
                   help="how long the system may take to shut down"),
+            Field("settle", "Running at least (s)", kind="number", default=DEFAULT_SETTLE,
+                  help="before a shut down or restart, the time since its start: a system still "
+                       "starting may not survive it (0: none). Power off does not wait"),
         ]
 
     def lock_keys(self, vm: VirtualMachine) -> list[str]:
@@ -141,11 +159,24 @@ class VBoxLinux(VmType):
                          vbox.READY_TIMEOUT, "its Guest Additions did not answer (are they installed?)")
         job.log(f"{vm.name} is running and takes commands")
 
-    async def _stop(self, job: Job, vm: VirtualMachine, how: str, timeout: float) -> None:
+    async def _settle(self, job: Job, vm: VirtualMachine, m: vbox.Machine) -> None:
+        """Wait until it has been running settle seconds (from VMStateChangeTime)."""
+        if m.state != "running" or not m.state_since or not vm.options["settle"]:
+            return
+        now = datetime.datetime.now(datetime.timezone.utc)
+        left = vm.options["settle"] - (now - m.state_since).total_seconds()
+        if left > 0:
+            job.log(f"{vm.name} started {vm.options['settle'] - left:.0f} s ago: waiting {left:.0f} s more "
+                    f"before shutting it down (its setting: running at least {vm.options['settle']} s)")
+            await asyncio.sleep(left)
+
+    async def _stop(self, job: Job, vm: VirtualMachine, how: str, timeout: float, settle: bool = True) -> None:
         m = await self._machine(vm)
         if m.stopped:
             job.log(f"{m.name} is {m.state} already")
             return
+        if settle:
+            await self._settle(job, vm, m)
         job.log("Pressing its power button" if how == "shutdown" else "Powering it off")
         try:
             await vbox.stop_vm(m, how)
@@ -163,7 +194,8 @@ class VBoxLinux(VmType):
             await self._stop(job, vm, "shutdown", vm.options["shutdown_timeout"])
 
     async def poweroff(self, job: Job, vm: VirtualMachine) -> None:
-        await self._stop(job, vm, "poweroff", POWEROFF_TIMEOUT)
+        # asked for at once (a VM that hangs): no wait
+        await self._stop(job, vm, "poweroff", POWEROFF_TIMEOUT, settle=False)
 
     async def usage(self, vm: VirtualMachine) -> VmUsage | None:
         name = vm.options["vm"]
