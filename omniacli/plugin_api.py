@@ -81,7 +81,7 @@ __all__ = [
     "ROLES", "SERVER_NAME", "USER_NAME", "Field", "FormButton", "Action", "ActionRefused", "Host",
     "Discovered", "COMPOSE_TOOLS", "is_sql_dump", "sql_dump_problem",
     "DEMO_ODOO_MAJORS", "odoo_demo_option", "check_unknown_odoo_modules",
-    "VM_TYPE_API", "VM_ENTRY_POINT_GROUP", "VmType", "VmState", "VM_STATES", "VirtualMachine", "Backup",
+    "VM_TYPE_API", "VM_ENTRY_POINT_GROUP", "VmType", "VmState", "VmUsage", "VM_STATES", "VirtualMachine", "Backup",
 ]
 
 
@@ -690,6 +690,18 @@ class VmState:
         return asdict(self)
 
 
+@dataclass
+class VmUsage:
+    """What a running machine uses now, for its row on the Dashboard."""
+
+    # percent of the whole CPU of the computer it runs on (all its cores)
+    cpu: float | None = None
+    # bytes received and sent by its network adapters since it started:
+    # counters, the core makes rates of them
+    rx_bytes: int | None = None
+    tx_bytes: int | None = None
+
+
 class VmType(ABC):
     """A type of virtual machine: a VirtualBox VM, a Docker container... A
     package declares it with an entry point of the group
@@ -768,12 +780,22 @@ class VmType(ABC):
     def can_poweroff(self) -> bool:
         return type(self).poweroff is not VmType.poweroff
 
+    async def usage(self, vm: VirtualMachine) -> VmUsage | None:
+        """What it uses now; None: not running, or the type cannot say.
+        Called every few seconds: it must be quick, and never raise."""
+        return None
+
+    async def disks(self, vm: VirtualMachine) -> list[dict]:
+        """Its disks for the disk widget (_disk.html): {label, title, used,
+        total}, bytes. Called about once a minute; never raises."""
+        return []
+
     def self_test(self) -> list[str]:
         """What keeps the type from working at all; empty: nothing."""
         return []
 
 
-VM_ASYNC_METHODS = ("state", "start", "shutdown", "restart", "poweroff")
+VM_ASYNC_METHODS = ("state", "start", "shutdown", "restart", "poweroff", "usage", "disks")
 
 
 def vm_type_problems(cls) -> list[str]:

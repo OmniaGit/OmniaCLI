@@ -147,7 +147,8 @@ elif command == "showmediuminfo":
     if disk is None:
         fail(f"Could not find file for the medium '{args[2]}'")
     print(f"UUID:           x\nLocation:       {args[2]}\nStorage format: {disk['format']}\n"
-          f"Format variant: dynamic default\nCapacity:       {disk['capacity']} MBytes\nSize on disk:   1 MBytes")
+          f"Format variant: dynamic default\nCapacity:       {disk['capacity']} MBytes\n"
+          f"Size on disk:   {disk.get('on_disk', 1)} MBytes")
 elif command == "modifymedium":
     disk = state["disks"][args[2]]
     print("0%...10%...20%...30%...40%...50%...60%...70%...80%...90%...100%")
@@ -204,6 +205,22 @@ elif command == "guestcontrol":
         vm["copied_to"] = target
     else:
         fail(f"fake: guestcontrol {sub}")
+elif command == "metrics" and args[1] == "query":
+    vm = find(args[2])
+    print("Object          Metric                                   Values\n" + "-" * 15 + " " + "-" * 40 + " " + "-" * 44)
+    if vm["state"] == "running":
+        print(f'{vm["name"]:<15} CPU/Load/User{" " * 28}{vm.get("cpu_user", "1.50")}%')
+        print(f'{vm["name"]:<15} CPU/Load/Kernel{" " * 26}{vm.get("cpu_kernel", "2.25")}%')
+elif command == "debugvm" and args[2] == "statistics":
+    vm = find(args[1])
+    if vm["state"] != "running":
+        fail(f"Machine '{args[1]}' is not currently running.")
+    rx, tx = vm.get("net", [1000, 500])
+    vm["net"] = [rx + 5000, tx + 2500]
+    print('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<Statistics>\n'
+          f'<Counter c="{rx}" unit="bytes" name="/Public/NetAdapter/0/BytesReceived"/>\n'
+          f'<Counter c="{tx}" unit="bytes" name="/Public/NetAdapter/0/BytesTransmitted"/>\n'
+          '<U32 val="0" unit="" name="/Public/NetAdapter/0/e1000"/>\n</Statistics>')
 elif command == "guestproperty" and args[1] == "enumerate":
     for key, (value, stamp) in sorted(find(args[2]).get("properties", {}).items()):
         print(f"{key:<40} = '{value}'{' ' * 10}@ {stamp}")

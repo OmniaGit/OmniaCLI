@@ -19,7 +19,7 @@ import asyncio
 
 from . import vbox
 from .config import ConfigError
-from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmState, VmType
+from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmState, VmType, VmUsage
 
 DEFAULT_SHUTDOWN = "acpi"
 DEFAULT_SHUTDOWN_TIMEOUT = 300
@@ -159,3 +159,30 @@ class VBoxLinux(VmType):
 
     async def poweroff(self, job: Job, vm: VirtualMachine) -> None:
         await self._stop(job, vm, "poweroff", POWEROFF_TIMEOUT)
+
+    async def usage(self, vm: VirtualMachine) -> VmUsage | None:
+        name = vm.options["vm"]
+        try:
+            cpu = await vbox.cpu_load(name)
+        except vbox.VBoxError:
+            return None
+        if cpu is None:
+            return None
+        try:
+            net = await vbox.net_counters(name)
+        except vbox.VBoxError:
+            net = None
+        return VmUsage(cpu=cpu, rx_bytes=net[0] if net else None, tx_bytes=net[1] if net else None)
+
+    async def disks(self, vm: VirtualMachine) -> list[dict]:
+        """Its first hard disk: its capacity, and as used the space its file
+        takes on the host (a dynamic disk grows as the guest writes)."""
+        try:
+            m = await vbox.machine(vm.options["vm"])
+            if not m.disk:
+                return []
+            capacity, on_disk, fmt = await vbox.disk_sizes(m.disk)
+        except vbox.VBoxError:
+            return []
+        return [{"label": m.disk.rsplit("/", 1)[-1], "title": f"{m.disk} ({fmt}): its file on the host against its size",
+                 "used": min(on_disk, capacity) if capacity else on_disk, "total": capacity or on_disk}]

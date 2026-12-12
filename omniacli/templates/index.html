@@ -89,6 +89,26 @@
 </div></div>
 </section>
 {% endif %}
+{% if dashboard_vms %}
+<section class="fold" data-fold="virtual-machines">
+<div class="fold-head">
+  <h1><button type="button" class="fold-toggle" aria-expanded="true"><span class="fold-icon" aria-hidden="true">▾</span>Virtual machines</button></h1>
+  <a class="button" href="{{ prefix }}/vms">Manage</a>
+</div>
+<div class="fold-body"><div class="fold-inner">
+<p class="muted" style="margin-top: 0">The virtual machines of this OmniaCLI: CPU (of this computer) and network of the last 15 minutes while they run, their disks.</p>
+<div class="panel"><div class="scroll">
+<table class="linked-rows" id="vm-rows">
+  {% for vm in dashboard_vms %}
+  <tr data-vm="{{ vm.name }}"><td><a href="{{ prefix }}/vms"><strong>{{ vm.name }}</strong></a>
+    {% if vm.label %}<br><span class="muted">{{ vm.label }}</span>{% endif %}</td>
+    <td>{{ machine_row("", vm.name) }}</td></tr>
+  {% endfor %}
+</table>
+</div></div>
+</div></div>
+</section>
+{% endif %}
 {% if load_workspaces %}
 <section class="fold" data-fold="my-workspaces">
 <div class="fold-head">
@@ -169,6 +189,35 @@
   // (this machine's row is filled with its panel's load, below)
   document.querySelectorAll("#linked .machine-row").forEach((row) => OmniaLoad.watch(row));
 </script>
+{% if dashboard_vms %}
+<script>
+// the virtual machines' rows: their load from this OmniaCLI's sampler (_load.html widgets)
+(function () {
+  const WINDOW = 15 * 60;
+  const kept = {};
+  let since = 0;
+  async function refresh() {
+    try {
+      const resp = await fetch(`{{ prefix }}/api/virtual-machines/load?since=${since || Math.floor(Date.now() / 1000) - WINDOW}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      for (const tr of document.querySelectorAll("#vm-rows tr[data-vm]")) {
+        const vm = data.machines[tr.dataset.vm], row = tr.querySelector(".machine-row");
+        if (!vm) { OmniaLoad.state(row, "No longer a machine of this OmniaCLI."); continue; }
+        const points = (kept[tr.dataset.vm] || []).concat(vm.points).slice(-180);
+        kept[tr.dataset.vm] = points;
+        for (const p of vm.points) since = Math.max(since, p.t);
+        OmniaLoad.machine(row, points, data.cores);
+        OmniaLoad.disks(row.querySelector(".load-disks"), vm.disks);
+        OmniaLoad.state(row, vm.running ? "" : "Not running.");
+      }
+    } catch (e) { /* the next round tries again */ }
+  }
+  refresh();
+  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+})();
+</script>
+{% endif %}
 <script>
 (function () {
   const WINDOW = 15 * 60;

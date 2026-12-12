@@ -355,6 +355,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return networks
 
     sampler = Sampler(settings, networks=workspace_networks)
+    # what the virtual machines use, for their rows on the Dashboard
+    vm_sampler = virtualmachines.LoadSampler(
+        lambda: virtualmachines.load(settings.virtual_machines_file, plugins.vm_types().plugins),
+        lambda: plugins.vm_types().plugins)
     # the disks once a day, next to the jobs like the sessions
     disk_history = DiskHistory(settings.jobs_dir.parent / "disk_history.json")
     async def workspace_disks() -> list[dict]:
@@ -589,6 +593,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         updater.start()
         scheduler.start()
         sampler.start()
+        vm_sampler.start()
         disk_recorder.start()
         logins_reader.start()
         tunnels.start()
@@ -610,6 +615,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         await disk_recorder.stop()
         await logins_reader.stop()
         await sampler.stop()
+        await vm_sampler.stop()
         await updater.stop()
         await scheduler.stop()
         await link_clients.close()
@@ -943,6 +949,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return [group.name, *group_names(group.groups, key)]
         return []
 
+    def dashboard_vms() -> list[dict]:
+        try:
+            vms = virtualmachines.load(settings.virtual_machines_file, plugins.vm_types().plugins)
+        except ConfigError:
+            return []
+        return [{"name": vm.name, "label": vm.label} for vm in sorted(vms.values(), key=lambda v: v.name.lower())]
+
     @app.get("/")
     async def index(request: Request, q: str = "", me: Principal = Depends(current_user)):
         """The Dashboard: this instance's servers, its workspaces (for its
@@ -956,6 +969,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             # workspaces, who sees its own servers only
             "machine": shown is None,
             "machine_links": links,
+            # the virtual machines' load (virtualmachines.LoadSampler): for the admins
+            "dashboard_vms": dashboard_vms() if shown is None and me.can("admin") else [],
             "linked_sections": listgroups.sections(linked, settings.groups.get("links", []), lambda r: r["name"]),
             # the workspaces of this machine, as on the Workspaces page
             "dashboard_workspaces": workspace_rows() if shown is None and me.can("admin") else [],
@@ -3964,6 +3979,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         vms = virtual_machines()
         return {"machines": list(await asyncio.gather(*(vm_row(vm) for vm in vms.values()))),
                 "problems": virtualmachines.check_backups(vms, set(settings.link_targets))}
+
+    @app.get("/api/virtual-machines/load", dependencies=[Depends(admin)])
+    async def vm_load(since: int = 0):
+        """What each machine used lately (the Dashboard's rows): {cores,
+        machines: {name: {running, points: [{t, cpu, rx, tx}], disks}}};
+        cpu: percent of this computer's whole CPU."""
+        return {"cores": sampler.cores, "interval": vm_sampler.INTERVAL, "machines": {
+            name: {"running": vm_sampler.running.get(name, False), "points": vm_sampler.series(name, since),
+                   "disks": vm_sampler.disks.get(name, [])}
+            for name in virtual_machines()}}
 
     @app.post("/api/virtual-machines/save", dependencies=[Depends(admin)])
     async def vm_save(payload: dict = Body(...)):

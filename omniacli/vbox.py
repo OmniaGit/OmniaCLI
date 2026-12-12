@@ -271,6 +271,71 @@ async def disk_capacity_mb(path: str) -> tuple[int, str]:
     return capacity, fmt
 
 
+async def disk_sizes(path: str) -> tuple[int, int, str]:
+    """A disk's capacity and the space its file takes on the host, in
+    bytes, and its format (showmediuminfo: "Capacity", "Size on disk", MB)."""
+    info = await vbox("showmediuminfo", "disk", path)
+    found = {}
+    for line in info.splitlines():
+        key, _, value = line.partition(":")
+        m = re.match(r"\s*(\d+)", value)
+        if key.strip() in ("Capacity", "Size on disk") and m:
+            found[key.strip()] = int(m.group(1)) * 1048576
+        elif key.strip() == "Storage format":
+            found["format"] = value.strip()
+    return found.get("Capacity", 0), found.get("Size on disk", 0), found.get("format", "")
+
+
+_METRIC = re.compile(r"^(?P<vm>.+?)\s+(?P<metric>CPU/Load/(?:User|Kernel))\s+(?P<values>.*)$")
+
+
+def parse_cpu_load(text: str, vm: str | None = None) -> float | None:
+    """metrics query <vm> CPU/Load/User,CPU/Load/Kernel: the VM process's
+    user and kernel time, percent of the whole host (*verified*, VirtualBox
+    7.0.26: 3.4-5.9% for a process at 40-48% of one core on 12 cores); the
+    last value of each, summed; vm: the VM's name in the answer (None:
+    any but the host's). None: no value (a VM not running)."""
+    total, seen = 0.0, False
+    for line in text.splitlines():
+        m = _METRIC.match(line.strip())
+        if not m or (m.group("vm") != vm if vm else m.group("vm") == "host"):
+            continue
+        values = [v.strip().rstrip("%") for v in m.group("values").split(",") if v.strip()]
+        try:
+            total += float(values[-1]) if values else 0.0
+        except ValueError:
+            continue
+        seen = seen or bool(values)
+    return round(total, 1) if seen else None
+
+
+async def cpu_load(vm: str) -> float | None:
+    """The CPU of the VM (name or UUID) now, percent of the whole host;
+    None when none is measured (it is not running). The answer names the
+    VM by its name whatever it was asked by (*verified*)."""
+    return parse_cpu_load(await vbox("metrics", "query", vm, "CPU/Load/User,CPU/Load/Kernel"))
+
+
+def parse_net_counters(text: str) -> tuple[int, int] | None:
+    """debugvm statistics --pattern /Public/NetAdapter/*: the bytes received
+    and sent by all its adapters (*verified* growing with the traffic,
+    VirtualBox 7.0.26; Net/Rate of metrics stayed 0 B/s on the same VM)."""
+    rx = tx = 0
+    seen = False
+    for value, name in re.findall(r'<Counter c="(\d+)"[^>]*name="/Public/NetAdapter/\d+/(Bytes\w+)"', text):
+        seen = True
+        if name == "BytesReceived":
+            rx += int(value)
+        elif name == "BytesTransmitted":
+            tx += int(value)
+    return (rx, tx) if seen else None
+
+
+async def net_counters(vm: str) -> tuple[int, int] | None:
+    """VBoxError when the VM is not running."""
+    return parse_net_counters(await vbox("debugvm", vm, "statistics", "--pattern", "/Public/NetAdapter/*"))
+
+
 async def template_problems(m: Machine) -> list[str]:
     """What keeps a VM from being a template (none: it may be one)."""
     problems = []

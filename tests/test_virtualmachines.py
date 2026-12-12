@@ -252,3 +252,100 @@ async def test_machines_kept_when_virtualbox_is_gone(client, monkeypatch):
     assert resp.status_code == 400 and "not on the PATH" in resp.json()["error"]
     plugins_page = await client.get("/plugins", headers=auth())
     assert "Types of virtual machine" in plugins_page.text and "vbox_linux" in plugins_page.text
+
+
+# --- what they use: the Dashboard's rows -------------------------------------
+
+
+def test_vbox_answers_of_the_load():
+    # as VirtualBox 7.0.26 prints them
+    text = ("Object          Metric                                   Values\n"
+            "--------------- ---------------------------------------- --------------------------------------------\n"
+            "host            CPU/Load/User                            13.56%\n"
+            "OdooPLM 2.12 Compile CPU/Load/User                            0.29%, 0.23%, 0.20%\n"
+            "OdooPLM 2.12 Compile CPU/Load/Kernel                          2.03%, 1.86%, 2.05%\n")
+    assert vbox.parse_cpu_load(text) == 2.2
+    assert vbox.parse_cpu_load(text, "OdooPLM 2.12 Compile") == 2.2
+    assert vbox.parse_cpu_load("Object Metric Values\n---\n") is None
+    assert vbox.parse_cpu_load("W11 CPU/Load/User                            \n") is None
+    stats = ('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<Statistics>\n'
+             '<Counter c="1653706" unit="bytes" name="/Public/NetAdapter/0/BytesReceived"/>\n'
+             '<Counter c="801081" unit="bytes" name="/Public/NetAdapter/0/BytesTransmitted"/>\n'
+             '<Counter c="10" unit="bytes" name="/Public/NetAdapter/1/BytesReceived"/>\n'
+             '<U32 val="0" unit="" name="/Public/NetAdapter/0/e1000"/>\n</Statistics>')
+    assert vbox.parse_net_counters(stats) == (1653716, 801081)
+    assert vbox.parse_net_counters("<Statistics>\n</Statistics>") is None
+
+
+async def test_vbox_usage_and_disks(fake_vbox):
+    vbox_type = TYPES["vbox_linux"]
+    data = fake_vbox()
+    data["disks"]["/vms/old/old.vmdk"]["on_disk"] = 4096
+    fake_vbox(disks=data["disks"])
+    running, stopped = _vm(vm="old"), _vm(vm="debian13")
+    usage = await vbox_type.usage(running)
+    assert (usage.cpu, usage.rx_bytes, usage.tx_bytes) == (3.8, 1000, 500)
+    assert await vbox_type.usage(stopped) is None
+    assert await vbox_type.disks(running) == [{
+        "label": "old.vmdk", "title": "/vms/old/old.vmdk (VMDK): its file on the host against its size",
+        "used": 4096 * 1048576, "total": 10240 * 1048576}]
+
+
+class _Counting(GoodType):
+    """A type whose machine runs while on is True, its counters growing."""
+
+    def __init__(self):
+        self.on, self.rx = True, 0
+
+    async def usage(self, vm):
+        if not self.on:
+            return None
+        self.rx += 10000
+        return virtualmachines_usage(cpu=12.5, rx_bytes=self.rx, tx_bytes=None)
+
+    async def disks(self, vm):
+        return [{"label": "disk", "used": 1, "total": 2}]
+
+
+def virtualmachines_usage(**kw):
+    from omniacli.plugin_api import VmUsage
+    return VmUsage(**kw)
+
+
+async def test_the_sampler_makes_rates_and_gaps(monkeypatch):
+    kind = _Counting()
+    types = {"good": kind}
+    vms = {"one": virtualmachines.parse_machine("one", {"type": "good"}, types),
+           "lost": virtualmachines.parse_machine("lost", {"type": "gone"}, types)}
+    sampler = virtualmachines.LoadSampler(lambda: vms, lambda: types)
+    clock = iter([100.0, 102.0, 104.0, 106.0, 108.0, 110.0, 112.0, 114.0])
+    sampler.clock = lambda: next(clock)
+    await sampler.sample()
+    await sampler.sample()
+    first, second = sampler.series("one")
+    assert first["cpu"] == 12.5 and first["rx"] is None and first["tx"] is None
+    assert second["rx"] == 5000 and second["tx"] is None  # 10000 bytes in 2 s
+    assert sampler.running == {"one": True}  # a machine without its type is not sampled
+    assert sampler.disks["one"] == [{"label": "disk", "used": 1, "total": 2}]
+    kind.on = False
+    await sampler.sample()
+    assert sampler.running["one"] is False and len(sampler.series("one")) == 2
+    kind.on = True
+    await sampler.sample()
+    # after a gap the counters start again: no rate from before it
+    assert sampler.series("one")[-1]["rx"] is None
+    del vms["one"]
+    await sampler.sample()
+    assert sampler.series("one") == [] and "one" not in sampler.running
+
+
+async def test_the_dashboard_shows_the_machines_load(client, fake_vbox):
+    resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+        "name": "build", "type": "vbox_linux", "label": "The build VM", "values": {"vm": "old"}})
+    assert resp.status_code == 200, resp.text
+    data = (await client.get("/api/virtual-machines/load", headers=auth())).json()
+    assert data["machines"]["build"] == {"running": False, "points": [], "disks": []} and data["cores"] >= 1
+    assert (await client.get("/api/virtual-machines/load", headers=auth("dev"))).status_code == 403
+    page = (await client.get("/", headers=auth())).text
+    assert 'id="vm-rows"' in page and 'data-vm="build"' in page and "The build VM" in page
+    assert 'id="vm-rows"' not in (await client.get("/", headers=auth("dev"))).text

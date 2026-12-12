@@ -26,14 +26,20 @@ is kept as it is, with the reason, and offers no action until fixed.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
 from .config import SERVER_NAME, ConfigError
+
+_logger = logging.getLogger(__name__)
 
 # the keys of a machine's mapping the core reads
 CORE_KEYS = ("type", "label", "backup")
@@ -177,3 +183,95 @@ def save(path: Path, vms: dict[str, VirtualMachine], types: dict) -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
     os.replace(tmp, path)
+
+
+# --- what the machines use, for their rows on the Dashboard -------------------
+
+
+class LoadSampler:
+    """Every INTERVAL seconds, what each running machine uses (its type's
+    usage): CPU, and the rates of its network counters; its disks every
+    DISKS_EVERY seconds. The points of the last KEEP samples are kept in
+    memory, as the machine's own load is (metrics.Sampler).
+
+    machines: a callable giving {name: VirtualMachine} (the file, read
+    again at every sample); types: a callable giving {name: VmType}."""
+
+    INTERVAL = 5.0
+    DISKS_EVERY = 60.0
+    KEEP = 180  # 15 minutes
+    # a type's usage or disks that take longer are left for this round
+    CALL_TIMEOUT = 10.0
+
+    def __init__(self, machines: Callable[[], dict], types: Callable[[], dict]):
+        self._machines, self._types = machines, types
+        self.points: dict[str, deque] = {}
+        self.disks: dict[str, list[dict]] = {}
+        self.running: dict[str, bool] = {}
+        self._prev: dict[str, tuple[float, int | None, int | None]] = {}
+        self._disks_at: dict[str, float] = {}
+        self._task: asyncio.Task | None = None
+        # the clock of the rates (the tests give their own)
+        self.clock = time.monotonic
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                await self.sample()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - sampling must never stop
+                _logger.exception("Sampling the virtual machines failed")
+            await asyncio.sleep(self.INTERVAL)
+
+    async def sample(self) -> None:
+        try:
+            vms = self._machines()
+        except ConfigError:
+            return
+        types = self._types()
+        for gone in set(self.points) - set(vms):
+            for kept in (self.points, self.disks, self.running, self._prev, self._disks_at):
+                kept.pop(gone, None)
+        usable = [vm for vm in vms.values()
+                  if not vm.error and vm.type in types and types[vm.type].available() is None]
+        await asyncio.gather(*(self._sample_one(vm, types[vm.type]) for vm in usable))
+
+    async def _sample_one(self, vm: VirtualMachine, vm_type) -> None:
+        now = self.clock()
+        try:
+            usage = await asyncio.wait_for(vm_type.usage(vm), self.CALL_TIMEOUT)
+        except Exception:  # noqa: BLE001 - a type's failure is no usage
+            usage = None
+        self.running[vm.name] = usage is not None
+        if usage is None:
+            # a gap: the next start begins from new counters
+            self._prev.pop(vm.name, None)
+        else:
+            point = {"t": int(time.time()), "cpu": usage.cpu, "rx": None, "tx": None}
+            previous = self._prev.get(vm.name)
+            self._prev[vm.name] = (now, usage.rx_bytes, usage.tx_bytes)
+            if previous is not None and now > previous[0]:
+                seconds = now - previous[0]
+                for key, value, before in (("rx", usage.rx_bytes, previous[1]), ("tx", usage.tx_bytes, previous[2])):
+                    if value is not None and before is not None:
+                        # a counter that went back (a restart) is no traffic
+                        point[key] = round(max(value - before, 0) / seconds)
+            self.points.setdefault(vm.name, deque(maxlen=self.KEEP)).append(point)
+        if now - self._disks_at.get(vm.name, -self.DISKS_EVERY) >= self.DISKS_EVERY:
+            self._disks_at[vm.name] = now
+            try:
+                self.disks[vm.name] = list(await asyncio.wait_for(vm_type.disks(vm), self.CALL_TIMEOUT))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def series(self, name: str, since: float = 0) -> list[dict]:
+        return [p for p in self.points.get(name, ()) if p["t"] > since]

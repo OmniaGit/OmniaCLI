@@ -144,13 +144,25 @@ build-windows:
   renames it in the backups that name it, and a machine that is another's
   backup is not removed. Not used by any job yet.
 - **Remove** takes the machine off the list only: the VM is not touched.
+- **On the Dashboard** (admins), a row per machine with the same CPU,
+  network and disk widgets as this machine's and the linked ones': every
+  5 s OmniaCLI asks each type what a running machine uses
+  (`VmType.usage`), keeps 15 minutes of it in memory, and its disks once a
+  minute (`VmType.disks`). For `vbox_linux`: the CPU is `VBoxManage
+  metrics query <vm> CPU/Load/User,CPU/Load/Kernel`, percent of this
+  computer's whole CPU (*verified*: 3.4-5.9% for a VM process at 40-48% of
+  one core on 12 cores), measured without any `metrics setup`; the network
+  is the byte counters of its adapters, `VBoxManage debugvm <vm> statistics
+  --pattern /Public/NetAdapter/*` (*verified* growing with the traffic:
+  `metrics` `Net/Rate` stayed at 0 B/s on the same VM, even after `metrics
+  setup`); the disk is its first hard disk, the space its file takes on this
+  computer against its size (not what the guest's file systems use).
 - Admins only, as the rest of the page.
 
 ## Not done yet
 
-- The VM's row on the Dashboard (its state, start and shut down there): today
-  they are on the Virtual machines page, and the Dashboard shows the VM as
-  its link.
+- Start and shut down from the Dashboard's row: on the Virtual machines
+  page only.
 - A host-only address that changes after the VM was made is not followed:
   change the link's SSH server on the Links page.
 - Deleting a VM.
