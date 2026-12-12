@@ -1,0 +1,18 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The input of a plugin's field (plugin_api.Field): the same everywhere a
+   page draws one from the server side (an action's dialog, the virtual
+   machine form). value: the field's value, its default when none. -#}
+{% macro field_input(f, dom_id, value=none) %}
+{% set v = f.default if value is none else value %}
+{% if f.kind == "checkbox" %}
+<input type="checkbox" id="{{ dom_id }}" name="{{ f.key }}" data-k="{{ f.key }}" {% if v %}checked{% endif %} {% if f.help %}title="{{ f.help }}"{% endif %}>
+{% elif f.kind == "select" %}
+<select id="{{ dom_id }}" name="{{ f.key }}" data-k="{{ f.key }}" {% if f.help %}title="{{ f.help }}"{% endif %}>
+  {% for choice, label in f.choices %}<option value="{{ choice }}" {% if choice == v %}selected{% endif %}>{{ label }}</option>{% endfor %}
+</select>
+{% else %}
+<input type="{{ 'number' if f.kind == 'number' else 'text' }}" id="{{ dom_id }}" name="{{ f.key }}" data-k="{{ f.key }}"
+       {% if f.kind in ("path", "number") %}class="mono"{% endif %} {% if f.required %}required{% endif %}
+       value="{{ v if v is not none else '' }}" placeholder="{{ f.placeholder }}" {% if f.help %}title="{{ f.help }}"{% endif %}>
+{% endif %}
+{% endmacro %}

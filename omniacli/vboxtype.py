@@ -1,0 +1,160 @@
+# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The virtual machine type vbox_linux: a VirtualBox VM of OmniaCLI's user
+on this computer, through VBoxManage (vbox.py).
+
+Its settings: vm, the VirtualBox VM (name or UUID); shutdown, how it is
+shut down (acpi: the power button, the guest shuts down by itself;
+poweroff: at once, for a VM whose guest does not answer the power button);
+shutdown_timeout, how long a shutdown may take.
+
+Started headless; ready when its Guest Additions report the service that
+guestcontrol needs (run level 2 or more, showvminfo GuestAdditionsRunLevel).
+The commands run in its guest are a later step.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from . import vbox
+from .config import ConfigError
+from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmState, VmType
+
+DEFAULT_SHUTDOWN = "acpi"
+DEFAULT_SHUTDOWN_TIMEOUT = 300
+# the Guest Additions' run level guestcontrol needs
+READY_LEVEL = 2
+POWEROFF_TIMEOUT = 60.0
+
+# VirtualBox's states (VMState) as VM_STATES
+_STATES = {
+    "poweroff": "stopped", "aborted": "stopped", "saved": "stopped",
+    "running": "running", "paused": "paused",
+    "starting": "starting", "restoring": "starting",
+    "stopping": "stopping", "saving": "stopping",
+}
+
+
+class VBoxLinux(VmType):
+    name = "vbox_linux"
+    label = "VirtualBox VM"
+    api_version = VM_TYPE_API
+
+    def available(self) -> str | None:
+        return None if vbox.available() else f"{vbox.VBOXMANAGE} is not on the PATH of OmniaCLI's user"
+
+    def parse_options(self, data: dict, where: str) -> dict:
+        vm = str(data.get("vm") or "").strip()
+        if not vm:
+            raise ConfigError(f"{where}: vm names no VirtualBox VM")
+        shutdown = str(data.get("shutdown") or DEFAULT_SHUTDOWN)
+        if shutdown not in ("acpi", "poweroff"):
+            raise ConfigError(f"{where}: shutdown is acpi or poweroff, not {shutdown!r}")
+        try:
+            timeout = int(data.get("shutdown_timeout") or DEFAULT_SHUTDOWN_TIMEOUT)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}: shutdown_timeout is a number of seconds") from None
+        if not 10 <= timeout <= 3600:
+            raise ConfigError(f"{where}: shutdown_timeout from 10 to 3600 seconds")
+        return {"vm": vm, "shutdown": shutdown, "shutdown_timeout": timeout}
+
+    def options_to_dict(self, options: dict) -> dict:
+        out = {"vm": options["vm"]}
+        if options["shutdown"] != DEFAULT_SHUTDOWN:
+            out["shutdown"] = options["shutdown"]
+        if options["shutdown_timeout"] != DEFAULT_SHUTDOWN_TIMEOUT:
+            out["shutdown_timeout"] = options["shutdown_timeout"]
+        return out
+
+    def fields(self) -> list[Field]:
+        return [
+            Field("vm", "VirtualBox VM", required=True, placeholder="OdooPLM 2.12 Compile",
+                  help="its name or UUID, as VBoxManage list vms shows it"),
+            Field("shutdown", "Shut down", kind="select", default=DEFAULT_SHUTDOWN, choices=(
+                ("acpi", "The power button: the system shuts down by itself"),
+                ("poweroff", "Power off at once: for a VM that does not answer the power button"))),
+            Field("shutdown_timeout", "Shutdown wait (s)", kind="number", default=DEFAULT_SHUTDOWN_TIMEOUT,
+                  help="how long the system may take to shut down"),
+        ]
+
+    def lock_keys(self, vm: VirtualMachine) -> list[str]:
+        # the Virtual machines page's jobs on the same VM (a VM made from a template)
+        return [f"vms/{vm.options['vm']}"]
+
+    def describe(self, vm: VirtualMachine) -> str:
+        return f"VirtualBox VM {vm.options['vm']}"
+
+    async def _machine(self, vm: VirtualMachine) -> vbox.Machine:
+        try:
+            return await vbox.machine(vm.options["vm"])
+        except vbox.VBoxError as exc:
+            raise JobFailed(f"{vm.name}: the VirtualBox VM {vm.options['vm']}: {exc}") from None
+
+    async def state(self, vm: VirtualMachine) -> VmState:
+        try:
+            m = await vbox.machine(vm.options["vm"])
+        except vbox.VBoxError as exc:
+            text = str(exc)
+            if "could not find" in text.lower():
+                return VmState("missing", f"no VirtualBox VM {vm.options['vm']}")
+            return VmState("unknown", text)
+        state = _STATES.get(m.state, "unknown")
+        detail = m.state if m.state != state else ""
+        ready = state == "running" and m.guest_level >= READY_LEVEL
+        if state == "running" and not ready:
+            detail = "its Guest Additions do not answer yet"
+        return VmState(state, detail, ready)
+
+    async def _wait(self, job: Job, vm: VirtualMachine, done, timeout: float, what: str) -> vbox.Machine:
+        """Until done(machine), at most timeout seconds; the last machine read."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            m = await self._machine(vm)
+            if done(m):
+                return m
+            if asyncio.get_running_loop().time() > deadline:
+                raise JobFailed(f"{vm.name}: {what} within {timeout:.0f} s (it is {m.state})")
+            await asyncio.sleep(vbox.POLL)
+
+    async def start(self, job: Job, vm: VirtualMachine) -> None:
+        m = await self._machine(vm)
+        try:
+            if m.stopped:
+                job.log(f"Starting the VirtualBox VM {m.name} without a window")
+                await vbox.start_vm(m)
+            elif m.state == "paused":
+                job.log(f"Resuming the paused VirtualBox VM {m.name}")
+                await vbox.vbox("controlvm", m.uuid, "resume")
+            elif m.state == "running":
+                job.log(f"{m.name} is running already")
+        except vbox.VBoxError as exc:
+            raise JobFailed(f"{vm.name}: {exc}") from None
+        job.log(f"Waiting for its Guest Additions (at most {vbox.READY_TIMEOUT:.0f} s)")
+        await self._wait(job, vm, lambda m: m.state == "running" and m.guest_level >= READY_LEVEL,
+                         vbox.READY_TIMEOUT, "its Guest Additions did not answer (are they installed?)")
+        job.log(f"{vm.name} is running and takes commands")
+
+    async def _stop(self, job: Job, vm: VirtualMachine, how: str, timeout: float) -> None:
+        m = await self._machine(vm)
+        if m.stopped:
+            job.log(f"{m.name} is {m.state} already")
+            return
+        job.log("Pressing its power button" if how == "shutdown" else "Powering it off")
+        try:
+            await vbox.stop_vm(m, how)
+        except vbox.VBoxError as exc:
+            raise JobFailed(f"{vm.name}: {exc}") from None
+        what = "its system did not shut down (Power off stops it at once)" if how == "shutdown" else "it did not stop"
+        m = await self._wait(job, vm, lambda m: m.stopped, timeout, what)
+        job.log(f"{vm.name} is {m.state}")
+
+    async def shutdown(self, job: Job, vm: VirtualMachine) -> None:
+        if vm.options["shutdown"] == "poweroff":
+            job.log("Its settings shut it down by powering it off")
+            await self._stop(job, vm, "poweroff", POWEROFF_TIMEOUT)
+        else:
+            await self._stop(job, vm, "shutdown", vm.options["shutdown_timeout"])
+
+    async def poweroff(self, job: Job, vm: VirtualMachine) -> None:
+        await self._stop(job, vm, "poweroff", POWEROFF_TIMEOUT)

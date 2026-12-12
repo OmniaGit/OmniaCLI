@@ -31,6 +31,27 @@ as they are, without actions, until it is back.</p>
   </table>
   </div>
 </div>
+<h2 style="margin-top: 24px">Types of virtual machine</h2>
+<p class="muted">A type of virtual machine (Virtual machines page) is a plugin too, of a contract of its own: entry point
+group <span class="mono">{{ vm_group }}</span>, VM type API <span class="mono">{{ vm_api_version }}</span>.</p>
+<div class="panel">
+  <div class="scroll">
+  <table>
+    <tr><th>Type</th><th>Name</th><th>State</th><th>From</th><th>Machines</th></tr>
+    {% for info in vm_found %}
+    <tr>
+      <td class="mono">{{ info.name }}</td>
+      <td>{{ info.plugin.label if info.plugin else "" }}</td>
+      <td>{% if info.plugin %}<span class="badge active">Loaded</span>{% if info.plugin.available() %}<br><span class="muted">not usable here: {{ info.plugin.available() }}</span>{% endif %}{% else %}<span class="badge draft">Disabled</span><br><span class="error">{{ info.error }}</span>{% endif %}</td>
+      <td>{{ info.source }}{% if info.version %} <span class="mono">{{ info.version }}</span>{% endif %}<br><span class="muted mono">{{ info.target }}</span></td>
+      <td>{{ vm_count.get(info.name, 0) }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="muted">No types.</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+</div>
 <h2 style="margin-top: 24px">Published for download</h2>
 <p class="muted">The plugins listed by <span class="mono">{{ source.index }}</span>, believed only when their signed manifest verifies with
 <span class="mono">plugins.public_key</span> of the main configuration{% if not source.public_key %} (<strong>not set</strong>: nothing can be installed){% endif %}.

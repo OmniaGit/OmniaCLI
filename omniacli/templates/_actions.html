@@ -3,6 +3,7 @@
    at once, a button that opens the plugin's own dialog, or a button that
    opens the core's dialog of the action's params. -#}
 {% from "_icons.html" import icon %}
+{% from "_field.html" import field_input %}
 {% macro action_button(b, off) %}
 {% set a = b.action %}
 {% if a.dialog %}
@@ -18,17 +19,7 @@
     <div class="form-grid">
     {% for f in a.params %}
       <label for="{{ b.dom_id }}-{{ f.key }}">{{ f.label }}</label>
-      {% if f.kind == "checkbox" %}
-      <input type="checkbox" id="{{ b.dom_id }}-{{ f.key }}" name="{{ f.key }}" {% if f.default %}checked{% endif %} {% if f.help %}title="{{ f.help }}"{% endif %}>
-      {% elif f.kind == "select" %}
-      <select id="{{ b.dom_id }}-{{ f.key }}" name="{{ f.key }}">
-        {% for value, label in f.choices %}<option value="{{ value }}" {% if value == f.default %}selected{% endif %}>{{ label }}</option>{% endfor %}
-      </select>
-      {% else %}
-      <input type="{{ 'number' if f.kind == 'number' else 'text' }}" id="{{ b.dom_id }}-{{ f.key }}" name="{{ f.key }}"
-             {% if f.kind == "path" %}class="mono"{% endif %} {% if f.required %}required{% endif %}
-             value="{{ f.default if f.default is not none else '' }}" placeholder="{{ f.placeholder }}" {% if f.help %}title="{{ f.help }}"{% endif %}>
-      {% endif %}
+      {{ field_input(f, b.dom_id ~ "-" ~ f.key) }}
     {% endfor %}
     </div>
     <div class="actions">

@@ -6,8 +6,82 @@
 {% endblock %}
 {% block content %}
 {% from "_list.html" import list_search, item %}
+{% from "_power.html" import power_buttons %}
+{% from "_field.html" import field_input %}
 {% include "_list.html" %}
 <h1>Virtual machines</h1>
+<p class="muted">The machines OmniaCLI starts, shuts down and restarts, each time as a job: a VirtualBox VM of this computer
+(more types come with plugins). Each may name a <strong>backup</strong> machine, here or on a linked OmniaCLI, for the
+jobs this one cannot take. They are kept in <span class="mono">{{ machines_file }}</span>; taking one off the list
+leaves the VM as it is.</p>
+<div id="vm-error" class="banner" {% if not vm_error and not vm_problems %}hidden{% endif %}>{{ vm_error }}{% for p in vm_problems %}{{ p }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
+
+<div class="panel">
+  <div class="scroll">
+  {{ list_search("machines", "Search machine, type, state, backup…", "") }}
+  <table data-list="machines">
+    <thead><tr><th>Machine</th><th>State</th><th>Type</th><th>Backup</th><th></th></tr></thead>
+    {% for m in machines %}
+    <tr {{ item(m.name ~ " " ~ m.label ~ " " ~ m.type_label ~ " " ~ m.state ~ " " ~ m.describe ~ " " ~ m.backup_text) }}
+        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "type": m.type, "backup": m.backup, "values": m.settings} | tojson }}'>
+      <td><strong>{{ m.name }}</strong>{% if m.label %}<br><span class="muted">{{ m.label }}</span>{% endif %}</td>
+      <td>{% if m.error %}<span class="error">{{ m.error }}</span>
+        {% else %}<span class="status {{ 'success' if m.ready else ('running' if m.state in ('running', 'starting', 'stopping', 'paused') else '') }}">{{ m.state }}</span>
+        {% if m.detail %}<br><span class="muted">{{ m.detail }}</span>{% endif %}{% if m.busy %}<br><span class="muted">a job is running on it</span>{% endif %}{% endif %}</td>
+      <td>{{ m.type_label }}{% if m.describe %}<br><span class="muted">{{ m.describe }}</span>{% endif %}</td>
+      <td>{% if m.backup %}{{ m.backup.vm }}{% if m.backup.link %}<br><span class="muted">on <a href="/links/{{ m.backup.link | urlencode }}/">{{ m.backup.link }}</a></span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td><div class="actions" style="margin: 0">
+        {% if not m.error %}{{ power_buttons(m.state, m.can_poweroff) }}{% endif %}
+        <button type="button" data-edit>Change</button>
+        <button type="button" data-delete title="Take it off OmniaCLI's list: the VM itself is not touched">Remove</button>
+      </div><span class="result muted"></span></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="muted">No virtual machine yet{% if vbox %}: <strong>Add as machine</strong> on a VirtualBox VM below, or <strong>Add a machine</strong>{% endif %}.</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+  <div class="actions"><button type="button" id="machine-add">Add a machine</button></div>
+</div>
+
+<dialog id="machine-dialog">
+  <form method="dialog" id="machine-form">
+    <h2 id="machine-title">Virtual machine</h2>
+    <div class="form-grid">
+      <label for="machine-name">Name</label>
+      <div><input type="text" id="machine-name" class="mono" maxlength="63" required placeholder="build-windows">
+        <span class="muted">letters, digits and . _ -</span></div>
+      <label for="machine-label">Description</label>
+      <div><input type="text" id="machine-label" maxlength="200"></div>
+      <label for="machine-type">Type</label>
+      <div><select id="machine-type">{% for t in vm_types %}<option value="{{ t.name }}" {% if t.why %}disabled{% endif %}>{{ t.label }}{% if t.why %} ({{ t.why }}){% endif %}</option>{% endfor %}</select></div>
+    </div>
+    {% for t in vm_types %}
+    <div class="form-grid" data-type-fields="{{ t.name }}" hidden>
+      {% for f in t.fields %}
+      <label for="mf-{{ t.name }}-{{ f.key }}">{{ f.label }}</label>
+      <div>{{ field_input(f, "mf-" ~ t.name ~ "-" ~ f.key) }}{% if f.help %} <span class="muted">{{ f.help }}</span>{% endif %}</div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+    <div class="form-grid">
+      <label for="machine-backup-link">Backup on</label>
+      <div><select id="machine-backup-link"><option value="">this OmniaCLI</option>{% for l in links %}<option value="{{ l }}">link {{ l }}</option>{% endfor %}</select></div>
+      <label for="machine-backup-vm">Backup machine</label>
+      <div><input type="text" id="machine-backup-vm" class="mono" list="machine-names" placeholder="none">
+        <span class="muted">the machine a job goes to when this one is busy or does not answer (later step)</span>
+        <datalist id="machine-names">{% for m in machines %}<option value="{{ m.name }}">{% endfor %}</datalist></div>
+    </div>
+    <p class="error" id="machine-error"></p>
+    <div class="actions">
+      <button type="submit" value="save">Save</button>
+      <button type="button" id="machine-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+{% if vbox %}
+<h2 style="margin-top: 24px">VirtualBox VMs of this computer</h2>
 <p class="muted">The VirtualBox machines of OmniaCLI's user on this machine. A VM you prepared (OmniaCLI installed in it,
 Guest Additions, a host-only adapter, a VDI disk with root as its last partition: <span class="mono">docs/vms.md</span>)
 is marked as a <strong>template</strong>; a new VM is a copy of it, with the disk, CPUs and memory you ask, its own
@@ -41,7 +115,7 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
   <div class="scroll">
   {{ list_search("vms", "Search VM, state, system, template, link…", request.query_params.get("q", "")) }}
   <table data-list="vms">
-    <thead><tr><th>VM</th><th>State</th><th>System</th><th>CPUs · memory</th><th>Role</th><th></th></tr></thead>
+    <thead><tr><th>VM</th><th>State</th><th>System</th><th>CPUs · memory</th><th>Role</th><th>Machine</th><th></th></tr></thead>
     {% for vm in vms %}
     <tr {{ item(vm.name ~ " " ~ vm.state ~ " " ~ vm.ostype ~ (" template " ~ (vm.template.label or "") if vm.template is not none else "") ~ (" " ~ vm.link if vm.link else "")) }}
         data-vm="{{ vm.uuid }}" data-name="{{ vm.name }}">
@@ -52,17 +126,16 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
       <td>{% if vm.template is not none %}<strong>template</strong>{% if vm.template.label %}<br><span class="muted">{{ vm.template.label }}</span>{% endif %}
         {% elif vm.managed is not none %}made from {{ vm.managed.template }}{% if vm.link %}<br>link <a href="/links/{{ vm.link }}/">{{ vm.link }}</a>{% else %}<br><span class="muted">its link is gone</span>{% endif %}
         {% else %}<span class="muted">—</span>{% endif %}</td>
+      <td>{% if vm.machines %}{{ vm.machines | join(", ") }}{% else %}<button type="button" data-add-machine>Add as machine</button>{% endif %}</td>
       <td><div class="actions" style="margin: 0">
-        {% if vm.state in ("poweroff", "aborted", "saved") %}<button type="button" data-do="start">Start</button>{% endif %}
-        {% if vm.state in ("running", "paused") %}<button type="button" data-do="shutdown" title="The power button: the system shuts down by itself">Shut down</button>
-        <button type="button" class="danger" data-do="poweroff" title="As pulling the plug: unsaved data in the VM is lost">Power off</button>{% endif %}
+        {{ power_buttons("stopped" if vm.state in ("poweroff", "aborted", "saved") else vm.state, can_restart=false) }}
         {% if vm.template is none and vm.managed is none %}<button type="button" data-template-set {% if vm.state not in ("poweroff", "aborted") %}disabled title="Shut it down first"{% endif %}>Make template</button>{% endif %}
         {% if vm.template is not none %}<button type="button" data-template-set>Change</button><button type="button" data-template-unset>Not a template</button>{% endif %}
         {% if vm.password %}<button type="button" data-password>Root password</button>{% endif %}
       </div><span class="result muted"></span></td>
     </tr>
     {% else %}
-    <tr><td colspan="6" class="muted">No VM for this user.</td></tr>
+    <tr><td colspan="7" class="muted">No VM for this user.</td></tr>
     {% endfor %}
   </table>
   </div>
@@ -86,7 +159,92 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
     </div>
   </form>
 </dialog>
+{% endif %}
 
+<script>
+// the virtual machines: their power buttons start a job; the form adds or changes one
+(function () {
+  const errorBox = document.getElementById("vm-error");
+  async function post(url, body, box) {
+    box = box || errorBox;
+    box.hidden = true;
+    const resp = await fetch("{{ prefix }}/api/virtual-machines/" + url, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { box.textContent = data.error || data.detail || ("Error " + resp.status); box.hidden = false; return null; }
+    return data;
+  }
+  const dialog = document.getElementById("machine-dialog"), dialogError = document.getElementById("machine-error");
+  const typeSelect = document.getElementById("machine-type");
+  const groups = () => document.querySelectorAll("[data-type-fields]");
+  const showType = () => { for (const g of groups()) g.hidden = g.dataset.typeFields !== typeSelect.value; };
+  typeSelect.onchange = showType;
+  let original = "";
+  // model: {name, label, type, backup, values}; values: the type's keys
+  function open(model) {
+    original = model.original || "";
+    document.getElementById("machine-title").textContent = original ? `Machine ${original}` : "New virtual machine";
+    document.getElementById("machine-name").value = model.name || "";
+    document.getElementById("machine-label").value = model.label || "";
+    if (model.type) typeSelect.value = model.type;
+    if (!typeSelect.value || typeSelect.selectedOptions[0].disabled) {
+      const usable = [...typeSelect.options].find((o) => !o.disabled);
+      if (usable) typeSelect.value = usable.value;
+    }
+    showType();
+    for (const g of groups()) {
+      for (const input of g.querySelectorAll("[data-k]")) {
+        const value = (model.values || {})[input.dataset.k];
+        if (value === undefined) { input.type === "checkbox" ? (input.checked = input.defaultChecked) : (input.value = input.defaultValue || (input.tagName === "SELECT" ? input.options[0].value : "")); continue; }
+        if (input.type === "checkbox") input.checked = !!value; else input.value = value;
+      }
+    }
+    document.getElementById("machine-backup-link").value = (model.backup || {}).link || "";
+    document.getElementById("machine-backup-vm").value = (model.backup || {}).vm || "";
+    dialogError.textContent = "";
+    dialog.showModal();
+  }
+  document.getElementById("machine-cancel").onclick = () => dialog.close();
+  document.getElementById("machine-add").onclick = () => open({});
+  for (const button of document.querySelectorAll("[data-add-machine]")) {
+    button.onclick = () => {
+      const name = button.closest("tr").dataset.name;
+      open({name: name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, ""), type: "vbox_linux", values: {vm: name}});
+    };
+  }
+  document.getElementById("machine-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = {};
+    const group = document.querySelector(`[data-type-fields="${CSS.escape(typeSelect.value)}"]`);
+    for (const input of group ? group.querySelectorAll("[data-k]") : []) {
+      values[input.dataset.k] = input.type === "checkbox" ? input.checked : input.value.trim();
+    }
+    const data = await post("save", {original, name: document.getElementById("machine-name").value.trim(),
+      label: document.getElementById("machine-label").value, type: typeSelect.value, values,
+      backup_vm: document.getElementById("machine-backup-vm").value.trim(),
+      backup_link: document.getElementById("machine-backup-link").value}, dialogError);
+    if (data) location.reload();
+  });
+  for (const row of document.querySelectorAll("tr[data-machine]")) {
+    const name = row.dataset.machine, url = encodeURIComponent(name);
+    for (const button of row.querySelectorAll("[data-do]")) {
+      button.onclick = async () => {
+        const how = button.dataset.do;
+        if (how === "poweroff" && !confirm(`Power off ${name}? As pulling the plug: what it did not save is lost.`)) return;
+        button.disabled = true;
+        const data = await post(`${url}/${how}`);
+        if (data) location.href = "{{ prefix }}/jobs/" + data.job; else button.disabled = false;
+      };
+    }
+    row.querySelector("[data-edit]").onclick = () => open({...JSON.parse(row.dataset.values), original: name});
+    row.querySelector("[data-delete]").onclick = async () => {
+      if (!confirm(`Take ${name} off OmniaCLI's list? The VM itself is not touched.`)) return;
+      if (await post(`${url}/delete`)) location.reload();
+    };
+  }
+})();
+</script>
+{% if vbox %}
 <script>
 (function () {
   const errorBox = document.getElementById("error");
@@ -153,8 +311,9 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
   };
 })();
 </script>
+{% endif %}
 <script>
   // the lists' search (_list.html)
-  OmniaList.attach(document.querySelector('[data-list="vms"]'));
+  for (const list of document.querySelectorAll('[data-list="machines"], [data-list="vms"]')) OmniaList.attach(list);
 </script>
 {% endblock %}

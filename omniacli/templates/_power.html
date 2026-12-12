@@ -1,0 +1,12 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The power buttons of a machine, the same in every row that has them (a
+   virtual machine, a VirtualBox VM): Start while it is stopped, Shut down
+   (the power button), Restart and Power off (as pulling the plug) while it
+   runs. state: one of plugin_api.VM_STATES; each button carries
+   data-do="start|shutdown|restart|poweroff" for the page's script. -#}
+{% macro power_buttons(state, can_poweroff=true, can_restart=true, off="") %}
+{% if state == "stopped" %}<button type="button" data-do="start" {{ off }}>Start</button>{% endif %}
+{% if state in ("running", "paused") %}<button type="button" data-do="shutdown" title="The power button: the system shuts down by itself" {{ off }}>Shut down</button>
+{% if can_restart %}<button type="button" data-do="restart" title="Shut down, then start again" {{ off }}>Restart</button>{% endif %}
+{% if can_poweroff %}<button type="button" class="danger" data-do="poweroff" title="As pulling the plug: unsaved data in the machine is lost" {{ off }}>Power off</button>{% endif %}{% endif %}
+{% endmacro %}

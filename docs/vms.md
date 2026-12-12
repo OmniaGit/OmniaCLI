@@ -92,6 +92,55 @@ decimal), so the folder is made with `/bin/mkdir -m 700` in the guest; and
 `copyto --target-directory <folder>` refuses a folder that exists unless the
 name ends with `/`.
 
+## Virtual machines as objects
+
+Above the VirtualBox list, the page lists the **virtual machines** of
+OmniaCLI: machines it starts, shuts down, restarts and powers off, each time
+as a job (its log on the Jobs page, its Stop). Later steps run commands on
+them (install a program, run a script that is in the machine), send a job to
+a machine's backup when the machine is busy or does not answer, and let a
+build script ask OmniaCLI for those jobs (`omniacli machine run … --wait`).
+
+They are kept in `virtual_machines.yaml`, next to the servers file, one
+mapping per machine. The core reads `type`, `label` and `backup`; the type
+reads the rest:
+
+```yaml
+build-windows:
+  type: vbox_linux
+  label: The build VM
+  backup: {vm: build-windows-2}             # or {link: office, vm: build}
+  vm: OdooPLM 2.12 Compile                  # VirtualBox VM, name or UUID
+  shutdown: poweroff                        # acpi (default) or poweroff
+  shutdown_timeout: 300                     # seconds, 10 to 3600
+```
+
+- **The type is a plugin** (`plugin_api.VmType`, entry point group
+  `omniacli.vm_types`, its own contract version `VM_TYPE_API`): a package may
+  add types, as it adds types of server. The Plugins page lists them, with
+  why one cannot be used on this computer. A machine whose type is missing,
+  or whose settings its type refuses, stays in the file with the reason and
+  offers no action.
+- **`vbox_linux`** (built in): a VirtualBox VM of OmniaCLI's user. Start: the
+  VM started without a window (or resumed when paused); the job ends when
+  its Guest Additions report the service that `guestcontrol` needs
+  (`showvminfo` `GuestAdditionsRunLevel` 2 or more; *verified* reading it:
+  3 on running Windows 11 VMs, none on a stopped one, VirtualBox 7.0.26;
+  that 2 is the level of the service is VirtualBox's documentation, *not
+  verified* on a VM booting), at most 300 s, or it fails with the reason
+  while the VM keeps running. Shut down: the power button, then a wait until
+  it is stopped (`shutdown_timeout`), or a power off when `shutdown:
+  poweroff` (for a VM that does not answer the power button). Restart: shut
+  down, then start. Its jobs also hold the key `vms/<VM>` of the VirtualBox
+  list's jobs (a VM made from a template), so the two never run at once on
+  the same VM.
+- **Backup**: a machine of this OmniaCLI, or of a linked one (`link`). The
+  page checks that the machine or the link exists; renaming a machine
+  renames it in the backups that name it, and a machine that is another's
+  backup is not removed. Not used by any job yet.
+- **Remove** takes the machine off the list only: the VM is not touched.
+- Admins only, as the rest of the page.
+
 ## Not done yet
 
 - The VM's row on the Dashboard (its state, start and shut down there): today

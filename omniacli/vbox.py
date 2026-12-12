@@ -164,6 +164,10 @@ class Machine:
     nics: dict[int, tuple[str, str]] = field(default_factory=dict)
     template: dict | None = None
     managed: dict | None = None
+    # how far its Guest Additions are up: 0 none or not yet, 1 the kernel
+    # module, 2 the service guestcontrol needs, 3 the desktop's (seen 3 on a
+    # running Windows 11 VM, VirtualBox 7.0.26; a stopped VM has no value)
+    guest_level: int = 0
 
     @property
     def stopped(self) -> bool:
@@ -208,7 +212,8 @@ def machine_from_info(info: dict[str, str], template: str | None, managed: str |
     return Machine(uuid=info.get("UUID", ""), name=info.get("name", ""), state=info.get("VMState", ""),
                    ostype=info.get("ostype", ""), cpus=number("cpus"), memory_mb=number("memory"),
                    folder=str(Path(cfg).parent) if cfg else "", disk=disk, nics=nics,
-                   template=_mark(template), managed=_mark(managed))
+                   template=_mark(template), managed=_mark(managed),
+                   guest_level=number("GuestAdditionsRunLevel"))
 
 
 async def extradata(vm: str, key: str) -> str | None:
@@ -229,6 +234,17 @@ async def set_extradata(vm: str, key: str, value: dict | None) -> None:
 async def machine(vm: str) -> Machine:
     info = parse_machine_readable(await vbox("showvminfo", vm, "--machinereadable"))
     return machine_from_info(info, await extradata(vm, TEMPLATE_KEY), await extradata(vm, VM_KEY))
+
+
+async def start_vm(m: Machine) -> None:
+    """Started without a window."""
+    await vbox("startvm", m.uuid, "--type", "headless")
+
+
+async def stop_vm(m: Machine, how: str) -> None:
+    """how: shutdown (the power button: the guest shuts down by itself) or
+    poweroff (the plug pulled out)."""
+    await vbox("controlvm", m.uuid, "acpipowerbutton" if how == "shutdown" else "poweroff")
 
 
 async def machines() -> list[Machine]:

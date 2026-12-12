@@ -37,8 +37,8 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
 from . import (backupchoices, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
-               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, workspacehelper,
-               workspaceops)
+               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines,
+               workspacehelper, workspaceops)
 from .accesslog import AccessLog
 from .diskhistory import DiskHistory, DiskRecorder
 from .auth import ROLES as ACCESS_ROLES
@@ -94,7 +94,8 @@ from .config import (
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
 from .jobs import JobFailed, JobManager, filter_jobs
-from .plugin_api import ENTRY_POINT_GROUP, PLUGIN_API, ActionRefused, Host, restore_fetched
+from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
+                         VmState, restore_fetched)
 from .pullcrypto import new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .logtail import read_since
@@ -132,8 +133,9 @@ def _page_context(request: Request) -> dict:
         "version": _version(),
         # the instances operated through a relay (consumer.py), in the menu
         "puller_connections": sorted(settings.connections) if settings else [],
-        # VirtualBox on this machine: the Virtual machines page (vbox.py)
-        "virtual_machines": vbox.available(),
+        # a type of virtual machine usable here (VirtualBox...): the Virtual
+        # machines page (virtualmachines.py, vbox.py)
+        "virtual_machines": _vm_page_offered(),
     }
 
 
@@ -256,6 +258,10 @@ def _field_value(field, raw):
     if field.kind == "select" and text and text not in [str(value) for value, _ in field.choices]:
         raise ActionRefused(f"{field.label}: {text!r} is not one of the choices")
     return text
+
+
+def _vm_page_offered() -> bool:
+    return any(t.available() is None for t in plugins.vm_types().plugins.values())
 
 
 def _field_dict(field) -> dict:
@@ -3448,9 +3454,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         for srv in settings.servers.values():
             count[srv.type] = count.get(srv.type, 0) + 1
         missing = [srv for srv in settings.servers.values() if srv.missing_plugin]
+        # the types of virtual machine, and how many machines each has
+        vm_count = {}
+        try:
+            for vm in virtualmachines.load(settings.virtual_machines_file, plugins.vm_types().plugins).values():
+                vm_count[vm.type] = vm_count.get(vm.type, 0) + 1
+        except ConfigError:
+            pass
         return _TEMPLATES.TemplateResponse(
             request, "plugins.html",
             {"found": found, "count": count, "missing": missing, "api_version": PLUGIN_API,
+             "vm_found": plugins.vm_types().found, "vm_count": vm_count, "vm_api_version": VM_TYPE_API,
+             "vm_group": VM_ENTRY_POINT_GROUP,
              "group": ENTRY_POINT_GROUP, "route_errors": route_errors,
              "source": settings.plugin_source,
              "sudoers": pluginstore.sudoers_line(pwd.getpwuid(os.getuid()).pw_name),
@@ -3864,26 +3879,185 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except vbox.VBoxError as exc:
             raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
 
+    def vm_types() -> dict:
+        return plugins.vm_types().plugins
+
+    def virtual_machines() -> dict[str, "virtualmachines.VirtualMachine"]:
+        try:
+            return virtualmachines.load(settings.virtual_machines_file, vm_types())
+        except ConfigError as exc:
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
+
+    async def vm_row(vm: "virtualmachines.VirtualMachine") -> dict:
+        """A machine as its row shows it: its state read now."""
+        vm_type = vm_types().get(vm.type)
+        row = {"name": vm.name, "type": vm.type, "type_label": vm_type.label if vm_type else vm.type,
+               "label": vm.label, "backup": vm.backup.to_dict() if vm.backup else None,
+               "backup_text": str(vm.backup) if vm.backup else "", "error": vm.error,
+               "describe": "", "state": "unknown", "detail": "", "ready": False,
+               "can_poweroff": bool(vm_type and vm_type.can_poweroff), "busy": jobs.is_busy(vm.key),
+               "settings": virtualmachines.to_dict(vm, vm_type)}
+        if vm.error:
+            return row
+        why = vm_type.available()
+        row["describe"] = vm_type.describe(vm)
+        if why:
+            row.update(state="unknown", detail=why)
+            return row
+        try:
+            now = await vm_type.state(vm)
+        except Exception as exc:  # noqa: BLE001 - a type's bug must not break the page
+            now = VmState("unknown", f"{type(exc).__name__}: {exc}")
+        row.update(state=now.state, detail=now.detail, ready=now.ready)
+        return row
+
     @app.get("/vms", dependencies=[Depends(admin)])
     async def vms_page(request: Request):
-        vbox_needed()
-        error, found = "", []
+        if not _vm_page_offered() and not settings.virtual_machines_file.exists():
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No type of virtual machine can be used here")
+        error, found, vm_error = "", [], ""
         try:
-            found = await vbox.machines()
-        except vbox.VBoxError as exc:
-            error = str(exc)
-        known = vm_passwords()
+            vms = virtualmachines.load(settings.virtual_machines_file, vm_types())
+        except ConfigError as exc:
+            vms, vm_error = {}, str(exc)
+        machines = list(await asyncio.gather(*(vm_row(vm) for vm in vms.values())))
+        problems = virtualmachines.check_backups(vms, set(settings.link_targets))
+        by_vbox = {}
+        for vm in vms.values():
+            if vm.type == "vbox_linux" and not vm.error:
+                by_vbox.setdefault(vm.options["vm"], []).append(vm.name)
         rows = []
-        for m in found:
-            row = m.to_dict()
-            row["password"] = m.uuid in known
-            # a VM made here: its link, if it still exists
-            link = (m.managed or {}).get("link")
-            row["link"] = link if link in settings.link_targets else ""
-            rows.append(row)
+        if vbox.available():
+            try:
+                found = await vbox.machines()
+            except vbox.VBoxError as exc:
+                error = str(exc)
+            known = vm_passwords()
+            for m in found:
+                row = m.to_dict()
+                row["password"] = m.uuid in known
+                # a VM made here: its link, if it still exists
+                link = (m.managed or {}).get("link")
+                row["link"] = link if link in settings.link_targets else ""
+                row["machines"] = by_vbox.get(m.name, []) + by_vbox.get(m.uuid, [])
+                rows.append(row)
+        types = [{"name": n, "label": t.label, "why": t.available(), "fields": t.fields()}
+                 for n, t in sorted(vm_types().items())]
         return _TEMPLATES.TemplateResponse(request, "vms.html", {
             "vms": rows, "error": error, "templates": [r for r in rows if r["template"] is not None],
-            "passwords_file": settings.vm_passwords_file})
+            "passwords_file": settings.vm_passwords_file, "vbox": vbox.available(),
+            "machines": machines, "vm_error": vm_error, "vm_problems": problems, "vm_types": types,
+            "links": sorted(settings.link_targets), "machines_file": settings.virtual_machines_file})
+
+    # --- virtual machines (virtualmachines.py, docs/vms.md) ----------------
+
+    vms_lock = asyncio.Lock()
+
+    def a_machine(name: str) -> "virtualmachines.VirtualMachine":
+        vm = virtual_machines().get(name)
+        if vm is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No virtual machine {name}")
+        return vm
+
+    @app.get("/api/virtual-machines", dependencies=[Depends(admin)])
+    async def vm_list():
+        vms = virtual_machines()
+        return {"machines": list(await asyncio.gather(*(vm_row(vm) for vm in vms.values()))),
+                "problems": virtualmachines.check_backups(vms, set(settings.link_targets))}
+
+    @app.post("/api/virtual-machines/save", dependencies=[Depends(admin)])
+    async def vm_save(payload: dict = Body(...)):
+        """Add a machine, or change one (original: its name before)."""
+        original = str(payload.get("original") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        data = {k: v for k, v in (payload.get("values") or {}).items() if k not in virtualmachines.CORE_KEYS}
+        data["type"] = str(payload.get("type") or "").strip()
+        label = str(payload.get("label") or "").strip()[:200]
+        if label:
+            data["label"] = label
+        backup_vm = str(payload.get("backup_vm") or "").strip()
+        if backup_vm:
+            data["backup"] = {"vm": backup_vm, **({"link": str(payload["backup_link"]).strip()}
+                                                 if str(payload.get("backup_link") or "").strip() else {})}
+        types = vm_types()
+        async with vms_lock:
+            vms = virtual_machines()
+            if original and original not in vms:
+                return refuse(f"No virtual machine {original}", status.HTTP_404_NOT_FOUND)
+            if name != original and name in vms:
+                return refuse(f"A virtual machine named {name} already exists")
+            if original and jobs.is_busy(vms[original].key):
+                return refuse(f"A job is running on {original}: change it when it ends")
+            if data["type"] not in types:
+                return refuse(f"No type {data['type'] or '(none)'} of virtual machine is loaded")
+            try:
+                vm = virtualmachines.parse_machine(name, data, types)
+            except ConfigError as exc:
+                return refuse(str(exc))
+            if vm.error:
+                return refuse(vm.error)
+            if vm.backup and vm.backup.link and vm.backup.link not in settings.link_targets:
+                return refuse(f"No link {vm.backup.link}")
+            if vm.backup and not vm.backup.link and vm.backup.vm not in vms and vm.backup.vm != original:
+                return refuse(f"The backup {vm.backup.vm} is no virtual machine of this OmniaCLI")
+            if vm.backup and not vm.backup.link and vm.backup.vm == original:
+                return refuse("A machine cannot be its own backup")
+            if original and original != name:
+                del vms[original]
+                # the machines whose backup it was follow the new name
+                for other in vms.values():
+                    if other.backup and not other.backup.link and other.backup.vm == original:
+                        other.backup.vm = name
+                        other.data["backup"] = other.backup.to_dict()
+            vms[name] = vm
+            try:
+                await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, types)
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.virtual_machines_file}: {exc}", 500)
+        return {"ok": True}
+
+    @app.post("/api/virtual-machines/{name}/delete", dependencies=[Depends(admin)])
+    async def vm_delete(name: str):
+        """The machine taken off OmniaCLI's list: the VM itself is not touched."""
+        async with vms_lock:
+            vms = virtual_machines()
+            vm = vms.get(name)
+            if vm is None:
+                return refuse(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
+            if jobs.is_busy(vm.key):
+                return refuse(f"A job is running on {name}")
+            backing = sorted(o.name for o in vms.values() if o.backup and not o.backup.link and o.backup.vm == name)
+            if backing:
+                return refuse(f"{name} is the backup of {', '.join(backing)}: change them first")
+            del vms[name]
+            try:
+                await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.virtual_machines_file}: {exc}", 500)
+        return {"ok": True}
+
+    _VM_ACTIONS = {"start": "Start", "shutdown": "Shut down", "restart": "Restart", "poweroff": "Power off"}
+
+    @app.post("/api/virtual-machines/{name}/{what}")
+    async def vm_action(name: str, what: str, me: Principal = Depends(admin)):
+        """Start, shut down, restart or power off a machine: a job of it."""
+        if what not in _VM_ACTIONS:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No action {what}")
+        vm = a_machine(name)
+        if vm.error:
+            return refuse(f"{name}: {vm.error}")
+        vm_type = vm_types()[vm.type]
+        why = vm_type.available()
+        if why:
+            return refuse(f"{name}: {why}")
+        if what == "poweroff" and not vm_type.can_poweroff:
+            return refuse(f"A machine of type {vm.type} cannot be powered off")
+
+        async def action(job):
+            await getattr(vm_type, what)(job, vm)
+
+        job = jobs.submit(f"{_VM_ACTIONS[what]} {name}", [vm.key, *vm_type.lock_keys(vm)], f"manual: {me}", action)
+        return {"job": job.id}
 
     @app.post("/api/vms/{vm}/start", dependencies=[Depends(admin)])
     async def vm_start(vm: str):
@@ -3891,7 +4065,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if not m.stopped:
             return refuse(f"{m.name} is {m.state}")
         try:
-            await vbox.vbox("startvm", m.uuid, "--type", "headless")
+            await vbox.start_vm(m)
         except vbox.VBoxError as exc:
             return refuse(str(exc))
         return {"ok": True}
@@ -3911,7 +4085,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if m.state not in ("running", "paused"):
             return refuse(f"{m.name} is {m.state}")
         try:
-            await vbox.vbox("controlvm", m.uuid, "acpipowerbutton" if how == "shutdown" else "poweroff")
+            await vbox.stop_vm(m, how)
         except vbox.VBoxError as exc:
             return refuse(str(exc))
         return {"ok": True}

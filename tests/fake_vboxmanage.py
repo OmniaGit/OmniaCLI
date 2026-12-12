@@ -61,6 +61,9 @@ def info(vm: dict) -> str:
         lines.append(f'nic{n}="{nic[0] if nic else "none"}"')
         if nic:
             lines.append(f'macaddress{n}="{nic[1]}"')
+    if vm["state"] == "running" and vm.get("booted"):
+        # as VirtualBox 7.0.26 shows it for a running VM with Guest Additions
+        lines.append(f'GuestAdditionsRunLevel={vm.get("guest_level", 2)}')
     return "\n".join(lines)
 
 
@@ -172,8 +175,14 @@ elif command == "startvm":
     print(f'VM "{vm["name"]}" has been successfully started.')
 elif command == "controlvm":
     vm = find(args[1])
-    if args[2] in ("acpipowerbutton", "poweroff"):
+    if vm["state"] not in ("running", "paused"):
+        fail(f"Machine '{vm['name']}' is not currently running")
+    if args[2] == "acpipowerbutton" and vm.get("ignores_acpi"):
+        pass
+    elif args[2] in ("acpipowerbutton", "poweroff"):
         vm.update(state="poweroff", booted=False)
+    elif args[2] == "resume":
+        vm.update(state="running")
 elif command == "guestcontrol":
     vm, sub = find(args[1]), args[2]
     if sub == "run":

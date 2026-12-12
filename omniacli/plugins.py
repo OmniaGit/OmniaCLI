@@ -16,7 +16,8 @@ import logging
 import re
 from dataclasses import dataclass, field
 
-from .plugin_api import ENTRY_POINT_GROUP, ServicePlugin, contract_problems, parts_problems
+from .plugin_api import (ENTRY_POINT_GROUP, VM_ENTRY_POINT_GROUP, ServicePlugin, VmType, contract_problems,
+                         parts_problems, vm_parts_problems, vm_type_problems)
 
 _logger = logging.getLogger(__name__)
 
@@ -26,6 +27,8 @@ DEFAULT_TYPE = "odoo"
 # and a service, nothing else: what an install without plugins has), Odoo,
 # and Odoo in Docker Compose
 BUILTIN = ("omniacli.generic:GenericPlugin", "omniacli.odoo:OdooPlugin", "omniacli.docker:DockerPlugin")
+# the types of virtual machine inside the omniacli package (virtualmachines.py)
+VM_BUILTIN = ("omniacli.vboxtype:VBoxLinux",)
 PLUGIN_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
@@ -37,7 +40,7 @@ class PluginInfo:
     target: str  # module:class
     source: str  # "built-in" or the distribution that declares it
     version: str = ""
-    plugin: ServicePlugin | None = None
+    plugin: ServicePlugin | VmType | None = None
     error: str | None = None
 
 
@@ -46,10 +49,10 @@ class Registry:
     found: list[PluginInfo] = field(default_factory=list)
 
     @property
-    def plugins(self) -> dict[str, ServicePlugin]:
+    def plugins(self) -> dict:
         return {i.name: i.plugin for i in self.found if i.plugin is not None}
 
-    def get(self, name: str) -> ServicePlugin | None:
+    def get(self, name: str):
         return self.plugins.get(name)
 
     def why_missing(self, name: str) -> str:
@@ -68,9 +71,10 @@ def _load_target(target: str):
     return obj
 
 
-def _check(info: PluginInfo, cls, taken: set[str]) -> None:
-    """Make the plugin of info from cls, or set info.error."""
-    problems = contract_problems(cls)
+def _check(info: PluginInfo, cls, taken: set[str], contract=contract_problems, parts=parts_problems) -> None:
+    """Make the plugin of info from cls, or set info.error; contract and
+    parts: the checks of its kind (a service plugin's, a VM type's)."""
+    problems = contract(cls)
     if not problems:
         name = getattr(cls, "name", "")
         if not isinstance(name, str) or not PLUGIN_NAME.fullmatch(name):
@@ -84,7 +88,7 @@ def _check(info: PluginInfo, cls, taken: set[str]) -> None:
     if not problems:
         try:
             plugin = cls()
-            problems = parts_problems(plugin) + [str(p) for p in plugin.self_test()]
+            problems = parts(plugin) + [str(p) for p in plugin.self_test()]
         except Exception as exc:  # noqa: BLE001 - a plugin must not stop OmniaCLI
             problems = [f"{type(exc).__name__}: {exc}"]
     if problems:
@@ -102,9 +106,11 @@ def _own_version() -> str:
         return ""
 
 
-def load(builtin=BUILTIN, entry_points=None) -> Registry:
+def load(builtin=BUILTIN, entry_points=None, group=ENTRY_POINT_GROUP,
+         contract=contract_problems, parts=parts_problems) -> Registry:
     """The built-in plugins, then those of the installed packages
-    (entry_points: what importlib.metadata.entry_points gives, for the tests)."""
+    (entry_points: what importlib.metadata.entry_points gives, for the tests);
+    group, contract and parts: those of another kind of plugin (load_vm_types)."""
     registry, taken = Registry(), set()
     for target in builtin:
         info = PluginInfo(name=target.rpartition(":")[0].rpartition(".")[2], target=target,
@@ -116,14 +122,14 @@ def load(builtin=BUILTIN, entry_points=None) -> Registry:
             registry.found.append(info)
             continue
         info.name = getattr(cls, "name", "") or info.name
-        _check(info, cls, taken)
+        _check(info, cls, taken, contract, parts)
         registry.found.append(info)
     if entry_points is None:
         try:
-            entry_points = importlib.metadata.entry_points(group=ENTRY_POINT_GROUP)
+            entry_points = importlib.metadata.entry_points(group=group)
         except TypeError:
             # Python 3.9: a dict of the groups
-            entry_points = importlib.metadata.entry_points().get(ENTRY_POINT_GROUP, [])
+            entry_points = importlib.metadata.entry_points().get(group, [])
     for ep in entry_points:
         dist = getattr(ep, "dist", None)
         info = PluginInfo(name=ep.name, target=ep.value,
@@ -134,9 +140,15 @@ def load(builtin=BUILTIN, entry_points=None) -> Registry:
         except Exception as exc:  # noqa: BLE001
             info.error = f"cannot import: {type(exc).__name__}: {exc}"
         else:
-            _check(info, cls, taken)
+            _check(info, cls, taken, contract, parts)
         registry.found.append(info)
     return registry
+
+
+def load_vm_types(builtin=VM_BUILTIN, entry_points=None) -> Registry:
+    """The types of virtual machine: built in, then those of the installed
+    packages (group omniacli.vm_types)."""
+    return load(builtin, entry_points, VM_ENTRY_POINT_GROUP, vm_type_problems, vm_parts_problems)
 
 
 _registry: Registry | None = None
@@ -154,3 +166,20 @@ def set_registry(value: Registry | None) -> None:
     """Replace the plugins (tests); None finds them again at the next call."""
     global _registry
     _registry = value
+
+
+_vm_registry: Registry | None = None
+
+
+def vm_types() -> Registry:
+    """The types of virtual machine of this process, found at the first call."""
+    global _vm_registry
+    if _vm_registry is None:
+        _vm_registry = load_vm_types()
+    return _vm_registry
+
+
+def set_vm_types(value: Registry | None) -> None:
+    """Replace the types of virtual machine (tests); None finds them again."""
+    global _vm_registry
+    _vm_registry = value

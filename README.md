@@ -928,6 +928,12 @@ grows its root partition, and adds a link through SSH to its OmniaCLI: its
 servers then show on the Dashboard under Linked. What a template needs and
 every step: [docs/vms.md](docs/vms.md).
 
+Above them, the page lists the **virtual machines** (`virtual_machines.yaml`
+next to the servers file): machines of a type given by a plugin (built in: a
+VirtualBox VM), each with an optional backup machine here or on a linked
+OmniaCLI, started, shut down, restarted or powered off as jobs
+([docs/vms.md](docs/vms.md), "Virtual machines as objects").
+
 `omniacli new-link-token <name> --save [--hash sha256$…] [-c config]` writes
 a link token straight into the users file instead of printing the line (the
 VMs made from a template get theirs so); OmniaCLI reads it at its next start.
