@@ -114,7 +114,8 @@ class VBoxLinux(VmType):
             if done(m):
                 return m
             if asyncio.get_running_loop().time() > deadline:
-                raise JobFailed(f"{vm.name}: {what} within {timeout:.0f} s (it is {m.state})")
+                raise JobFailed(f"{vm.name}: {what} within {timeout:.0f} s "
+                                f"(it is {m.state}, Guest Additions run level {m.guest_level})")
             await asyncio.sleep(vbox.POLL)
 
     async def start(self, job: Job, vm: VirtualMachine) -> None:

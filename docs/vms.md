@@ -124,11 +124,16 @@ build-windows:
 - **`vbox_linux`** (built in): a VirtualBox VM of OmniaCLI's user. Start: the
   VM started without a window (or resumed when paused); the job ends when
   its Guest Additions report the service that `guestcontrol` needs
-  (`showvminfo` `GuestAdditionsRunLevel` 2 or more; *verified* reading it:
-  3 on running Windows 11 VMs, none on a stopped one, VirtualBox 7.0.26;
-  that 2 is the level of the service is VirtualBox's documentation, *not
-  verified* on a VM booting), at most 300 s, or it fails with the reason
-  while the VM keeps running. Shut down: the power button, then a wait until
+  (`showvminfo` `GuestAdditionsRunLevel` 2 or more), at most 300 s, or it
+  fails with the reason and the level reached while the VM keeps running.
+  *Verified* on the Windows 11 build VM (Guest Additions 7.0.10,
+  VirtualBox 7.0.26, 2026-12-12): level 1 for the first seconds, 2 after
+  15-21 s at the lock screen with nobody logged in, and `guestcontrol run
+  cmd.exe /c ver` then answered; start, restart and power off through the
+  type worked. Once, of four starts, the level stayed below 2 for 300 s and
+  the start failed: the cause is *not verified* (it did not happen again).
+  A program that needs a logged-in user (a task in the console session)
+  needs more than level 2: a later step. Shut down: the power button, then a wait until
   it is stopped (`shutdown_timeout`), or a power off when `shutdown:
   poweroff` (for a VM that does not answer the power button). Restart: shut
   down, then start. Its jobs also hold the key `vms/<VM>` of the VirtualBox
