@@ -1,11 +1,17 @@
 # Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""omniacli machine: the virtual machines of an OmniaCLI, from a script.
+r"""omniacli machine: the virtual machines of an OmniaCLI, from a script.
 
 A build script (the api's release.py) asks OmniaCLI for a job on a machine
 and waits for it, as it runs a build script of its own:
 
     omniacli machine run build-windows build-client --wait
+
+or runs a program of the machine given by its path, once (a build step that
+the script writes itself, e.g. a .bat on a shared folder):
+
+    omniacli machine script build-windows 'C:\Windows\System32\cmd.exe' \
+        /c 'Z:\_build\api\scripts\client.bat' --timeout 7200 --label "api client" --wait
 
 The job is the one of the machine's button on the Virtual machines page
 (app.machine_job): queued behind the machine's other jobs, a stopped machine
@@ -15,7 +21,9 @@ stopped, 2 it could not be asked (refused, no such machine or command, the
 token, the network); Ctrl-C stops the job there (130).
 
 Over HTTP with a link token (auth.links, role admin: the page's), read from
-OMNIACLI_TOKEN or --token-file, never from the command line (ps shows it);
+--token-file, else OMNIACLI_TOKEN, else the file OMNIACLI_TOKEN_FILE names,
+else ~/.omniacli-build-token (the build scripts' own), never from the
+command line (ps shows it);
 the address from --url or OMNIACLI_URL (default http://127.0.0.1:8090).
 Several at once run in parallel, one job per machine at a time.
 """
@@ -32,6 +40,8 @@ from typing import TextIO
 import httpx
 
 DEFAULT_URL = "http://127.0.0.1:8090"
+# where the build scripts keep the token, when no other is given
+DEFAULT_TOKEN_FILE = "~/.omniacli-build-token"
 POLL_EVERY = 1.0
 FINISHED = ("success", "failed", "interrupted", "stopped")
 ACTIONS = ("start", "shutdown", "restart", "poweroff")
@@ -44,6 +54,10 @@ class Refused(Exception):
 
 
 def token_from(token_file: str | None) -> str:
+    if not token_file and not os.environ.get("OMNIACLI_TOKEN", "").strip():
+        token_file = os.environ.get("OMNIACLI_TOKEN_FILE", "").strip()
+        if not token_file and os.path.isfile(os.path.expanduser(DEFAULT_TOKEN_FILE)):
+            token_file = os.path.expanduser(DEFAULT_TOKEN_FILE)
     if token_file:
         try:
             token = Path(token_file).read_text().strip()
@@ -52,8 +66,8 @@ def token_from(token_file: str | None) -> str:
     else:
         token = os.environ.get("OMNIACLI_TOKEN", "").strip()
     if not token:
-        raise Refused("no token: give a link token of the OmniaCLI (role admin) in OMNIACLI_TOKEN "
-                      "or in a file with --token-file")
+        raise Refused("no token: give a link token of the OmniaCLI (role admin) in OMNIACLI_TOKEN, "
+                      f"in a file with --token-file or OMNIACLI_TOKEN_FILE, or in {DEFAULT_TOKEN_FILE}")
     return token
 
 
@@ -77,10 +91,12 @@ async def _request(client: httpx.AsyncClient, method: str, path: str, **kwargs) 
     return resp
 
 
-async def submit(client: httpx.AsyncClient, machine: str, what: str, command: str = "") -> str:
-    """Start the job; its id."""
+async def submit(client: httpx.AsyncClient, machine: str, what: str, command: str = "",
+                 script: dict | None = None) -> str:
+    """Start the job; its id. what "script": script is {script, args,
+    timeout, label}."""
     path = f"/api/virtual-machines/{machine}/" + (f"run/{command}" if what == "run" else what)
-    resp = await _request(client, "POST", path)
+    resp = await _request(client, "POST", path, **({"json": script} if what == "script" else {}))
     if resp.status_code != 200:
         raise Refused(_error_of(resp))
     return str(resp.json()["job"])
@@ -130,8 +146,12 @@ async def run(client: httpx.AsyncClient, args, out: TextIO = sys.stdout, err: Te
                 commands = ", ".join(c["name"] for c in m["commands"]) or "no commands"
                 print(f"{m['name']}\t{state}\t{commands}", file=out)
             return OK
-        what = "run" if args.machine_command == "run" else args.action
-        job_id = await submit(client, args.machine, what, getattr(args, "name", ""))
+        what = args.machine_command if args.machine_command in ("run", "script") else args.action
+        script = None
+        if what == "script":
+            script = {"script": args.program, "args": list(args.args), "timeout": args.timeout,
+                      "label": args.label}
+        job_id = await submit(client, args.machine, what, getattr(args, "name", ""), script)
         if not args.wait:
             print(job_id, file=out)
             return OK
@@ -177,16 +197,25 @@ def add_parser(sub) -> None:
                                              "start or shut down, as jobs (for build scripts)")
     machine.add_argument("--url", default="", help=f"the OmniaCLI (default: OMNIACLI_URL, else {DEFAULT_URL})")
     machine.add_argument("--token-file", default="",
-                         help="a file with a link token of that OmniaCLI, role admin (default: OMNIACLI_TOKEN)")
+                         help="a file with a link token of that OmniaCLI, role admin (default: OMNIACLI_TOKEN, "
+                              f"else the file OMNIACLI_TOKEN_FILE, else {DEFAULT_TOKEN_FILE})")
     what = machine.add_subparsers(dest="machine_command", required=True)
     what.add_parser("list", help="the machines: state and commands")
     run_cmd = what.add_parser("run", help="run one of a machine's named commands")
     run_cmd.add_argument("machine")
     run_cmd.add_argument("name", help="the command's name, as the machine's form gives it")
+    script = what.add_parser("script", help="run a program of the machine by its path, once (role admin)")
+    script.add_argument("machine")
+    script.add_argument("program", help="its full path in the machine, e.g. C:\\Windows\\System32\\cmd.exe")
+    script.add_argument("args", nargs="*", help="its arguments (after --, the options before it, when one "
+                                                "starts with -)")
+    script.add_argument("--timeout", type=int, default=None,
+                        help="seconds it may run (default: an hour, at most a day)")
+    script.add_argument("--label", default="", help="the job's title on the machine, e.g. api client build")
     action = what.add_parser("action", help="start, shut down, restart or power off a machine")
     action.add_argument("machine")
     action.add_argument("action", choices=ACTIONS)
-    for p in (run_cmd, action):
+    for p in (run_cmd, script, action):
         p.add_argument("--wait", action="store_true",
                        help="print its log as it comes and exit with its result (0 success, 1 failed); "
                             "without: print the job's id")

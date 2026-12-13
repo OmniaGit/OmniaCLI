@@ -934,7 +934,8 @@ VirtualBox VM), each with an optional backup machine here or on a linked
 OmniaCLI, started, shut down, restarted or powered off as jobs, and each
 with its own named commands (a script of the machine), run as jobs too from
 the page, from a build script (`omniacli machine run <machine> <command>
---wait`, with a link token of role admin) or through MCP
+--wait`, or `omniacli machine script <machine> <program> [args] --wait` for
+a program by its path, with a link token of role admin) or through MCP
 ([docs/vms.md](docs/vms.md), "Virtual machines as objects").
 
 `omniacli new-link-token <name> --save [--hash sha256$…] [-c config]` writes

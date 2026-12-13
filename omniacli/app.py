@@ -4799,7 +4799,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                           backup: bool = True) -> Job:
         """A job of a machine, for the page, omniacli machine and the MCP
         tools alike. what: an action of _VM_ACTIONS; "run", the command
-        payload["command"]; or "script", payload's script, args and timeout
+        payload["command"]; or "script", payload's script, args, timeout and label
         run once. A command goes to the machine's backup, on this OmniaCLI or
         a linked one (backup False: never, the request of another OmniaCLI's
         job), when the machine cannot be used, when it is busy and its backup
@@ -4867,10 +4867,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 try:
                     cmd = virtualmachines.parse_command("once", {"script": payload.get("script"),
                                                                  "args": payload.get("args"),
-                                                                 "timeout": payload.get("timeout")}, name)
+                                                                 "timeout": payload.get("timeout"),
+                                                                 "label": payload.get("label")}, name)
                 except ConfigError as exc:
                     raise virtualmachines.MachineRefused(str(exc).replace(", command once", "")) from None
-                title = f"Run {cmd.script} on {name}"
+                title = f"{cmd.label or 'Run ' + cmd.script} on {name}"
 
             async def action(job):
                 if note:

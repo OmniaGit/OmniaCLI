@@ -646,6 +646,18 @@ async def test_machine_command_line(client, fake_vbox, monkeypatch, tmp_path):
     code, out, err = await omniacli("run", "build", "broken", "--wait")
     assert code == 1 and "oops" in out and "failed: /root/broken.sh exited with 4 on build" in err
 
+    # a program by its path, once: a build step the script wrote itself
+    code, out, err = await omniacli("script", "--timeout", "120", "--label", "api client", "--wait",
+                                    "build", "/root/build.sh", "--", "-x", "two words")
+    assert code == 0 and "compiled" in out, (out, err)
+    assert fake_vbox()["vms"][0]["ran"][-1] == ["/root/build.sh", "-x", "two words"]
+    jobs = (await client.get("/api/jobs", headers=auth())).json()["jobs"]
+    assert jobs[0]["title"] == "api client on build"
+    code, out, err = await omniacli("script", "build", "/root/broken.sh", "--wait")
+    assert code == 1 and "failed: /root/broken.sh exited with 4 on build" in err
+    code, _, err = await omniacli("script", "build", "/root/build.sh", "--timeout", "0", "--wait")
+    assert code == 2 and "timeout from 1 to" in err
+
     # without --wait: the job's id, at once
     code, out, _ = await omniacli("action", "build", "start")
     assert code == 0
@@ -671,10 +683,20 @@ async def test_machine_command_line(client, fake_vbox, monkeypatch, tmp_path):
     code, _, err = await omniacli("list", token="wrong")
     assert code == 2 and "the token is refused" in err
     monkeypatch.delenv("OMNIACLI_TOKEN", raising=False)
+    monkeypatch.delenv("OMNIACLI_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
     assert cli.main(["machine", "list"]) == 2
     (tmp_path / "token").write_text("")
     with pytest.raises(machinecli.Refused, match="no token"):
         machinecli.token_from(str(tmp_path / "token"))
+    # where else the token is read: OMNIACLI_TOKEN_FILE, then the build scripts' file
+    (tmp_path / ".omniacli-build-token").write_text("from-home\n")
+    assert machinecli.token_from("") == "from-home"
+    (tmp_path / "token").write_text("from-env-file\n")
+    monkeypatch.setenv("OMNIACLI_TOKEN_FILE", str(tmp_path / "token"))
+    assert machinecli.token_from("") == "from-env-file"
+    monkeypatch.setenv("OMNIACLI_TOKEN", "from-env")
+    assert machinecli.token_from("") == "from-env"
 
 
 # --- a command sent to the backup machine on a linked OmniaCLI ------------------

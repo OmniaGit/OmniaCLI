@@ -273,11 +273,23 @@ build-windows:
   omniacli machine list                         # name, state, commands
   omniacli machine run build-windows build-client --wait
   omniacli machine action build-windows shutdown --wait
+  # a program by its path, once: a step the build script wrote itself
+  omniacli machine script --timeout 7200 --label "api client" --wait \
+      build-windows 'C:\Windows\System32\cmd.exe' /c 'Z:\_build\api\client.bat'
   ```
 
+  `script` is the page's **Run script** (no backup machine: a named
+  command goes there, a program given by its path does not); its arguments
+  after `--` when one starts with `-`, the options before it. The build
+  scripts of the OmniaSolutions projects write each step as a `.bat` on the
+  shared folder, its output in a log there, and run it so, with the token
+  in `~/.omniacli-build-token`.
+
   The token is a **link token** of that OmniaCLI with role admin
-  (`omniacli new-link-token release --role admin --save` there), never on
-  the command line. `--wait` prints the job's log as it comes; exit code 0
+  (`omniacli new-link-token release --role admin --save` there, or **Create
+  link token** on its Users page), never on the command line: `--token-file`,
+  else `OMNIACLI_TOKEN`, else the file `OMNIACLI_TOKEN_FILE` names, else
+  `~/.omniacli-build-token`. `--wait` prints the job's log as it comes; exit code 0
   success, 1 the job failed or was stopped (its error on stderr), 2 it
   could not be asked (no such machine or command, the token, the network),
   130 Ctrl-C, which stops the job there (its VBoxManage is ended: a program
