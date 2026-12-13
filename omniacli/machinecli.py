@@ -9,7 +9,7 @@ and waits for it, as it runs a build script of its own:
 
 The job is the one of the machine's button on the Virtual machines page
 (app.machine_job): queued behind the machine's other jobs, a stopped machine
-started first and shut down at the end. With --wait its log is printed as it
+started first and shut down after 10 minutes with no command. With --wait its log is printed as it
 comes, and the exit code is the job's: 0 success, 1 it failed or was
 stopped, 2 it could not be asked (refused, no such machine or command, the
 token, the network); Ctrl-C stops the job there (130).

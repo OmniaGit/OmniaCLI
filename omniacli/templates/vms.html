@@ -27,7 +27,8 @@ leaves the VM as it is.</p>
       <td><strong>{{ m.name }}</strong>{% if m.label %}<br><span class="muted">{{ m.label }}</span>{% endif %}</td>
       <td>{% if m.error %}<span class="error">{{ m.error }}</span>
         {% else %}<span class="status {{ 'success' if m.ready else ('running' if m.state in ('running', 'starting', 'stopping', 'paused') else '') }}">{{ m.state }}</span>
-        {% if m.detail %}<br><span class="muted">{{ m.detail }}</span>{% endif %}{% if m.busy %}<br><span class="muted">a job is running on it</span>{% endif %}{% endif %}</td>
+        {% if m.detail %}<br><span class="muted">{{ m.detail }}</span>{% endif %}{% if m.busy %}<br><span class="muted">a job is running on it</span>{% endif %}
+        {% if m.idle_until %}<br><span class="muted" title="OmniaCLI started it for a command: it shuts it down when no other command came for 10 minutes">shut down at {{ m.idle_until[11:16] }} if no command comes</span>{% endif %}{% endif %}</td>
       <td>{{ m.type_label }}{% if m.describe %}<br><span class="muted">{{ m.describe }}</span>{% endif %}
         {% if m.uses_credentials and not m.error %}<br><span class="muted">{% if m.account %}commands as {{ m.account }}{% else %}no account saved: its commands cannot run{% endif %}</span>{% endif %}
         {% if m.can_share and m.shares %}<br><span class="muted" title="Its shared spaces, attached at its start">{% for sh in m.shares %}{{ sh.name }}{% if sh.letter %} ({{ sh.letter }}:){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}</td>
@@ -248,7 +249,7 @@ them). Kept in <span class="mono">{{ shares_file }}</span>.</p>
 <dialog id="script-dialog">
   <form method="dialog" id="script-form">
     <h2 id="script-title">Run a script</h2>
-    <p class="muted">Once, as a job of the machine: started first if it is stopped, and then shut down again.</p>
+    <p class="muted">Once, as a job of the machine: started first if it is stopped, and then shut down after 10 minutes with no command.</p>
     <div class="form-grid">
       <label for="script-path">Script</label>
       <div><input type="text" id="script-path" class="mono" required placeholder="/root/build.sh"></div>

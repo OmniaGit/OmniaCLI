@@ -62,7 +62,8 @@ page): list_machines (state, commands), machine_action (start, shutdown,
 restart, poweroff), run_machine_command (one of a machine's named commands)
 and run_machine_script (a program of the machine by its path, once). Each is
 a job of the machine, queued behind its other jobs: a command on a stopped
-machine starts it first and shuts it down at the end. Follow a job with
+machine starts it first, and it is shut down after 10 minutes with no
+command. Follow a job with
 get_job; it fails when the program exits with a code other than 0."""
 
 
@@ -484,7 +485,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     async def run_machine_command(machine: str, command: str, ctx: Context, wait_seconds: int = 0) -> dict:
         """(admin token) Run one of a virtual machine's named commands
         (list_machines gives them), as a job of it: a stopped machine is
-        started first and shut down at the end. Its output is the job's log;
+        started first, and shut down after 10 minutes with no command. Its output is the job's log;
         it fails when the program exits with a code other than 0. Waits up
         to wait_seconds (max 600); follow it with get_job otherwise."""
         return await machine_tool(ctx, "run_machine_command", machine, "run", wait_seconds,

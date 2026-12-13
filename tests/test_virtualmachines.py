@@ -210,7 +210,7 @@ async def test_machines_through_the_routes(client, fake_vbox):
 
     listed = {m["name"]: m for m in (await client.get("/api/virtual-machines", headers=auth())).json()["machines"]}
     assert listed["build"]["state"] == "stopped" and listed["build"]["describe"] == "VirtualBox VM debian13"
-    assert listed["build-2"]["state"] == "running" and listed["build-2"]["backup"] == {"vm": "build"}
+    assert listed["build-2"]["state"] == "running" and listed["build-2"]["backup"] == {"vm": "build"}, listed["build-2"]
 
     job = (await client.post("/api/virtual-machines/build/start", headers=auth())).json()["job"]
     data = await wait_job(client, job)
@@ -382,7 +382,31 @@ def test_guest_exit_codes():
     assert [vbox.guest_exit(c) for c in (0, 35, 33, 1)] == [0, 3, 1, None]
 
 
-async def test_commands_through_the_routes(client, fake_vbox):
+async def _shut_when_idle(fake_vbox, client=None):
+    """The machine a command started, shut down once idle (_VM_IDLE_SHUTDOWN,
+    short here); with client, until that job has ended too."""
+    import asyncio
+    for _ in range(300):
+        if fake_vbox()["vms"][0]["state"] == "poweroff":
+            break
+        await asyncio.sleep(0.02)
+    else:
+        raise AssertionError(f"still {fake_vbox()['vms'][0]['state']}")
+    for _ in range(300):
+        if client is None or not any(j["status"] in ("queued", "running") for j in
+                                     (await client.get("/api/jobs", headers=auth())).json()["jobs"]):
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the shutdown job did not end")
+
+
+@pytest.fixture
+def short_idle(monkeypatch):
+    from omniacli import app as app_module
+    monkeypatch.setattr(app_module, "_VM_IDLE_SHUTDOWN", 0.2)
+
+
+async def test_commands_through_the_routes(client, fake_vbox, short_idle):
     data = fake_vbox()
     vm = data["vms"][0]  # debian13, stopped
     vm.update(guest_user="builder", root_password="s3cret", scripts={
@@ -399,7 +423,7 @@ async def test_commands_through_the_routes(client, fake_vbox):
     job = (await client.post("/api/virtual-machines/build/run/build", headers=auth())).json()["job"]
     data = await wait_job(client, job)
     assert data["status"] == "failed" and "no account of the VM is saved" in data["error"]
-    assert fake_vbox()["vms"][0]["state"] == "poweroff"
+    await _shut_when_idle(fake_vbox, client)
     # the account from the form, kept with the VMs' passwords (0600)
     resp = await client.post(save, headers=auth(), json={
         "original": "build", "name": "build", "type": "vbox_linux", "values": {"vm": "debian13"},
@@ -418,9 +442,9 @@ async def test_commands_through_the_routes(client, fake_vbox):
     data = await wait_job(client, job)
     assert data["status"] == "success", data
     log = "\n".join(data["lines"])
-    assert "starting it" in log and "compiling" in log and "shutting build down" in log
+    assert "starting it" in log and "compiling" in log and "build stays running: shut down at" in log
     assert fake_vbox()["vms"][0]["ran"][-1] == ["/home/builder/build.sh", "--release", "a b"]
-    assert fake_vbox()["vms"][0]["state"] == "poweroff"
+    await _shut_when_idle(fake_vbox)
     assert (await client.get(f"/api/jobs/{job}", headers=auth())).json()["title"] == "Build on build"
 
     job = (await client.post("/api/virtual-machines/build/run/broken", headers=auth())).json()["job"]
@@ -480,7 +504,7 @@ async def test_shutdown_waits_until_it_ran_long_enough(client, fake_vbox):
 # --- the MCP tools -------------------------------------------------------------
 
 
-async def test_machines_through_mcp(client, fake_vbox):
+async def test_machines_through_mcp(client, fake_vbox, short_idle):
     pytest.importorskip("mcp")  # the SDK needs Python 3.10
     import json
 
@@ -550,7 +574,7 @@ async def _machines_through_mcp(call, rpc, fake_vbox):
     assert "built" in "\n".join(job["log"]) and job["title"] == "Build on build"
     assert job["source"] == "mcp: vm-admin"
     assert fake_vbox()["vms"][0]["ran"][-1] == ["/root/build.sh", "--all"]
-    assert fake_vbox()["vms"][0]["state"] == "poweroff"
+    await _shut_when_idle(fake_vbox)
 
     job = await call("run_machine_script", machine="build", script="/root/broken.sh", args="x 'y z'",
                      wait_seconds=30)
@@ -613,7 +637,8 @@ async def test_machine_command_line(client, fake_vbox, monkeypatch, tmp_path):
     # --wait: the log as it comes, the job's result as exit code
     code, out, err = await omniacli("run", "build", "build", "--wait")
     assert code == 0 and err == "", err
-    assert "starting it" in out and "compiled" in out and "shutting build down" in out
+    # it returns at once: the machine stays running until it is idle
+    assert "starting it" in out and "compiled" in out and "build stays running: shut down at" in out
     assert fake_vbox()["vms"][0]["ran"][-1] == ["/root/build.sh", "--release"]
     jobs = (await client.get("/api/jobs", headers=auth())).json()["jobs"]
     assert jobs[0]["source"] == "manual: link release"
@@ -1156,3 +1181,88 @@ async def test_a_command_sent_to_a_linked_backup_syncs_the_spaces(linked, tmp_pa
 
 async def _post_json(client, path, body):
     return await client.post(path, headers=auth() | {"Origin": str(client.base_url)}, json=body)
+
+
+async def test_a_machine_started_for_commands_is_shut_down_when_idle(client, fake_vbox, monkeypatch):
+    """The command returns at once; the machine it started is shut down when
+    no other command came for _VM_IDLE_SHUTDOWN seconds after the last one."""
+    import asyncio
+
+    from omniacli import app as app_module
+
+    monkeypatch.setattr(app_module, "_VM_IDLE_SHUTDOWN", 0.4)
+    data = fake_vbox()
+    data["vms"][0].update(root_password="s3cret", scripts={"/root/build.sh": {"output": "compiled"}})
+    fake_vbox(vms=data["vms"])
+    original = VBoxLinux.run_command
+
+    async def run_command(self, job, vm, host, script, args, timeout):
+        if args == ["slow"]:
+            await asyncio.sleep(0.8)  # longer than the idle wait
+        return await original(self, job, vm, host, script, args, timeout)
+    monkeypatch.setattr(VBoxLinux, "run_command", run_command)
+    resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+        "name": "build", "type": "vbox_linux", "values": {"vm": "debian13", "settle": 0},
+        "guest_user": "root", "guest_password": "s3cret",
+        "commands": {"build": {"script": "/root/build.sh"}, "slow": {"script": "/root/build.sh", "args": "slow"}}})
+    assert resp.status_code == 200, resp.text
+    state = lambda: fake_vbox()["vms"][0]["state"]  # noqa: E731
+
+    async def run(command):
+        return (await client.post(f"/api/virtual-machines/build/run/{command}", headers=auth())).json()["job"]
+
+    # it ends with the machine running, its shutdown due
+    data = await wait_job(client, await run("build"))
+    assert data["status"] == "success" and state() == "running"
+    assert "build stays running: shut down at" in data["lines"][-1]
+    [row] = (await client.get("/api/virtual-machines", headers=auth())).json()["machines"]
+    assert row["idle_until"]
+    # a command, then a queued one, within the wait: no shutdown before both ended
+    first, second = await run("slow"), await run("build")
+    await wait_job(client, first)
+    assert state() == "running"
+    data = await wait_job(client, second)
+    assert data["status"] == "success" and state() == "running"
+    await _shut_when_idle(fake_vbox, client)
+    jobs = (await client.get("/api/jobs", headers=auth())).json()["jobs"]
+    assert jobs[0]["title"] == "Shut down build: no command for 0.0 minutes" and jobs[0]["source"] == "idle machine"
+    assert [j["title"] for j in jobs].count(jobs[0]["title"]) == 1
+    # started by a person: left running
+    await wait_job(client, (await client.post("/api/virtual-machines/build/start", headers=auth())).json()["job"])
+    await wait_job(client, await run("build"))
+    await asyncio.sleep(0.8)
+    assert state() == "running"
+    [row] = (await client.get("/api/virtual-machines", headers=auth())).json()["machines"]
+    assert row["idle_until"] == ""
+
+
+async def test_an_idle_shutdown_waits_for_the_other_machine_of_its_vm(client, fake_vbox, monkeypatch):
+    """Two machines on one VM: the one that started it is not shut down while
+    the other runs a command on it, and is once both are idle."""
+    import asyncio
+
+    from omniacli import app as app_module
+
+    monkeypatch.setattr(app_module, "_VM_IDLE_SHUTDOWN", 0.3)
+    data = fake_vbox()
+    data["vms"][0].update(root_password="s3cret", scripts={"/root/build.sh": {"output": "compiled"}})
+    fake_vbox(vms=data["vms"])
+    original = VBoxLinux.run_command
+
+    async def run_command(self, job, vm, host, script, args, timeout):
+        if args == ["slow"]:
+            await asyncio.sleep(1.0)
+        return await original(self, job, vm, host, script, args, timeout)
+    monkeypatch.setattr(VBoxLinux, "run_command", run_command)
+    for name in ("a", "b"):
+        resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+            "name": name, "type": "vbox_linux", "values": {"vm": "debian13", "settle": 0},
+            "guest_user": "root", "guest_password": "s3cret",
+            "commands": {"build": {"script": "/root/build.sh"}, "slow": {"script": "/root/build.sh", "args": "slow"}}})
+        assert resp.status_code == 200, resp.text
+    await wait_job(client, (await client.post("/api/virtual-machines/a/run/build", headers=auth())).json()["job"])
+    slow = (await client.post("/api/virtual-machines/b/run/slow", headers=auth())).json()["job"]
+    await asyncio.sleep(0.6)  # a's wait is over while b runs
+    assert fake_vbox()["vms"][0]["state"] == "running"
+    await wait_job(client, slow)
+    await _shut_when_idle(fake_vbox, client)

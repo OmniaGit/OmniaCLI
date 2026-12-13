@@ -146,8 +146,8 @@ build-windows:
   after level 2 (the tests' own): Windows was still starting. "Restart my
   PC" was not needed: the next start after a power off made with Windows
   settled was clean. So level 2 says guestcontrol answers, not that Windows
-  has finished starting: a shut down or restart (by hand, or at the end of a
-  command's job) first waits until the VM has been running `settle`
+  has finished starting: a shut down or restart (by hand, or when a machine
+  started for commands is idle) first waits until the VM has been running `settle`
   seconds (180 by default), from VirtualBox's own `VMStateChangeTime` (UTC,
   so the wait holds also after OmniaCLI restarts); Power off does not wait.
   *Verified* on the build VM: a command on the stopped VM, the job logged
@@ -165,9 +165,17 @@ build-windows:
   the name a build script will call (`omniacli machine run`, a later step);
   a backup machine declares the same names. **Run script…** on the row runs
   a program or script of the machine once, by its path. Either is a job of
-  the machine: a stopped machine is started first and shut down again at
-  the end (also when the start or the command fails); a running one is left
-  running. The job fails when the program exits with a code other than 0.
+  the machine: a stopped machine is started first, and the job ends with
+  its command (a build's result is there at once, a command sent to a
+  linked backup syncs back at once). The machine it started stays running,
+  and is **shut down when no command came for 10 minutes** after the last
+  one (also when the start or the command failed): every command for it
+  starts the wait again, and none is cut short by it (a job running on the
+  machine or its VM, or waiting for it, makes the shutdown wait again).
+  The job's log and the machine's row say when it shuts down. A machine
+  that was running, or that a person started, stopped or restarted by
+  hand, is left as it is. OmniaCLI keeps this while it runs: restarted, it
+  forgets the machines it started, which then stay running. The job fails when the program exits with a code other than 0.
   Its output goes to the job's log. The timeout stops the waiting on this
   computer (VBoxManage), not the program in the machine.
 - **The account** commands run as: `vbox_linux` asks for a user (`root` by
@@ -199,8 +207,8 @@ build-windows:
     log says why;
   - when it **cannot be started** (its VM missing, a start that fails: the
     Guest Additions that do not answer, a Windows at its Recovery screen):
-    the job, after shutting it down if it started it, sends the command
-    on. A command that ran and failed is not run again on the backup: the
+    the job sends the command on (a machine it started is shut down when
+    idle, as above). A command that ran and failed is not run again on the backup: the
     build failed. A backup on this OmniaCLI is then taken only when it is
     free, without waiting for it: the job holds its machine, and two
     machines that are each other's backup, failing at once, would wait for

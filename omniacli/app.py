@@ -94,7 +94,7 @@ from .config import (
 )
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
-from .jobs import Job, JobFailed, JobManager, filter_jobs
+from .jobs import QUEUED, RUNNING, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
                          VmHost, VmShare, VmState, restore_fetched)
 from .pullcrypto import new_key
@@ -297,6 +297,9 @@ def _same_origin(request: Request) -> bool:
 
 # what a request does not say in its path: never a password, a token or a key
 _AUDIT_FIELDS = ("name", "role", "host", "server", "kind", "path")
+# a machine OmniaCLI started for a command is shut down when no command
+# came for this long after the last one
+_VM_IDLE_SHUTDOWN = 600
 _AUDIT_MAX_BODY = 64 * 1024
 # polled, or they change nothing: an access log full of them would hide the rest
 # (a file a sync sends is logged by its route, with its path)
@@ -3916,6 +3919,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                "backup_text": str(vm.backup) if vm.backup else "", "error": vm.error,
                "describe": "", "state": "unknown", "detail": "", "ready": False,
                "can_poweroff": bool(vm_type and vm_type.can_poweroff), "busy": jobs.is_busy(vm.key),
+               # started for a command: shut down then if no other command comes
+               "idle_until": datetime.datetime.fromtimestamp(idle_timers[vm.key][1]).isoformat(timespec="seconds")
+               if vm.key in idle_timers else "",
                "commands": [{"name": c.name, "label": c.label, "script": c.script, "args": shlex.join(c.args),
                              "timeout": c.timeout} for c in vm.commands.values()],
                "can_run": bool(vm_type and vm_type.can_run_commands),
@@ -4573,6 +4579,63 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     _VM_ACTIONS = {"start": "Start", "shutdown": "Shut down", "restart": "Restart", "poweroff": "Power off"}
 
+    # the machines OmniaCLI started for a command (their keys), and when each
+    # is shut down if no command comes first (kept while OmniaCLI runs: one
+    # restarted forgets them, and they stay running)
+    started_for_commands: set[str] = set()
+    idle_timers: dict[str, tuple[asyncio.Task, float]] = {}
+
+    def cancel_idle(key: str) -> None:
+        found = idle_timers.pop(key, None)
+        if found:
+            found[0].cancel()
+
+    def machine_wanted(keys: list[str], but: Job | None = None) -> bool:
+        """A job runs on the machine (its keys: its VM's too, another
+        machine may use it), or waits for it."""
+        return any(j is not but and j.status in (QUEUED, RUNNING) and set(keys) & set(j.instances)
+                   for j in jobs.jobs.values())
+
+    def shut_down_when_idle(vm: "virtualmachines.VirtualMachine") -> None:
+        """In _VM_IDLE_SHUTDOWN seconds, the machine shut down: unless a job
+        runs on it or waits for it then (the wait starts again)."""
+        key, name = vm.key, vm.name
+        cancel_idle(key)
+
+        async def later():
+            await asyncio.sleep(_VM_IDLE_SHUTDOWN)
+            idle_timers.pop(key, None)
+            if key not in started_for_commands:
+                return
+            try:
+                now_vm = virtual_machines().get(name)
+            except HTTPException:
+                now_vm = None
+            now_type = vm_types().get(now_vm.type) if now_vm and not now_vm.error else None
+            if now_type is None or now_vm.key != key:
+                started_for_commands.discard(key)
+                return
+            keys = machine_keys(now_vm, now_type)
+            if machine_wanted(keys):
+                # busy (another machine of its VM may be): wait again
+                shut_down_when_idle(now_vm)
+                return
+
+            async def action(job):
+                if machine_wanted(keys, but=job):
+                    job.log(f"--- a command for {name} came: it stays running")
+                    shut_down_when_idle(now_vm)
+                    return
+                state = await now_type.state(now_vm)
+                if state.state not in ("running", "paused", "starting"):
+                    job.log(f"--- {name} is {state.state}: nothing to shut down")
+                else:
+                    await now_type.shutdown(job, now_vm)
+                started_for_commands.discard(key)
+            jobs.submit(f"Shut down {name}: no command for {_VM_IDLE_SHUTDOWN // 60} minutes",
+                        keys, "idle machine", action)
+        idle_timers[key] = (asyncio.get_running_loop().create_task(later()), time.time() + _VM_IDLE_SHUTDOWN)
+
     class _VmHost(VmHost):
         """The account of each machine, in vm_passwords.yaml (0600) with the
         VirtualBox templates' passwords, and its private folder."""
@@ -4825,6 +4888,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             title = f"{_VM_ACTIONS[what]} {name}"
 
             async def action(job):
+                # a person's choice: no shutdown when idle any more
+                cancel_idle(vm.key)
+                started_for_commands.discard(vm.key)
                 if what == "start":
                     await start_machine(job, vm, vm_type)
                 elif what == "restart":
@@ -4843,18 +4909,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(str(exc), exc.code)
 
     async def run_in_machine(job, vm, vm_type, script: str, args: list[str], timeout: float) -> None:
-        """A command in the machine: started first when it is stopped, and
-        shut down at the end when this job started it (as the build scripts
-        do with their VM)."""
+        """A command in the machine: started first when it is stopped. A
+        machine started so is shut down when no other command came for
+        _VM_IDLE_SHUTDOWN seconds after this one (shut_down_when_idle); one
+        that was running is left running."""
+        cancel_idle(vm.key)
         now = await vm_type.state(vm)
         if now.state in ("missing", "unknown"):
             raise virtualmachines.StartFailed(f"{vm.name} is {now.state}: {now.detail}")
         # a start that fails leaves the machine running: shut down too
-        started = now.state == "stopped"
+        if now.state == "stopped":
+            started_for_commands.add(vm.key)
         try:
             try:
-                if started:
-                    job.log(f"--- {vm.name} is stopped: starting it (this job shuts it down at its end)")
+                if now.state == "stopped":
+                    job.log(f"--- {vm.name} is stopped: starting it (shut down when no command came for "
+                            f"{_VM_IDLE_SHUTDOWN // 60} minutes)")
                     await start_machine(job, vm, vm_type)
                 elif not now.ready:
                     job.log(f"--- {vm.name} is {now.state}: waiting until it takes commands")
@@ -4864,12 +4934,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log(f"--- {script} {shlex.join(args)}".rstrip())
             await vm_type.run_command(job, vm, vm_host, script, args, timeout)
         finally:
-            if started:
-                job.log(f"--- shutting {vm.name} down: this job started it")
-                try:
-                    await vm_type.shutdown(job, vm)
-                except JobFailed as exc:
-                    job.log(f"It did not shut down: {exc}")
+            if vm.key in started_for_commands:
+                job.log(f"--- {vm.name} stays running: shut down at "
+                        f"{datetime.datetime.fromtimestamp(time.time() + _VM_IDLE_SHUTDOWN):%H:%M} "
+                        "if no other command comes")
+                shut_down_when_idle(vm)
 
     @app.post("/api/virtual-machines/{name}/run/{command}")
     async def vm_run(name: str, command: str, backup: bool = True, me: Principal = Depends(admin)):
