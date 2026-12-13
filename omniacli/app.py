@@ -3971,7 +3971,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         backup_links = sorted({vm.backup.link for vm in vms.values() if vm.backup and vm.backup.link})
         by_vbox = {}
         for vm in vms.values():
-            if vm.type == "vbox_linux" and not vm.error:
+            if vm.type in ("vbox_linux", "vbox_windows") and not vm.error:
                 by_vbox.setdefault(vm.options["vm"], []).append(vm.name)
         rows = []
         if vbox.available():
@@ -4574,7 +4574,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     async def restart_machine(job: Job, vm: "virtualmachines.VirtualMachine", vm_type) -> None:
         if (await vm_type.state(vm)).state in ("running", "paused", "starting"):
-            await vm_type.shutdown(job, vm)
+            await vm_type.shutdown(job, vm, vm_host)
         await start_machine(job, vm, vm_type)
 
     _VM_ACTIONS = {"start": "Start", "shutdown": "Shut down", "restart": "Restart", "poweroff": "Power off"}
@@ -4630,7 +4630,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 if state.state not in ("running", "paused", "starting"):
                     job.log(f"--- {name} is {state.state}: nothing to shut down")
                 else:
-                    await now_type.shutdown(job, now_vm)
+                    await now_type.shutdown(job, now_vm, vm_host)
                 started_for_commands.discard(key)
             jobs.submit(f"Shut down {name}: no command for {_VM_IDLE_SHUTDOWN // 60} minutes",
                         keys, "idle machine", action)
@@ -4895,6 +4895,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     await start_machine(job, vm, vm_type)
                 elif what == "restart":
                     await restart_machine(job, vm, vm_type)
+                elif what == "shutdown":
+                    await vm_type.shutdown(job, vm, vm_host)
                 else:
                     await getattr(vm_type, what)(job, vm)
         else:

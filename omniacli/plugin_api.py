@@ -792,14 +792,16 @@ class VmType(ABC):
         """Start it, and wait until it takes commands."""
 
     @abstractmethod
-    async def shutdown(self, job: Job, vm: VirtualMachine) -> None:
-        """Ask it to shut down by itself, and wait until it is stopped."""
+    async def shutdown(self, job: Job, vm: VirtualMachine, host: VmHost | None = None) -> None:
+        """Ask it to shut down by itself, and wait until it is stopped.
+        host: OmniaCLI's (always given by OmniaCLI), for a type that shuts
+        its machine down from inside, with the account saved for it."""
 
-    async def restart(self, job: Job, vm: VirtualMachine) -> None:
+    async def restart(self, job: Job, vm: VirtualMachine, host: VmHost | None = None) -> None:
         """Shut down (when it runs), then start."""
         now = await self.state(vm)
         if now.state in ("running", "paused", "starting"):
-            await self.shutdown(job, vm)
+            await self.shutdown(job, vm, host)
         await self.start(job, vm)
 
     async def poweroff(self, job: Job, vm: VirtualMachine) -> None:

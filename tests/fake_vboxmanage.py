@@ -90,6 +90,11 @@ def guest_run(vm: dict, args: list):
         return
     if exe == "/bin/true":
         return
+    if exe == "C:\\Windows\\System32\\shutdown.exe" and rest == ["/s", "/t", "0"]:
+        # Windows shutting itself down (vbox_windows)
+        vm.setdefault("ran", []).append([exe, *rest])
+        vm.update(state="poweroff", booted=False)
+        return
     if exe == "/bin/mkdir" and rest == ["-p", "-m", "700", "/root/.omniacli-vm"]:
         vm["guest_dir"] = rest[-1]
         return

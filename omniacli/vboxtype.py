@@ -1,7 +1,7 @@
 # Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The virtual machine type vbox_linux: a VirtualBox VM of OmniaCLI's user
-on this computer, through VBoxManage (vbox.py).
+"""The virtual machine types vbox_linux and vbox_windows: a VirtualBox VM
+of OmniaCLI's user on this computer, through VBoxManage (vbox.py).
 
 Its settings: vm, the VirtualBox VM (name or UUID); shutdown, how it is
 shut down (acpi: the power button, the guest shuts down by itself;
@@ -26,7 +26,6 @@ from .config import ConfigError
 from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmHost, VmShare, VmState, VmType, VmUsage
 from .vmshares import LETTERS, VBOX_PREFIX
 
-DEFAULT_SHUTDOWN = "acpi"
 DEFAULT_SHUTDOWN_TIMEOUT = 300
 # how long a VM must have been running before it is shut down: a Windows
 # guest powered off a few seconds after its Guest Additions answered came
@@ -53,6 +52,9 @@ class VBoxLinux(VmType):
     api_version = VM_TYPE_API
     uses_credentials = True
     default_user = vbox.GUEST_USER
+    # how it may be shut down, the first the default, with their labels
+    shutdowns = (("acpi", "The power button: the system shuts down by itself"),
+                 ("poweroff", "Power off at once: for a VM that does not answer the power button"))
 
     def available(self) -> str | None:
         return None if vbox.available() else f"{vbox.VBOXMANAGE} is not on the PATH of OmniaCLI's user"
@@ -61,9 +63,10 @@ class VBoxLinux(VmType):
         vm = str(data.get("vm") or "").strip()
         if not vm:
             raise ConfigError(f"{where}: vm names no VirtualBox VM")
-        shutdown = str(data.get("shutdown") or DEFAULT_SHUTDOWN)
-        if shutdown not in ("acpi", "poweroff"):
-            raise ConfigError(f"{where}: shutdown is acpi or poweroff, not {shutdown!r}")
+        ways = [w for w, _ in self.shutdowns]
+        shutdown = str(data.get("shutdown") or ways[0])
+        if shutdown not in ways:
+            raise ConfigError(f"{where}: shutdown is {' or '.join(ways)}, not {shutdown!r}")
         try:
             timeout = int(data.get("shutdown_timeout") or DEFAULT_SHUTDOWN_TIMEOUT)
         except (TypeError, ValueError):
@@ -80,7 +83,7 @@ class VBoxLinux(VmType):
 
     def options_to_dict(self, options: dict) -> dict:
         out = {"vm": options["vm"]}
-        if options["shutdown"] != DEFAULT_SHUTDOWN:
+        if options["shutdown"] != self.shutdowns[0][0]:
             out["shutdown"] = options["shutdown"]
         if options["shutdown_timeout"] != DEFAULT_SHUTDOWN_TIMEOUT:
             out["shutdown_timeout"] = options["shutdown_timeout"]
@@ -92,9 +95,7 @@ class VBoxLinux(VmType):
         return [
             Field("vm", "VirtualBox VM", required=True, placeholder="OdooPLM 2.12 Compile",
                   help="its name or UUID, as VBoxManage list vms shows it"),
-            Field("shutdown", "Shut down", kind="select", default=DEFAULT_SHUTDOWN, choices=(
-                ("acpi", "The power button: the system shuts down by itself"),
-                ("poweroff", "Power off at once: for a VM that does not answer the power button"))),
+            Field("shutdown", "Shut down", kind="select", default=self.shutdowns[0][0], choices=self.shutdowns),
             Field("shutdown_timeout", "Shutdown wait (s)", kind="number", default=DEFAULT_SHUTDOWN_TIMEOUT,
                   help="how long the system may take to shut down"),
             Field("settle", "Running at least (s)", kind="number", default=DEFAULT_SETTLE,
@@ -187,7 +188,7 @@ class VBoxLinux(VmType):
         m = await self._wait(job, vm, lambda m: m.stopped, timeout, what)
         job.log(f"{vm.name} is {m.state}")
 
-    async def shutdown(self, job: Job, vm: VirtualMachine) -> None:
+    async def shutdown(self, job: Job, vm: VirtualMachine, host: VmHost | None = None) -> None:
         if vm.options["shutdown"] == "poweroff":
             job.log("Its settings shut it down by powering it off")
             await self._stop(job, vm, "poweroff", POWEROFF_TIMEOUT)
@@ -298,3 +299,76 @@ class VBoxLinux(VmType):
                 raise JobFailed(f"{script} exited with {exit_code} on {vm.name}")
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+# the program that shuts Windows down from inside, and its arguments: at once
+WINDOWS_SHUTDOWN = (r"C:\Windows\System32\shutdown.exe", "/s", "/t", "0")
+# how long asking it may take (it answers at once: about 10 s to stopped,
+# seen on the build VM)
+WINDOWS_SHUTDOWN_ASK = 60.0
+
+
+class VBoxWindows(VBoxLinux):
+    """A VirtualBox VM with Windows: as vbox_linux, but shut down from
+    inside by default, with shutdown /s /t 0 run as its saved account: a
+    Windows at its lock screen ignores the power button (*verified* on the
+    build VM, Windows 11, 4 of 4 times, 2026-12-13), while shutdown.exe
+    stopped it within 10 s (4 of 4). When it cannot be asked
+    (no account saved, the Guest Additions do not answer), the power button
+    is pressed. Its commands: a program by its full Windows path (cmd.exe
+    /c runs a .bat)."""
+    name = "vbox_windows"
+    label = "VirtualBox VM (Windows)"
+    default_user = ""
+    shutdowns = (("guest", "From inside: shutdown /s /t 0 as its account (the power button when it cannot)"),
+                 ("acpi", "The power button: Windows shuts down by itself (not at its lock screen)"),
+                 ("poweroff", "Power off at once: for a VM that does not answer"))
+
+    def fields(self) -> list[Field]:
+        found = super().fields()
+        found[0] = Field("vm", "VirtualBox VM", required=True, placeholder="OdooPLM 2.12 Compile",
+                         help="its name or UUID, as VBoxManage list vms shows it; Windows in it")
+        return found
+
+    def describe(self, vm: VirtualMachine) -> str:
+        return f"VirtualBox VM {vm.options['vm']} (Windows)"
+
+    async def shutdown(self, job: Job, vm: VirtualMachine, host: VmHost | None = None) -> None:
+        if vm.options["shutdown"] != "guest":
+            return await super().shutdown(job, vm, host)
+        m = await self._machine(vm)
+        if m.stopped:
+            job.log(f"{m.name} is {m.state} already")
+            return
+        await self._settle(job, vm, m)
+        why = await self._ask_windows(job, vm, m, host)
+        if why:
+            job.log(f"Windows could not be asked to shut down ({why}): pressing its power button")
+            return await self._stop(job, vm, "shutdown", vm.options["shutdown_timeout"], settle=False)
+        m = await self._wait(job, vm, lambda m: m.stopped, vm.options["shutdown_timeout"],
+                             "Windows did not shut down (Power off stops it at once)")
+        job.log(f"{vm.name} is {m.state}")
+
+    async def _ask_windows(self, job: Job, vm: VirtualMachine, m: vbox.Machine, host: VmHost | None) -> str:
+        """shutdown /s /t 0 run in it; "" when asked, else why not."""
+        if m.state != "running" or m.guest_level < READY_LEVEL:
+            return f"it is {m.state}, Guest Additions run level {m.guest_level}"
+        account = host.credentials(m.uuid) if host else None
+        if not account or not account.get("password"):
+            return "no account of the VM is saved"
+        folder = Path(tempfile.mkdtemp(prefix="shutdown-", dir=host.private_dir))
+        try:
+            user = account.get("user") or ""
+            job.log(f"Asking Windows to shut down: {' '.join(WINDOWS_SHUTDOWN)} as {user}")
+            guest = vbox.Guest(m.uuid, account["password"], folder, user=user)
+            code = await guest.run(job, *WINDOWS_SHUTDOWN, timeout=WINDOWS_SHUTDOWN_ASK, check=False)
+        except (vbox.VBoxError, JobFailed) as exc:
+            return str(exc)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        exit_code = vbox.guest_exit(code)
+        if exit_code is None:
+            return f"VBoxManage exit {code}"
+        if exit_code:
+            return f"shutdown.exe exited with {exit_code}"
+        return ""

@@ -178,6 +178,19 @@ build-windows:
   forgets the machines it started, which then stay running. The job fails when the program exits with a code other than 0.
   Its output goes to the job's log. The timeout stops the waiting on this
   computer (VBoxManage), not the program in the machine.
+- **`vbox_windows`** (built in): a VirtualBox VM with Windows in it, as
+  `vbox_linux` in all but its shutdown, which by default (`shutdown:
+  guest`) is asked from inside: `C:\Windows\System32\shutdown.exe /s /t 0`
+  run as the machine's account, then a wait until the VM is stopped
+  (`shutdown_timeout`). A Windows at its lock screen ignores the power
+  button (*verified* on the Windows 11 build VM, 4 of 4 times), while
+  `shutdown.exe` stopped it within 10 s (4 of 4). When Windows cannot be
+  asked (no account saved, the Guest Additions do not answer, the login
+  refused) the power button is pressed, and the log says why. `shutdown:
+  acpi` and `poweroff` are as for `vbox_linux`. **Add as machine** on a VM
+  whose VirtualBox OS type is Windows proposes this type. Its commands
+  are Windows programs by their full path (`C:\Windows\System32\cmd.exe`
+  with `/c` for a `.bat`).
 - **The account** commands run as: `vbox_linux` asks for a user (`root` by
   default) and its password in the form, and keeps them in
   `vm_passwords.yaml` (readable by OmniaCLI's user only), under the VM's
@@ -396,4 +409,4 @@ have it yet (synced, no letter, every machine), and its row says
 - A host-only address that changes after the VM was made is not followed:
   change the link's SSH server on the Links page.
 - Deleting a VM.
-- Windows VMs.
+- Windows VMs as templates (a new VM made from a Windows template).

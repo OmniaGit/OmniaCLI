@@ -13,11 +13,11 @@ from omniacli import plugins, vbox, virtualmachines
 from omniacli.config import ConfigError
 from omniacli.jobs import Job, JobFailed
 from omniacli.plugin_api import VM_TYPE_API, VmState, VmType
-from omniacli.vboxtype import VBoxLinux
+from omniacli.vboxtype import VBoxLinux, VBoxWindows
 
 from .test_vbox import auth, client, fake_vbox, wait_job  # noqa: F401 (fixtures)
 
-TYPES = {"vbox_linux": VBoxLinux()}
+TYPES = {"vbox_linux": VBoxLinux(), "vbox_windows": VBoxWindows()}
 
 
 # --- the file ----------------------------------------------------------------
@@ -1266,3 +1266,48 @@ async def test_an_idle_shutdown_waits_for_the_other_machine_of_its_vm(client, fa
     assert fake_vbox()["vms"][0]["state"] == "running"
     await wait_job(client, slow)
     await _shut_when_idle(fake_vbox, client)
+
+
+async def test_a_windows_machine_is_shut_down_from_inside(client, fake_vbox):
+    """vbox_windows: shutdown /s /t 0 as its account (its lock screen ignores
+    the power button); the power button when it cannot be asked."""
+    data = fake_vbox()
+    data["vms"][0].update(guest_user="uomnia", root_password="s3cret", ignores_acpi=True,
+                          scripts={r"C:\Windows\System32\cmd.exe": {"output": "built"}})
+    fake_vbox(vms=data["vms"])
+    resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+        "name": "win", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0, "shutdown_timeout": 10},
+        "guest_user": "uomnia", "guest_password": "s3cret",
+        "commands": {"build": {"script": r"C:\Windows\System32\cmd.exe", "args": "/c build.bat"}}})
+    assert resp.status_code == 200, resp.text
+    saved = yaml.safe_load(client.settings.virtual_machines_file.read_text())["win"]
+    assert saved["type"] == "vbox_windows" and "shutdown" not in saved  # guest: the default
+    data = await wait_job(client, (await client.post("/api/virtual-machines/win/start", headers=auth())).json()["job"])
+    assert data["status"] == "success" and fake_vbox()["vms"][0]["state"] == "running"
+    data = await wait_job(client, (await client.post("/api/virtual-machines/win/shutdown", headers=auth())).json()["job"])
+    assert data["status"] == "success", data
+    assert any("Asking Windows to shut down: C:\\Windows\\System32\\shutdown.exe /s /t 0 as uomnia" in line
+               for line in data["lines"])
+    assert fake_vbox()["vms"][0]["state"] == "poweroff"
+    assert fake_vbox()["vms"][0]["ran"][-1] == [r"C:\Windows\System32\shutdown.exe", "/s", "/t", "0"]
+    # a restart too
+    await wait_job(client, (await client.post("/api/virtual-machines/win/start", headers=auth())).json()["job"])
+    data = await wait_job(client, (await client.post("/api/virtual-machines/win/restart", headers=auth())).json()["job"])
+    assert data["status"] == "success" and fake_vbox()["vms"][0]["state"] == "running"
+    assert sum(r[0].endswith("shutdown.exe") for r in fake_vbox()["vms"][0]["ran"]) == 2
+
+    # no account that works: the power button (ignored here: it fails saying so)
+    vm = fake_vbox()["vms"][0]
+    vm["root_password"] = "changed"
+    fake_vbox(vms=[vm, *fake_vbox()["vms"][1:]])
+    data = await wait_job(client, (await client.post("/api/virtual-machines/win/shutdown", headers=auth())).json()["job"])
+    assert data["status"] == "failed" and "pressing its power button" in "\n".join(data["lines"])
+    assert "its system did not shut down" in data["error"]
+
+    # the power button when so set; the page offers the type
+    page = (await client.get("/vms", headers=auth())).text
+    assert "VirtualBox VM (Windows)" in page and "(Windows)" in page
+    assert "shutdown is guest or acpi or poweroff" in virtualmachines.parse_machine(
+        "w", {"type": "vbox_windows", "vm": "x", "shutdown": "nope"}, TYPES).error
+    assert "shutdown is acpi or poweroff" in virtualmachines.parse_machine(
+        "l", {"type": "vbox_linux", "vm": "x", "shutdown": "guest"}, TYPES).error
