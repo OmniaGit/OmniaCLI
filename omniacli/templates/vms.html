@@ -65,6 +65,7 @@ them). Kept in <span class="mono">{{ shares_file }}</span>.</p>
       <td class="mono">{{ sh.path }}</td>
       <td>{{ sh.machines | join(", ") if sh.machines else "—" }}</td>
       <td><div class="actions" style="margin: 0">
+        <a class="button" href="{{ prefix }}/vms/shares/{{ sh.name | urlencode }}">Files</a>
         <button type="button" data-share-edit>Change</button>
         <button type="button" data-share-delete title="Take it off OmniaCLI and its machines: its folder and files stay">Remove</button>
       </div></td>

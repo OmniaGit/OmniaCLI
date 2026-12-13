@@ -1,0 +1,234 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The file explorer widget: a folder tree of OmniaCLI browsed, its files
+   uploaded (button or drop), downloaded, viewed and edited as text, its
+   entries made, renamed and deleted. Every page that shows files uses it.
+
+   {% from "_files.html" import files with context %}
+   {{ files(api, title) }}
+
+   api: the routes, all under one base (sharefiles.py does the work):
+     GET  api?path=             {path, entries: [{name, kind dir|file, link, broken, size, modified}]}
+     GET  api/download?path=    the file
+     GET  api/text?path=        {text, encoding, crlf, bom}
+     POST api/text              {path, text, encoding, crlf, bom}
+     POST api/upload?path=&name=   the raw body (_upload.html): {name, renamed}
+     POST api/mkdir|rename|delete  {path, name}
+   The folder shown is kept in the page's #hash. One per page. -#}
+{% from "_icons.html" import icon %}
+{% macro files(api, title="") %}
+{% include "_upload.html" %}
+<style>
+.files .files-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.files .crumbs ol { margin: 0; }
+.files .crumbs button { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+.files table td.files-name { word-break: break-all; }
+.files table td.files-name button { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-align: left; }
+.files .icon { margin-right: 6px; vertical-align: -2px; }
+.files.files-drop .scroll { outline: 2px dashed var(--accent); outline-offset: -2px; }
+.files-editor { width: min(92vw, 1000px); }
+.files-editor textarea { box-sizing: border-box; width: 100%; height: 60vh; font-family: var(--mono); font-size: 13px;
+  border: 1px solid var(--border); border-radius: var(--r); padding: 6px; background: var(--bg); color: var(--text); }
+</style>
+<div class="panel files" id="files" data-api="{{ prefix }}{{ api }}">
+  {% if title %}<h2 style="margin-top: 0">{{ title }}</h2>{% endif %}
+  <div class="files-bar">
+    <nav class="crumbs" aria-label="Folder"><ol id="files-crumbs"></ol></nav>
+    <span style="flex: 1"></span>
+    <button type="button" id="files-upload">{{ icon("upload") }}Upload…</button>
+    <input type="file" id="files-input" multiple hidden>
+    <button type="button" id="files-mkdir">{{ icon("folder") }}New folder</button>
+    <button type="button" id="files-refresh">{{ icon("restart") }}Refresh</button>
+  </div>
+  <p class="muted" id="files-state" style="margin: 0 0 6px">Drop files here to upload them into this folder.</p>
+  <p class="error" id="files-error" hidden></p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead>
+    <tbody id="files-rows"></tbody>
+  </table>
+  </div>
+  <template data-files-icon="dir">{{ icon("folder") }}</template>
+  <template data-files-icon="file">{{ icon("file") }}</template>
+  <template data-files-icon="link">{{ icon("link") }}</template>
+  <template data-files-icon="broken">{{ icon("broken") }}</template>
+  <template data-files-icon="download">{{ icon("download") }}</template>
+</div>
+
+<dialog id="files-editor" class="files-editor">
+  <form method="dialog" id="files-editor-form">
+    <h2 id="files-editor-title" class="mono" style="margin-top: 0"></h2>
+    <p class="muted" id="files-editor-info" style="margin-top: 0"></p>
+    <textarea id="files-editor-text" spellcheck="false" wrap="off"></textarea>
+    <p class="error" id="files-editor-error"></p>
+    <div class="actions">
+      <button type="submit" value="save" id="files-editor-save">Save</button>
+      <button type="button" id="files-editor-cancel">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  const box = document.getElementById("files"), api = box.dataset.api;
+  const rows = document.getElementById("files-rows"), crumbs = document.getElementById("files-crumbs");
+  const errorBox = document.getElementById("files-error"), state = document.getElementById("files-state");
+  const hint = state.textContent;
+  const iconOf = (name) => box.querySelector(`[data-files-icon="${name}"]`).content.cloneNode(true);
+  const join = (...p) => p.filter(Boolean).join("/");
+  let here = decodeURIComponent(location.hash.slice(1));
+
+  function fail(message) { errorBox.textContent = message; errorBox.hidden = false; }
+  async function call(method, url, body) {
+    errorBox.hidden = true;
+    const resp = await fetch(url, method === "GET" ? {} : {method, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body || {})});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { fail(data.error || data.detail || ("Error " + resp.status)); return null; }
+    return data;
+  }
+  function size(n) {
+    if (n < 1024) return n + " B";
+    const units = ["KiB", "MiB", "GiB", "TiB"];
+    let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+    return n.toFixed(n < 10 ? 1 : 0) + " " + units[i];
+  }
+  function button(label, title, onclick, icon) {
+    const b = document.createElement("button");
+    b.type = "button"; b.title = title || "";
+    if (icon) b.appendChild(iconOf(icon));
+    b.appendChild(document.createTextNode(label));
+    b.onclick = onclick;
+    return b;
+  }
+  function showCrumbs() {
+    crumbs.replaceChildren();
+    const parts = here ? here.split("/") : [];
+    [["/", ""], ...parts.map((p, i) => [p, parts.slice(0, i + 1).join("/")])].forEach(([label, path], i, all) => {
+      const li = document.createElement("li");
+      if (i === all.length - 1) {
+        const span = document.createElement("span"); span.setAttribute("aria-current", "page");
+        span.className = "mono"; span.textContent = label; li.appendChild(span);
+      } else {
+        const b = document.createElement("button"); b.type = "button"; b.className = "mono";
+        b.textContent = label; b.onclick = () => go(path); li.appendChild(b);
+      }
+      crumbs.appendChild(li);
+    });
+  }
+  async function go(path) {
+    const data = await call("GET", `${api}?path=${encodeURIComponent(path)}`);
+    if (!data) { if (path) { here = ""; history.replaceState(null, "", "#"); } return; }
+    here = data.path;
+    history.replaceState(null, "", "#" + encodeURIComponent(here));
+    showCrumbs();
+    rows.replaceChildren();
+    if (!data.entries.length) {
+      const tr = rows.insertRow(), td = tr.insertCell();
+      td.colSpan = 4; td.className = "muted"; td.textContent = "Empty folder.";
+    }
+    for (const e of data.entries) {
+      const path = join(here, e.name), tr = rows.insertRow();
+      const name = tr.insertCell(); name.className = "files-name";
+      // what it is, then a link mark: a broken link only its own icon
+      name.appendChild(iconOf(e.broken ? "broken" : e.kind));
+      if (e.link && !e.broken) name.appendChild(iconOf("link"));
+      if (e.kind === "dir" && !e.broken) {
+        const b = document.createElement("button"); b.type = "button"; b.className = "mono";
+        b.textContent = e.name; b.onclick = () => go(path); name.appendChild(b);
+      } else {
+        const span = document.createElement("span"); span.className = "mono"; span.textContent = e.name;
+        name.appendChild(span);
+      }
+      if (e.link) {
+        const to = document.createElement("div"); to.className = "muted mono";
+        to.textContent = (e.broken ? "broken link to " : "→ ") + e.link; name.appendChild(to);
+      }
+      const title = e.broken ? "a link to nothing" : e.link ? `a symbolic link to ${e.link}` : e.kind === "dir" ? "a folder" : "a file";
+      name.title = title;
+      tr.insertCell().textContent = e.kind === "file" && !e.broken ? size(e.size) : "";
+      tr.insertCell().textContent = e.modified ? new Date(e.modified).toLocaleString() : "";
+      const actions = document.createElement("div"); actions.className = "actions"; actions.style.margin = "0";
+      if (e.kind === "file" && !e.broken) {
+        const a = document.createElement("a"); a.className = "button"; a.href = `${api}/download?path=${encodeURIComponent(path)}`;
+        a.appendChild(iconOf("download")); a.appendChild(document.createTextNode("Download"));
+        actions.appendChild(a);
+        actions.appendChild(button("Open", "View and edit it as text", () => edit(path)));
+      }
+      actions.appendChild(button("Rename", e.link ? "Rename the link (not what it points to)" : "", async () => {
+        const to = prompt(`New name of ${e.name}:`, e.name);
+        if (to && to !== e.name && await call("POST", `${api}/rename`, {path, name: to})) go(here);
+      }));
+      actions.appendChild(button("Delete", e.link ? "Delete the link (not what it points to)" : "", async () => {
+        const what = e.link ? `the link ${e.name} (what it points to stays)` : e.kind === "dir" ? `the folder ${e.name} and all it holds` : e.name;
+        if (confirm(`Delete ${what}?`) && await call("POST", `${api}/delete`, {path})) go(here);
+      }));
+      tr.insertCell().appendChild(actions);
+    }
+  }
+
+  // uploads: one after the other, with the percentage
+  async function upload(files) {
+    const done = [], errors = [];
+    for (const file of files) {
+      try {
+        const data = await OmniaUpload.send(`${api}/upload?path=${encodeURIComponent(here)}`, file,
+          {progress: (p) => { state.textContent = `Uploading ${file.name}: ${Math.floor(p)}%`; }});
+        done.push(data.renamed ? `${file.name} (as ${data.name}: the name was taken)` : file.name);
+      } catch (err) { errors.push(`${file.name}: ${err.message}`); }
+    }
+    state.textContent = done.length ? `Uploaded: ${done.join(", ")}` : hint;
+    if (errors.length) fail(errors.join("; "));
+    go(here);
+  }
+  const input = document.getElementById("files-input");
+  document.getElementById("files-upload").onclick = () => input.click();
+  input.onchange = () => { const files = [...input.files]; input.value = ""; if (files.length) upload(files); };
+  const hasFiles = (ev) => ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
+  // a file dropped beside the list would make the browser open it
+  for (const name of ["dragover", "drop"]) window.addEventListener(name, (ev) => { if (hasFiles(ev)) ev.preventDefault(); });
+  box.addEventListener("dragover", (ev) => { if (!hasFiles(ev)) return; ev.preventDefault(); ev.dataTransfer.dropEffect = "copy"; box.classList.add("files-drop"); });
+  box.addEventListener("dragleave", (ev) => { if (!box.contains(ev.relatedTarget)) box.classList.remove("files-drop"); });
+  box.addEventListener("drop", (ev) => {
+    box.classList.remove("files-drop");
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    const files = [...ev.dataTransfer.files];
+    if (files.length) upload(files); else fail("Nothing to upload: drop files (folders are not uploaded)");
+  });
+  document.getElementById("files-mkdir").onclick = async () => {
+    const name = prompt("Name of the new folder:");
+    if (name && await call("POST", `${api}/mkdir`, {path: here, name})) go(here);
+  };
+  document.getElementById("files-refresh").onclick = () => go(here);
+
+  // the text editor: the file as it was read, saved the same way (encoding, line ends)
+  const editor = document.getElementById("files-editor"), text = document.getElementById("files-editor-text");
+  const editorError = document.getElementById("files-editor-error");
+  let editing = null;
+  async function edit(path) {
+    const data = await call("GET", `${api}/text?path=${encodeURIComponent(path)}`);
+    if (!data) return;
+    editing = {path, encoding: data.encoding, crlf: data.crlf, bom: data.bom};
+    document.getElementById("files-editor-title").textContent = path;
+    document.getElementById("files-editor-info").textContent =
+      `${data.encoding}${data.bom ? " with BOM" : ""}, ${data.crlf ? "Windows (CR LF)" : "Unix (LF)"} line ends: kept when saved`;
+    text.value = data.text;
+    editorError.textContent = "";
+    editor.showModal();
+  }
+  document.getElementById("files-editor-cancel").onclick = () => editor.close();
+  document.getElementById("files-editor-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const resp = await fetch(`${api}/text`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...editing, text: text.value})});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { editorError.textContent = data.error || data.detail || ("Error " + resp.status); return; }
+    editor.close();
+    state.textContent = `Saved ${editing.path}`;
+    go(here);
+  });
+  go(here);
+})();
+</script>
+{% endmacro %}

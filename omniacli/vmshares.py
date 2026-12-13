@@ -37,6 +37,8 @@ SCOPES = ("local", "linked")
 LETTERS = "DEFGHIJKLMNOPQRSTUVWXYZ"
 # the name of a share in a VirtualBox VM: the guest reaches it as \\vboxsvr\omniacli-<name>
 VBOX_PREFIX = "omniacli-"
+# the largest file the file explorer takes (a build's installer fits)
+UPLOAD_MAX = 8 << 30
 
 
 @dataclass

@@ -314,6 +314,21 @@ shares:
 - Removing a space takes it off OmniaCLI and its machines: its folder and
   files stay. Renaming it renames its folder. The folder of the spaces
   changes only while there is none.
+- **Files** on a space's row opens its file explorer (`/vms/shares/<name>`,
+  the widget `_files.html`, admins only): browse its folders (the folder is
+  kept in the address, `#tools/bin`), upload files with the button or by
+  dropping them on the list (up to 8 GiB each; a name already there gets
+  `name-1.ext`, never replaced), download, make a folder, rename and delete
+  (a whole folder with what it holds). Icons tell a folder, a file, a
+  symbolic link (with where it points) and a broken link. Renaming or
+  deleting a link acts on the link, never on what it points to; opening a
+  folder through a link shows the folder it points to.
+- **Open** shows a text file (up to 2 MiB) and edits it: it is saved in the
+  encoding it was read in (UTF-8, with its BOM if it had one, or cp1252, a
+  `.bat` written by Notepad) and with its line ends (Windows CR LF kept).
+  A file with a NUL byte, or that neither encoding reads, is not opened.
+  Names Windows refuses (`\ / : * ? " < > |`, a final dot or space) cannot
+  be given. Every change is in the access log, every download too.
 - `scope: linked` and `links` are kept, but the sync between OmniaCLIs is
   not done yet.
 

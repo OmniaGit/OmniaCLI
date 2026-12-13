@@ -1005,3 +1005,97 @@ async def test_shared_spaces_reach_the_machines(client, fake_vbox, tmp_path):
     assert set(folders) == {"share", "work", "manual", "omniacli-tools", "omniacli-out", "omniacli-xs"}
     assert folders["omniacli-tools"]["mount_point"] == "R:"
     assert "Shared space logs taken off build" in "\n".join(data["lines"])
+
+
+def test_share_files(tmp_path):
+    from omniacli import sharefiles
+    from omniacli.sharefiles import FileRefused
+
+    root, outside = tmp_path / "space", tmp_path / "outside"
+    (root / "scripts").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "far.txt").write_text("far")
+    (root / "to-outside").symlink_to(outside)
+    (root / "gone").symlink_to(tmp_path / "nothing")
+    (root / "scripts" / "build.bat").write_bytes("echo città\r\nexit 0\r\n".encode("cp1252"))
+    listed = {e["name"]: e for e in sharefiles.list_dir(root, "")}
+    assert [e["name"] for e in sharefiles.list_dir(root, "")] == ["scripts", "to-outside", "gone"]
+    assert listed["to-outside"]["kind"] == "dir" and listed["to-outside"]["link"] == str(outside)
+    assert listed["gone"]["broken"] and listed["gone"]["link"] == str(tmp_path / "nothing")
+    # links are followed: what an admin put there
+    assert [e["name"] for e in sharefiles.list_dir(root, "to-outside")] == ["far.txt"]
+    for bad in ("..", "scripts/../..", "a//b", "./x"):
+        with pytest.raises(FileRefused):
+            sharefiles.resolve(root, bad)
+
+    text = sharefiles.read_text(root, "scripts/build.bat")
+    assert text == {"text": "echo città\nexit 0\n", "encoding": "cp1252", "crlf": True, "bom": False}
+    sharefiles.write_text(root, "scripts/build.bat", "echo più\nexit 1\n", "cp1252", True)
+    assert (root / "scripts" / "build.bat").read_bytes() == "echo più\r\nexit 1\r\n".encode("cp1252")
+    with pytest.raises(FileRefused, match="cannot be written in cp1252"):
+        sharefiles.write_text(root, "scripts/build.bat", "日本", "cp1252")
+    (root / "bin.dat").write_bytes(b"\x00\x01")
+    with pytest.raises(FileRefused, match="not a text file"):
+        sharefiles.read_text(root, "bin.dat")
+    # through a link: the file it points to, the link stays a link
+    sharefiles.write_text(root, "to-outside/far.txt", "near")
+    assert (outside / "far.txt").read_text() == "near" and (root / "to-outside").is_symlink()
+
+    assert sharefiles.make_dir(root, "scripts", "out") == "scripts/out"
+    for bad in ("a:b", "x?", "con.", "", "..", "a/b"):
+        with pytest.raises(FileRefused):
+            sharefiles.make_dir(root, "", bad)
+    with pytest.raises(FileRefused, match="exists already"):
+        sharefiles.make_dir(root, "scripts", "out")
+    assert sharefiles.rename(root, "to-outside", "linked") == "linked"
+    assert (root / "linked").is_symlink() and outside.is_dir()
+    # deleting a link or a folder holding a link never touches what they point to
+    (root / "scripts" / "out" / "back").symlink_to(outside)
+    sharefiles.delete(root, "scripts")
+    sharefiles.delete(root, "linked")
+    sharefiles.delete(root, "gone")
+    assert (outside / "far.txt").read_text() == "near" and sorted(p.name for p in root.iterdir()) == ["bin.dat"]
+    with pytest.raises(FileRefused, match="in its settings"):
+        sharefiles.delete(root, "")
+
+
+async def test_share_files_through_the_routes(client, tmp_path):
+    folder = tmp_path / "shares"
+    await client.post("/api/vm-shares/save", headers=auth(), json={"folder": str(folder)})
+    assert (await client.post("/api/vm-shares/save", headers=auth(), json={"name": "scripts", "letter": "S"})).status_code == 200
+    api = "/api/vm-shares/scripts/files"
+    assert (await client.post(f"{api}/mkdir", headers=auth(), json={"path": "", "name": "bin"})).json()["path"] == "bin"
+    resp = await client.post(f"{api}/upload?path=bin&name=run.bat", headers={**auth(), "Content-Type": "application/octet-stream"},
+                             content=b"echo 1\r\n")
+    assert resp.json() == {"name": "run.bat", "renamed": False}
+    resp = await client.post(f"{api}/upload?path=bin&name=run.bat", headers={**auth(), "Content-Type": "application/octet-stream"},
+                             content=b"echo 2\r\n")
+    assert resp.json() == {"name": "run-1.bat", "renamed": True}
+    details = [e["detail"] for e in client.app.state.access_log.recent()]
+    assert any("shared space scripts: bin/run-1.bat uploaded (8 bytes)" in d for d in details), details[-5:]
+    assert (await client.post(f"{api}/upload?path=bin&name=a:b", headers=auth(), content=b"x")).status_code == 400
+    listed = (await client.get(f"{api}?path=bin", headers=auth())).json()
+    assert listed["path"] == "bin" and [e["name"] for e in listed["entries"]] == ["run-1.bat", "run.bat"]
+    assert (await client.get(f"{api}?path=..", headers=auth())).status_code == 400
+    assert (await client.get(f"{api}?path=nope", headers=auth())).status_code == 404
+    text = (await client.get(f"{api}/text?path=bin/run.bat", headers=auth())).json()
+    assert text["text"] == "echo 1\n" and text["crlf"]
+    resp = await client.post(f"{api}/text", headers=auth(), json={**text, "path": "bin/run.bat", "text": "echo 3\n"})
+    assert resp.status_code == 200
+    download = await client.get(f"{api}/download?path=bin/run.bat", headers=auth())
+    assert download.content == b"echo 3\r\n" and 'filename="run.bat"' in download.headers["content-disposition"]
+    assert any("shared space scripts: bin/run.bat" in e["detail"] for e in client.app.state.access_log.recent()
+               if e["event"] == "download")
+    assert (await client.post(f"{api}/rename", headers=auth(), json={"path": "bin/run-1.bat", "name": "two.bat"})).json()["path"] == "bin/two.bat"
+    assert (await client.post(f"{api}/delete", headers=auth(), json={"path": "bin/two.bat"})).status_code == 200
+    assert sorted(p.name for p in (folder / "scripts" / "bin").iterdir()) == ["run.bat"]
+    assert (await client.post(f"{api}/chmod", headers=auth(), json={"path": "bin"})).status_code == 404
+    assert (await client.get("/api/vm-shares/nope/files", headers=auth())).status_code == 404
+    page = await client.get("/vms/shares/scripts", headers=auth())
+    assert page.status_code == 200 and 'data-api="/api/vm-shares/scripts/files"' in page.text
+    assert "\\\\vboxsvr\\omniacli-scripts" in page.text
+    assert 'href="/vms/shares/scripts">Files</a>' in (await client.get("/vms", headers=auth())).text
+    # a developer sees none of it
+    from .test_vbox import DEV_TOKEN
+    dev = {"Authorization": f"Bearer {DEV_TOKEN}"}
+    assert (await client.get(f"{api}?path=", headers=dev)).status_code == 403

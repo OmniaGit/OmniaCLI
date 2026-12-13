@@ -1,0 +1,14 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% block title %}{{ share.name }} · Shared spaces · OmniaCLI{% endblock %}
+{% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
+{{ crumbs([("Dashboard", "/"), ("Virtual machines", "/vms"), ("Shared space " ~ share.name, None)]) }}
+{% endblock %}
+{% block content %}
+{% from "_files.html" import files with context %}
+<h1>Shared space {{ share.name }}</h1>
+<p class="muted">{% if share.label %}{{ share.label }} · {% endif %}{% if share.scope == "linked" %}synced{% if share.links %} with {{ share.links | join(", ") }}{% endif %}{% else %}local: the machines of this OmniaCLI{% endif %}
+{% if share.letter %} · {{ share.letter }}: in a Windows guest{% endif %} · <span class="mono">\\vboxsvr\omniacli-{{ share.name }}</span>
+· on this computer <span class="mono">{{ root }}</span></p>
+{{ files(api) }}
+{% endblock %}

@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 import jinja2
-from fastapi import Body, Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException, status
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketException, status
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -38,7 +38,7 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
 from . import (backupchoices, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
-               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares,
+               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, sharefiles,
                workspacehelper, workspaceops)
 from .accesslog import AccessLog
 from .diskhistory import DiskHistory, DiskRecorder
@@ -296,7 +296,7 @@ def _same_origin(request: Request) -> bool:
 
 
 # what a request does not say in its path: never a password, a token or a key
-_AUDIT_FIELDS = ("name", "role", "host", "server", "kind")
+_AUDIT_FIELDS = ("name", "role", "host", "server", "kind", "path")
 _AUDIT_MAX_BODY = 64 * 1024
 # polled, or they change nothing: an access log full of them would hide the rest
 _NOT_AUDITED = re.compile(r"/logout|/api/pullers/[^/]+/producer|/api/servers/(check|branches)")
@@ -4214,6 +4214,116 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             except OSError as exc:
                 return refuse(f"Cannot write the shared spaces: {exc}", 500)
         return {"ok": True, "kept": str(config.path(name))}
+
+    # --- the files of a shared space: the file explorer (_files.html) -------
+
+    def share_root(name: str) -> Path:
+        config = vm_shares()
+        if name not in config.shares:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No shared space {name}")
+        root = config.path(name)
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def file_refused(exc: "sharefiles.FileRefused"):
+        return refuse(str(exc), exc.code)
+
+    @app.get("/vms/shares/{name}", dependencies=[Depends(admin)])
+    async def vm_share_page(request: Request, name: str):
+        root = share_root(name)
+        share = vm_shares().shares[name]
+        return _TEMPLATES.TemplateResponse(request, "vm_share.html", {
+            "share": share, "root": str(root),
+            "api": f"/api/vm-shares/{quote(name, safe='')}/files"})
+
+    @app.get("/api/vm-shares/{name}/files", dependencies=[Depends(admin)])
+    async def vm_share_files(name: str, path: str = ""):
+        try:
+            return {"path": "/".join(sharefiles.parts(path)),
+                    "entries": await asyncio.to_thread(sharefiles.list_dir, share_root(name), path)}
+        except sharefiles.FileRefused as exc:
+            return file_refused(exc)
+
+    @app.get("/api/vm-shares/{name}/files/download")
+    async def vm_share_download(request: Request, name: str, path: str, me: Principal = Depends(admin)):
+        try:
+            target = sharefiles.a_file(share_root(name), path)
+        except sharefiles.FileRefused as exc:
+            return file_refused(exc)
+        who = f" for {me.on_behalf}" if me.on_behalf else ""
+        access_log.record("download", me.kind, me.name, request.client.host if request.client else "",
+                          f"shared space {name}: {path}{who}")
+        return FileResponse(target, media_type="application/octet-stream", filename=target.name)
+
+    @app.get("/api/vm-shares/{name}/files/text", dependencies=[Depends(admin)])
+    async def vm_share_text(name: str, path: str):
+        try:
+            return await asyncio.to_thread(sharefiles.read_text, share_root(name), path)
+        except sharefiles.FileRefused as exc:
+            return file_refused(exc)
+
+    @app.post("/api/vm-shares/{name}/files/text", dependencies=[Depends(admin)])
+    async def vm_share_text_save(name: str, payload: dict = Body(...)):
+        if not isinstance(payload.get("text"), str):
+            return refuse("No text")
+        try:
+            await asyncio.to_thread(sharefiles.write_text, share_root(name), str(payload.get("path") or ""),
+                                    payload["text"], str(payload.get("encoding") or "utf-8"),
+                                    bool(payload.get("crlf")), bool(payload.get("bom")))
+        except sharefiles.FileRefused as exc:
+            return file_refused(exc)
+        except OSError as exc:
+            return refuse(f"Cannot write it: {exc.strerror or exc}", 500)
+        return {"ok": True}
+
+    @app.post("/api/vm-shares/{name}/files/upload")
+    async def vm_share_upload(request: Request, name: str, path: str = "", file: str = Query("", alias="name"),
+                              me: Principal = Depends(admin)):
+        """A file (the raw body, _upload.html) into a folder of the space; a
+        name already there: the file gets name-1.ext."""
+        try:
+            folder = sharefiles.resolve(share_root(name), path)
+            file = sharefiles.check_new_name(file)
+        except sharefiles.FileRefused as exc:
+            return file_refused(exc)
+        if not folder.is_dir():
+            return refuse(f"No folder {path or '/'}", status.HTTP_404_NOT_FOUND)
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > vmshares.UPLOAD_MAX:
+            return refuse(f"{file}: more than {vmshares.UPLOAD_MAX >> 30} GiB", 413)
+        free = shutil.disk_usage(folder).free
+        if free - (int(length) if length.isdigit() else 0) < puller.MIN_FREE:
+            return refuse(f"{file}: {free >> 20} MiB free here, not enough", status.HTTP_507_INSUFFICIENT_STORAGE)
+        try:
+            dest = await shell.save_drop(folder, file, request.stream(), limit=vmshares.UPLOAD_MAX)
+        except shell.DropRefused as exc:
+            return refuse(str(exc), 413)
+        except ClientDisconnect:
+            return refuse(f"{file}: the upload was interrupted")
+        except OSError as exc:
+            return refuse(f"{file}: {exc.strerror or exc}", 500)
+        who = f" for {me.on_behalf}" if me.on_behalf else ""
+        access_log.record("action", me.kind, me.name, request.client.host if request.client else "",
+                          f"shared space {name}: {'/'.join([*sharefiles.parts(path), dest.name])} uploaded "
+                          f"({dest.stat().st_size} bytes){who}"[:300])
+        return {"name": dest.name, "renamed": dest.name != file}
+
+    @app.post("/api/vm-shares/{name}/files/{what}", dependencies=[Depends(admin)])
+    async def vm_share_file_action(name: str, what: str, payload: dict = Body(...)):
+        """mkdir (name, in folder path), rename (path to name), delete (path)."""
+        path, new = str(payload.get("path") or ""), str(payload.get("name") or "")
+        actions = {"mkdir": lambda root: sharefiles.make_dir(root, path, new),
+                   "rename": lambda root: sharefiles.rename(root, path, new),
+                   "delete": lambda root: sharefiles.delete(root, path)}
+        if what not in actions:
+            return refuse(f"No action {what}", status.HTTP_404_NOT_FOUND)
+        try:
+            done = await asyncio.to_thread(actions[what], share_root(name))
+        except sharefiles.FileRefused as exc:
+            return file_refused(exc)
+        except OSError as exc:
+            return refuse(f"{path or new}: {exc.strerror or exc}", 500)
+        return {"ok": True, "path": done or ""}
 
     async def start_machine(job: Job, vm: "virtualmachines.VirtualMachine", vm_type) -> None:
         """Start it, its shared spaces attached first when it is stopped."""

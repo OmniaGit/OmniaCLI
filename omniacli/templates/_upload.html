@@ -1,7 +1,8 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {# The upload widget: every file the browser sends to OmniaCLI (a backup zip
    to restore, a file dropped on a terminal) goes the same way, as the raw
-   body of a POST to url?name=<the file's name>, with its percentage.
+   body of a POST to url?name=<the file's name> (url&name=... when url has
+   its own query), with its percentage.
 
    {% include "_upload.html" %}   (more than once on a page is fine)
    const sending = OmniaUpload.send(url, file, {type, progress});
@@ -14,7 +15,7 @@ window.OmniaUpload = window.OmniaUpload || {
     const {type = "application/octet-stream", progress = null} = options || {};
     const xhr = new XMLHttpRequest();
     const sending = new Promise((resolve, reject) => {
-      xhr.open("POST", `${url}?name=${encodeURIComponent(file.name)}`);
+      xhr.open("POST", `${url}${url.includes("?") ? "&" : "?"}name=${encodeURIComponent(file.name)}`);
       xhr.setRequestHeader("Content-Type", type);
       // a fetch tells no percentage of what it sends
       if (progress) xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) progress(100 * ev.loaded / ev.total); };
