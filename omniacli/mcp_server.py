@@ -31,6 +31,7 @@ from .jobs import FINISHED, Job, JobFailed, JobManager, filter_jobs
 from .logtail import last_lines
 from .metrics import Sampler
 from .scheduler import AutoUpdater
+from .virtualmachines import MachineRefused
 
 MAX_WAIT = 600  # seconds a tool may wait for its job
 _RECORD = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+ \d+ (\w+) ")
@@ -55,7 +56,14 @@ instance (production too) and list_backups lists an instance's backups, each
 with the path to download it; these two and dev_setup also reach the draft
 servers (complete ones) with an admin token. read_server gives a
 server's whole configuration and add_draft_server adds a server as a draft:
-an administrator makes it live from the web interface (Test & activate)."""
+an administrator makes it live from the web interface (Test & activate).
+With an admin token, the virtual machines of OmniaCLI (its Virtual machines
+page): list_machines (state, commands), machine_action (start, shutdown,
+restart, poweroff), run_machine_command (one of a machine's named commands)
+and run_machine_script (a program of the machine by its path, once). Each is
+a job of the machine, queued behind its other jobs: a command on a stopped
+machine starts it first and shuts it down at the end. Follow a job with
+get_job; it fails when the program exits with a code other than 0."""
 
 
 def _instructions() -> str:
@@ -66,7 +74,10 @@ def _instructions() -> str:
 # the role an MCP token needs for a tool; the others: any token
 TOOL_ROLES = {"update_test": "developer", "backup_test": "developer",
               "backup": "admin", "list_backups": "admin",
-              "read_server": "admin", "add_draft_server": "admin"}
+              "read_server": "admin", "add_draft_server": "admin",
+              # as the Virtual machines page: admins only
+              "list_machines": "admin", "machine_action": "admin",
+              "run_machine_command": "admin", "run_machine_script": "admin"}
 # the role of the token of the request being served, for the list of tools
 _ROLE = contextvars.ContextVar("omniacli_mcp_role", default="user")
 
@@ -134,9 +145,12 @@ def _rpc_summary(body: bytes) -> str:
 
 
 def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampler: Sampler,
-               authenticator: Authenticator, access_log: AccessLog, add_draft) -> tuple[Route, object]:
+               authenticator: Authenticator, access_log: AccessLog, add_draft,
+               machines_of=None, machine_job=None) -> tuple[Route, object]:
     """The /mcp route and the session manager to run in the app's lifespan.
-    add_draft(name, data): the app's own way to add a draft server."""
+    add_draft(name, data): the app's own way to add a draft server.
+    machines_of() and machine_job(name, what, source, payload): the
+    Virtual machines page's own (app.machine_job), raising MachineRefused."""
     server = MCPServer(name="OmniaCLI", instructions=_instructions())
 
     def caller(ctx: Context) -> str:
@@ -429,6 +443,62 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if srv.error:
             result["error"] = srv.error
         return result
+
+    async def machine_tool(ctx: Context, tool: str, name: str, what: str, wait_seconds: int,
+                           payload: dict | None = None) -> dict:
+        need(ctx, tool)
+        if machine_job is None:
+            raise ToolError("This OmniaCLI has no virtual machines")
+        try:
+            job = machine_job(name, what, f"mcp: {caller(ctx)}", payload)
+        except MachineRefused as exc:
+            raise ToolError(str(exc)) from None
+        await _wait(job, wait_seconds)
+        return _job_dict(job, tail=50)
+
+    @server.tool()
+    async def list_machines(ctx: Context) -> list[dict]:
+        """(admin token) The virtual machines: type, state (stopped,
+        running, ...), ready (it takes commands), busy (a job of it runs),
+        error (why it cannot be used), its commands (name, label, script,
+        args, timeout), can_run, can_poweroff, account (the user its commands
+        run as; empty: none saved, they fail)."""
+        need(ctx, "list_machines")
+        if machines_of is None:
+            return []
+        try:
+            return await machines_of()
+        except MachineRefused as exc:
+            raise ToolError(str(exc)) from None
+
+    @server.tool()
+    async def machine_action(machine: str, action: str, ctx: Context, wait_seconds: int = 0) -> dict:
+        """(admin token) start, shutdown, restart or poweroff a virtual
+        machine, as a job of it. A shutdown or restart first waits until it
+        has been running its minimum time (a VirtualBox VM: 180 s by
+        default); poweroff is at once. Waits up to wait_seconds (max 600)
+        for the job; follow it with get_job otherwise."""
+        return await machine_tool(ctx, "machine_action", machine, action, wait_seconds)
+
+    @server.tool()
+    async def run_machine_command(machine: str, command: str, ctx: Context, wait_seconds: int = 0) -> dict:
+        """(admin token) Run one of a virtual machine's named commands
+        (list_machines gives them), as a job of it: a stopped machine is
+        started first and shut down at the end. Its output is the job's log;
+        it fails when the program exits with a code other than 0. Waits up
+        to wait_seconds (max 600); follow it with get_job otherwise."""
+        return await machine_tool(ctx, "run_machine_command", machine, "run", wait_seconds,
+                                  {"command": command})
+
+    @server.tool()
+    async def run_machine_script(machine: str, script: str, ctx: Context, args: str = "",
+                                 timeout: int = 3600, wait_seconds: int = 0) -> dict:
+        """(admin token) Run a program or script of a virtual machine once,
+        by its full path in the machine; args one line split as a shell
+        does; timeout in seconds (1 to 86400). As run_machine_command
+        otherwise."""
+        return await machine_tool(ctx, "run_machine_script", machine, "script", wait_seconds,
+                                  {"script": script, "args": args, "timeout": timeout})
 
     @server.tool()
     async def dev_setup(server_name: str, ctx: Context, role: str = "test") -> dict:

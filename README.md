@@ -1890,6 +1890,10 @@ provides: OmniaCLI installed by hand on Python 3.9 runs without it.
 | `list_backups` | (admin token) an instance's backups, each with its download path |
 | `read_server` | (admin token) a server's whole configuration, active or draft |
 | `add_draft_server` | (admin token) a new server, always a **draft**: it goes live only with Test & activate on the web |
+| `list_machines` | (admin token) the virtual machines of the Virtual machines page: state, whether it takes commands, its commands, the account they run as |
+| `machine_action` | (admin token) start, shutdown, restart or poweroff a virtual machine, as a job of it |
+| `run_machine_command` | (admin token) one of a virtual machine's named commands, as a job of it (a stopped machine is started first and shut down at the end); fails when the program exits with a code other than 0 |
+| `run_machine_script` | (admin token) a program or script of a virtual machine, by its path, once; `args` one line, `timeout` in seconds |
 | `dev_setup` | what a client needs to rebuild an instance locally: remote URLs (without credentials), branches, commits, `addons_path` as repository folders, Odoo and Python versions, the Odoo config options without secrets nor server paths, and the backups to download |
 
 With an admin token `dev_setup`, `backup` and `list_backups` also reach the

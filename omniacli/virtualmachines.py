@@ -52,6 +52,15 @@ DEFAULT_COMMAND_TIMEOUT = 3600
 MAX_COMMAND_TIMEOUT = 24 * 3600
 
 
+
+class MachineRefused(Exception):
+    """A machine's job refused before it starts: the page's routes answer
+    it with its HTTP code, the MCP tools as a tool error."""
+
+    def __init__(self, message: str, code: int = 400):
+        super().__init__(message)
+        self.code = code
+
 @dataclass
 class Command:
     """A command of a machine, called by its name: a program or script in

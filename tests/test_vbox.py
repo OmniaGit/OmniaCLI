@@ -24,6 +24,8 @@ from .conftest import BasicAsSession, PASSWORD, USER_HASH
 
 HOST = "omniacli.test"
 TEMPLATE_PASSWORD = "template-root"
+ADMIN_TOKEN = "vm-admin-token"
+DEV_TOKEN = "vm-dev-token"
 
 
 def auth(user="admin"):
@@ -83,13 +85,17 @@ async def client(tmp_path):
     conf = tmp_path / "conf"
     conf.mkdir()
     settings = parse_settings({
-        "auth": {"users": {"admin": USER_HASH, "dev": {"password": USER_HASH, "role": "developer"}}},
+        "auth": {"users": {"admin": USER_HASH, "dev": {"password": USER_HASH, "role": "developer"}},
+                 # MCP tokens (test_virtualmachines: the machine tools)
+                 "tokens": {"vm-admin": {"token": hash_token(ADMIN_TOKEN), "role": "admin"},
+                            "vm-dev": {"token": hash_token(DEV_TOKEN), "role": "developer"}}},
         "backup_dir": str(tmp_path / "backups"), "jobs_dir": str(tmp_path / "jobs"),
         "servers_file": "servers.yaml",
     }, base_dir=conf)
     app = create_app(settings)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(app)), base_url=f"http://{HOST}") as c:
         c.settings = settings
+        c.app = app
         yield c
 
 

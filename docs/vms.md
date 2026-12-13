@@ -200,6 +200,11 @@ build-windows:
   `metrics` `Net/Rate` stayed at 0 B/s on the same VM, even after `metrics
   setup`); the disk is its first hard disk, the space its file takes on this
   computer against its size (not what the guest's file systems use).
+- **Through MCP** (an admin token, as the page): `list_machines`,
+  `machine_action`, `run_machine_command` and `run_machine_script` make the
+  same jobs as the page's buttons (one function, `machine_job` in app.py),
+  started by `mcp: <token>`; `wait_seconds` (up to 600) waits for the job,
+  `get_job` follows it after.
 - Admins only, as the rest of the page.
 
 ## Not done yet

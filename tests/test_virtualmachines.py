@@ -473,3 +473,95 @@ async def test_shutdown_waits_until_it_ran_long_enough(client, fake_vbox):
     assert vbox.state_time("2026-12-12T18:53:57.287000000") == datetime.datetime(
         2026, 12, 12, 18, 53, 57, tzinfo=datetime.timezone.utc)
     assert vbox.state_time("") is None
+
+
+# --- the MCP tools -------------------------------------------------------------
+
+
+async def test_machines_through_mcp(client, fake_vbox):
+    pytest.importorskip("mcp")  # the SDK needs Python 3.10
+    import json
+
+    from .test_vbox import ADMIN_TOKEN, DEV_TOKEN
+
+    def headers(token):
+        return {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json"}
+
+    async def rpc(token, method, params):
+        resp = await client.post("/mcp", headers=headers(token), content=json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+        assert resp.status_code == 200, resp.text
+        return resp.json()["result"]
+
+    async def call(tool, token=ADMIN_TOKEN, **arguments):
+        result = await rpc(token, "tools/call", {"name": tool, "arguments": arguments})
+        if result.get("isError"):
+            return {"error": result["content"][0]["text"]}
+        if "structuredContent" in result:
+            content = result["structuredContent"]
+            return content.get("result", content) if set(content) == {"result"} else content
+        return json.loads(result["content"][0]["text"])
+
+    data = fake_vbox()
+    data["vms"][0].update(root_password="s3cret", scripts={"/root/build.sh": {"output": "built"},
+                                                           "/root/broken.sh": {"exit": 2}})
+    fake_vbox(vms=data["vms"])
+    resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+        "name": "build", "type": "vbox_linux", "values": {"vm": "debian13", "settle": 0},
+        "guest_user": "root", "guest_password": "s3cret",
+        "commands": {"build": {"script": "/root/build.sh", "args": "--all", "label": "Build"}}})
+    assert resp.status_code == 200, resp.text
+
+    # the MCP session manager runs in the app's lifespan, in a task of its own (as test_app's client)
+    import asyncio
+    started, stop = asyncio.Event(), asyncio.Event()
+
+    async def lifespan():
+        async with client.app.router.lifespan_context(client.app):
+            started.set()
+            await stop.wait()
+    task = asyncio.create_task(lifespan())
+    await asyncio.wait({task, asyncio.ensure_future(started.wait())}, return_when=asyncio.FIRST_COMPLETED)
+    try:
+        await _machines_through_mcp(call, rpc, fake_vbox)
+    finally:
+        stop.set()
+        await task
+
+
+async def _machines_through_mcp(call, rpc, fake_vbox):
+    from .test_vbox import ADMIN_TOKEN, DEV_TOKEN
+
+    machine_tools = {"list_machines", "machine_action", "run_machine_command", "run_machine_script"}
+    admin_tools = {t["name"] for t in (await rpc(ADMIN_TOKEN, "tools/list", {}))["tools"]}
+    dev_tools = {t["name"] for t in (await rpc(DEV_TOKEN, "tools/list", {}))["tools"]}
+    assert machine_tools <= admin_tools and not machine_tools & dev_tools
+    assert "role admin" in (await call("list_machines", token=DEV_TOKEN))["error"]
+
+    listed = await call("list_machines")
+    assert [(m["name"], m["state"], m["account"]) for m in listed] == [("build", "stopped", "root")]
+    assert listed[0]["commands"][0]["name"] == "build"
+
+    job = await call("run_machine_command", machine="build", command="build", wait_seconds=30)
+    assert job["status"] == "success", job
+    assert "built" in "\n".join(job["log"]) and job["title"] == "Build on build"
+    assert job["source"] == "mcp: vm-admin"
+    assert fake_vbox()["vms"][0]["ran"][-1] == ["/root/build.sh", "--all"]
+    assert fake_vbox()["vms"][0]["state"] == "poweroff"
+
+    job = await call("run_machine_script", machine="build", script="/root/broken.sh", args="x 'y z'",
+                     wait_seconds=30)
+    assert job["status"] == "failed" and job["error"] == "/root/broken.sh exited with 2 on build"
+    assert fake_vbox()["vms"][0]["ran"][-1] == ["/root/broken.sh", "x", "y z"]
+
+    job = await call("machine_action", machine="build", action="start", wait_seconds=30)
+    assert job["status"] == "success" and fake_vbox()["vms"][0]["state"] == "running"
+    job = await call("machine_action", machine="build", action="poweroff", wait_seconds=30)
+    assert job["status"] == "success" and fake_vbox()["vms"][0]["state"] == "poweroff"
+
+    assert "has no command nope (it has: build)" in (await call("run_machine_command", machine="build",
+                                                                command="nope"))["error"]
+    assert "No virtual machine ghost" in (await call("machine_action", machine="ghost", action="start"))["error"]
+    assert "No action fly" in (await call("machine_action", machine="build", action="fly"))["error"]
+    assert "no script" in (await call("run_machine_script", machine="build", script=""))["error"]

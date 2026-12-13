@@ -94,7 +94,7 @@ from .config import (
 )
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
-from .jobs import JobFailed, JobManager, filter_jobs
+from .jobs import Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
                          VmHost, VmState, restore_fetched)
 from .pullcrypto import new_key
@@ -581,7 +581,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
         # add_draft_server is defined further down, with the configuration's lock
         mcp_route, mcp_manager = create_mcp(settings, jobs, updater, sampler, authenticator, access_log,
-                                            lambda name, data: add_draft_server(name, data))
+                                            lambda name, data: add_draft_server(name, data),
+                                            machines_of=lambda: machines_for_mcp(),
+                                            machine_job=lambda *args: machine_job(*args))
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -4108,20 +4110,60 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     vm_host = _VmHost()
 
-    def usable_machine(name: str):
-        """The machine and its type, or the refusal to answer."""
-        vm = a_machine(name)
+    def machine_job(name: str, what: str, source: str, payload: dict | None = None) -> Job:
+        """A job of a machine, for the page and the MCP tools alike. what: an
+        action of _VM_ACTIONS; "run", the command payload["command"]; or
+        "script", payload's script, args and timeout run once."""
+        try:
+            vm = virtual_machines().get(name)
+        except HTTPException as exc:
+            raise virtualmachines.MachineRefused(str(exc.detail), exc.status_code) from None
+        if vm is None:
+            raise virtualmachines.MachineRefused(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
         if vm.error:
-            return vm, None, refuse(f"{name}: {vm.error}")
+            raise virtualmachines.MachineRefused(f"{name}: {vm.error}")
         vm_type = vm_types()[vm.type]
         why = vm_type.available()
         if why:
-            return vm, None, refuse(f"{name}: {why}")
-        return vm, vm_type, None
+            raise virtualmachines.MachineRefused(f"{name}: {why}")
+        payload = payload or {}
+        if what in ("run", "script"):
+            if not vm_type.can_run_commands:
+                raise virtualmachines.MachineRefused(f"A machine of type {vm.type} runs no commands")
+            if what == "run":
+                cmd = vm.commands.get(str(payload.get("command") or ""))
+                if cmd is None:
+                    raise virtualmachines.MachineRefused(f"{name} has no command {payload.get('command')}"
+                                         + (f" (it has: {', '.join(vm.commands)})" if vm.commands else ""),
+                                         status.HTTP_404_NOT_FOUND)
+                title = f"{cmd.label or cmd.name} on {name}"
+            else:
+                try:
+                    cmd = virtualmachines.parse_command("once", {"script": payload.get("script"),
+                                                                 "args": payload.get("args"),
+                                                                 "timeout": payload.get("timeout")}, name)
+                except ConfigError as exc:
+                    raise virtualmachines.MachineRefused(str(exc).replace(", command once", "")) from None
+                title = f"Run {cmd.script} on {name}"
 
-    def submit_machine_job(vm, vm_type, title: str, me: Principal, action) -> dict:
-        job = jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], f"manual: {me}", action)
-        return {"job": job.id}
+            async def action(job):
+                await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
+        elif what in _VM_ACTIONS:
+            if what == "poweroff" and not vm_type.can_poweroff:
+                raise virtualmachines.MachineRefused(f"A machine of type {vm.type} cannot be powered off")
+            title = f"{_VM_ACTIONS[what]} {name}"
+
+            async def action(job):
+                await getattr(vm_type, what)(job, vm)
+        else:
+            raise virtualmachines.MachineRefused(f"No action {what}", status.HTTP_404_NOT_FOUND)
+        return jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, action)
+
+    def machine_route(name: str, what: str, me: Principal, payload: dict | None = None):
+        try:
+            return {"job": machine_job(name, what, f"manual: {me}", payload).id}
+        except virtualmachines.MachineRefused as exc:
+            return refuse(str(exc), exc.code)
 
     async def run_in_machine(job, vm, vm_type, script: str, args: list[str], timeout: float) -> None:
         """A command in the machine: started first when it is stopped, and
@@ -4152,55 +4194,30 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/virtual-machines/{name}/run/{command}")
     async def vm_run(name: str, command: str, me: Principal = Depends(admin)):
         """Run a command of the machine, by its name: a job of the machine."""
-        vm, vm_type, refused = usable_machine(name)
-        if refused is not None:
-            return refused
-        cmd = vm.commands.get(command)
-        if cmd is None:
-            return refuse(f"{name} has no command {command}", status.HTTP_404_NOT_FOUND)
-        if not vm_type.can_run_commands:
-            return refuse(f"A machine of type {vm.type} runs no commands")
-
-        async def action(job):
-            await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
-
-        return submit_machine_job(vm, vm_type, f"{cmd.label or cmd.name} on {name}", me, action)
+        return machine_route(name, "run", me, {"command": command})
 
     @app.post("/api/virtual-machines/{name}/script")
     async def vm_script(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
         """Run a program or script of the machine given by its path, once
         (an admin's: the named commands are the everyday ones)."""
-        vm, vm_type, refused = usable_machine(name)
-        if refused is not None:
-            return refused
-        if not vm_type.can_run_commands:
-            return refuse(f"A machine of type {vm.type} runs no commands")
-        try:
-            cmd = virtualmachines.parse_command("once", {"script": payload.get("script"), "args": payload.get("args"),
-                                                         "timeout": payload.get("timeout")}, name)
-        except ConfigError as exc:
-            return refuse(str(exc).replace(", command once", ""))
-
-        async def action(job):
-            await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
-
-        return submit_machine_job(vm, vm_type, f"Run {cmd.script} on {name}", me, action)
+        return machine_route(name, "script", me, payload)
 
     @app.post("/api/virtual-machines/{name}/{what}")
     async def vm_action(name: str, what: str, me: Principal = Depends(admin)):
         """Start, shut down, restart or power off a machine: a job of it."""
         if what not in _VM_ACTIONS:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No action {what}")
-        vm, vm_type, refused = usable_machine(name)
-        if refused is not None:
-            return refused
-        if what == "poweroff" and not vm_type.can_poweroff:
-            return refuse(f"A machine of type {vm.type} cannot be powered off")
+        return machine_route(name, what, me)
 
-        async def action(job):
-            await getattr(vm_type, what)(job, vm)
-
-        return submit_machine_job(vm, vm_type, f"{_VM_ACTIONS[what]} {name}", me, action)
+    async def machines_for_mcp() -> list[dict]:
+        """The machines as their rows show them, for list_machines."""
+        try:
+            vms = virtual_machines()
+        except HTTPException as exc:
+            raise virtualmachines.MachineRefused(str(exc.detail), exc.status_code) from None
+        keep = ("name", "label", "type", "describe", "state", "detail", "ready", "busy", "error",
+                "backup_text", "commands", "can_run", "can_poweroff", "account")
+        return [{k: row[k] for k in keep} for row in await asyncio.gather(*(vm_row(vm) for vm in vms.values()))]
 
     @app.post("/api/vms/{vm}/start", dependencies=[Depends(admin)])
     async def vm_start(vm: str):
