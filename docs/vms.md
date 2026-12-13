@@ -186,19 +186,32 @@ build-windows:
   page checks that the machine or the link exists; renaming a machine
   renames it in the backups that name it, and a machine that is another's
   backup is not removed. It declares the same command names.
-- **A backup on a linked OmniaCLI takes a named command** (from the page,
-  `omniacli machine run` or MCP; not the actions nor Run script):
+- **The backup takes a named command** (from the page, `omniacli machine
+  run` or MCP; not the actions nor Run script), on this OmniaCLI or on a
+  linked one, with its own definition of the command (its script may
+  differ):
   - when the machine **cannot be used** (its type missing or unusable here,
     settings its type refuses): straight away;
-  - when it is **busy** (a job of it runs) and its backup is free: OmniaCLI
-    asks the linked one (`GET /api/virtual-machines`) whether the backup
-    exists, can be used, has the command and is not busy; otherwise the
-    command waits here, and its log says why;
+  - when it is **busy** (a job of it runs) and its backup is free (here:
+    its own machine and its jobs; on a link: OmniaCLI asks the linked one,
+    `GET /api/virtual-machines`, whether the backup exists, can be used, has
+    the command and is not busy); otherwise the command waits here, and its
+    log says why;
   - when it **cannot be started** (its VM missing, a start that fails: the
     Guest Additions that do not answer, a Windows at its Recovery screen):
     the job, after shutting it down if it started it, sends the command
     on. A command that ran and failed is not run again on the backup: the
-    build failed.
+    build failed. A backup on this OmniaCLI is then taken only when it is
+    free, without waiting for it: the job holds its machine, and two
+    machines that are each other's backup, failing at once, would wait for
+    each other forever; busy, the job fails saying so.
+
+  On this OmniaCLI the backup runs the command as the job of both machines
+  ("Build on build2 (backup of build)" when sent straight away, the jobs of
+  build2 waiting for it). A machine that cannot be used whose backup cannot
+  take the command either is refused at once. *Verified* with `omniacli
+  serve`: a machine whose VM is missing, its backup on the build VM ran the
+  command with its own definition and powered the VM off after 180 s.
 
   The job here (title "… on build2 on office (backup of build)" when sent
   straight away) asks the linked OmniaCLI for its job
@@ -214,8 +227,7 @@ build-windows:
   the backup and its log came line by line; with the machine's VM missing,
   the backup started the VM and ran it; Ctrl-C on `omniacli machine run`
   stopped the job here and there, and the job there powered the VM off
-  after its 180 s. A backup on this same OmniaCLI (no `link`) is not used
-  yet.
+  after its 180 s.
 - **Remove** takes the machine off the list only: the VM is not touched.
 - **On the Dashboard** (admins), a row per machine with the same CPU,
   network and disk widgets as this machine's and the linked ones': every

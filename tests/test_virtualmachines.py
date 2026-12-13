@@ -797,3 +797,93 @@ async def test_a_machine_that_cannot_start_sends_the_command_to_its_backup(linke
     resp = await here.post("/api/virtual-machines/build/run/build?backup=0", headers=auth() | {
         "Origin": "http://omniacli.test"})
     assert resp.status_code == 400 and "shutdown is acpi or poweroff" in resp.json()["error"]
+
+
+# --- a command sent to the backup machine on this OmniaCLI ----------------------
+
+
+async def test_a_busy_machine_sends_the_command_to_its_backup_here(client, fake_vbox, monkeypatch):
+    """build (VM debian13) and its backup build2 (VM old), on this OmniaCLI."""
+    import asyncio
+
+    data = fake_vbox()
+    for vm in data["vms"]:
+        vm.update(root_password="s3cret", scripts={"/root/build.sh": {"output": "compiled"},
+                                                   "/root/build2.sh": {"output": "compiled by the backup"}})
+    data["vms"][1].update(state="poweroff")
+    fake_vbox(vms=data["vms"])
+    original = VBoxLinux.run_command
+
+    async def run_command(self, job, vm, host, script, args, timeout):
+        if script == "/root/slow.sh":
+            job.log("slow: started")
+            await asyncio.sleep(30)
+        return await original(self, job, vm, host, script, args, timeout)
+    monkeypatch.setattr(VBoxLinux, "run_command", run_command)
+
+    async def save(name, vm, script, **extra):
+        resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+            "name": name, "type": "vbox_linux", "values": {"vm": vm, "settle": 0},
+            "guest_user": "root", "guest_password": "s3cret", **extra,
+            "commands": {"build": {"script": script, "label": "Build"}, "slow": {"script": "/root/slow.sh"}}})
+        assert resp.status_code == 200, resp.text
+    await save("build2", "old", "/root/build2.sh")
+    await save("build", "debian13", "/root/build.sh", backup_vm="build2")
+
+    async def run(name, command):
+        resp = await client.post(f"/api/virtual-machines/{name}/run/{command}", headers=auth())
+        assert resp.status_code == 200, resp.text
+        return resp.json()["job"]
+
+    async def running(job_id):
+        for _ in range(300):
+            data = (await client.get(f"/api/jobs/{job_id}", headers=auth())).json()
+            if any("slow: started" in line for line in data["lines"]):
+                return
+            await asyncio.sleep(0.02)
+        raise AssertionError("not started")
+
+    # busy: the backup runs its own definition of the command
+    slow = await run("build", "slow")
+    await running(slow)
+    data = await wait_job(client, await run("build", "build"))
+    assert data["status"] == "success", data
+    assert data["title"] == "Build on build2 (backup of build)"
+    assert data["instances"] == ["vm/build2", "vms/old"]
+    assert f"build is busy with the job {slow}: its backup build2 runs build" in "\n".join(data["lines"])
+    assert fake_vbox()["vms"][1]["ran"][-1] == ["/root/build2.sh"]
+
+    # the backup busy too: it waits for the machine
+    slow2 = await run("build2", "slow")
+    await running(slow2)
+    job = await run("build", "build")
+    assert (await client.get(f"/api/jobs/{job}", headers=auth())).json()["title"] == "Build on build"
+    for j in (slow, slow2):
+        await client.post(f"/jobs/{j}/stop", headers=auth())
+    data = await wait_job(client, job)
+    assert data["status"] == "success"
+    assert any("its backup cannot take it now (build2 is busy too): waiting here" in line for line in data["lines"])
+
+    # its VM gone: the start fails, the backup takes it in the same job
+    machines = yaml.safe_load(client.settings.virtual_machines_file.read_text())
+    machines["build"]["vm"] = "ghost"
+    client.settings.virtual_machines_file.write_text(yaml.safe_dump(machines))
+    data = await wait_job(client, await run("build", "build"))
+    assert data["status"] == "success", data
+    log = "\n".join(data["lines"])
+    assert "FAILED here: build is missing" in log and "build could not take it: its backup build2 runs build" in log
+    assert "vm/build2" in data["instances"]
+
+    # ... but not when the backup is busy: no waiting on it while holding the machine
+    slow2 = await run("build2", "slow")
+    await running(slow2)
+    data = await wait_job(client, await run("build", "build"))
+    assert data["status"] == "failed" and data["error"] == "build could not take it, and build2 is busy too"
+    await client.post(f"/jobs/{slow2}/stop", headers=auth())
+
+    # settings its type refuses, and a backup without the command: refused at once
+    machines["build"]["shutdown"] = "never"
+    machines["build2"]["commands"] = {"other": "/root/build2.sh"}
+    client.settings.virtual_machines_file.write_text(yaml.safe_dump(machines))
+    resp = await client.post("/api/virtual-machines/build/run/build", headers=auth())
+    assert resp.status_code == 400 and "its backup: build2 has no command build" in resp.json()["error"]

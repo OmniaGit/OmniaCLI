@@ -4110,9 +4110,39 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     vm_host = _VmHost()
 
-    async def backup_free(vm: "virtualmachines.VirtualMachine", link: LinkTarget, command: str,
-                          user: str) -> str | None:
-        """None when the backup machine there may take the command now, else why not."""
+    def machine_keys(vm: "virtualmachines.VirtualMachine", vm_type) -> list[str]:
+        """The keys a job of the machine holds: its own and its type's."""
+        return [vm.key, *vm_type.lock_keys(vm)]
+
+    def local_backup(vm: "virtualmachines.VirtualMachine", command: str, busy_too: bool = True):
+        """The backup machine on this OmniaCLI and its type, or why it
+        cannot take the command now (busy_too False: being busy is no reason)."""
+        found = virtual_machines().get(vm.backup.vm)
+        if found is None:
+            return f"there is no machine {vm.backup.vm}"
+        if found.error:
+            return f"{vm.backup} cannot be used: {found.error}"
+        found_type = vm_types()[found.type]
+        why = found_type.available()
+        if why:
+            return f"{vm.backup}: {why}"
+        if not found_type.can_run_commands:
+            return f"{vm.backup}: a machine of type {found.type} runs no commands"
+        if command not in found.commands:
+            return f"{vm.backup} has no command {command}"
+        if busy_too and any(jobs.is_busy(k) for k in machine_keys(found, found_type)):
+            return f"{vm.backup} is busy too"
+        return found, found_type
+
+    async def backup_free(vm: "virtualmachines.VirtualMachine", command: str, user: str) -> str | None:
+        """None when the machine's backup, here or on its linked OmniaCLI, may
+        take the command now, else why not."""
+        if not vm.backup.link:
+            found = local_backup(vm, command)
+            return found if isinstance(found, str) else None
+        link = settings.link_targets.get(vm.backup.link)
+        if link is None:
+            return f"there is no link {vm.backup.link}"
         try:
             resp = await link_clients.client(link).get("/api/virtual-machines",
                                                        headers=link_headers(link, user, "admin"))
@@ -4132,10 +4162,34 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return None
 
     async def run_on_backup(job: Job, vm: "virtualmachines.VirtualMachine", command: str, user: str,
-                            why: str) -> None:
-        """The command run by the backup machine on its linked OmniaCLI, as a
-        job there (which does not send it on to a backup of its own); its log
-        followed into this job, its stop asked there when this one stops."""
+                            why: str, holds: bool = False) -> None:
+        """The command run by the machine's backup: its own definition of the
+        command. On this OmniaCLI, in this job: its keys are this job's
+        (holds) or taken now, only when free (a job that holds its machine and
+        waited for the backup could wait forever on one that does the
+        reverse). On a linked OmniaCLI, as a job there (which does not send
+        it on to a backup of its own); its log followed into this job, its
+        stop asked there when this one stops."""
+        if not vm.backup.link:
+            found = local_backup(vm, command, busy_too=not holds)
+            if isinstance(found, str):
+                raise JobFailed(f"{why}, and {found}")
+            backup_vm, backup_type = found
+            cmd = backup_vm.commands[command]
+            job.log(f"--- {why}: its backup {vm.backup} runs {command}")
+            taken = []
+            if not holds:
+                # free a moment ago (local_backup): acquire() on a free lock does not wait
+                taken = [jobs.lock(k) for k in sorted(set(machine_keys(backup_vm, backup_type)) - set(job.instances))]
+                for lock in taken:
+                    await lock.acquire()
+                job.instances = sorted({*job.instances, *machine_keys(backup_vm, backup_type)})
+            try:
+                await run_in_machine(job, backup_vm, backup_type, cmd.script, cmd.args, cmd.timeout)
+            finally:
+                for lock in reversed(taken):
+                    lock.release()
+            return
         link = settings.link_targets.get(vm.backup.link)
         if link is None:
             raise JobFailed(f"{why}, and the link {vm.backup.link} of its backup does not exist")
@@ -4160,10 +4214,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """A job of a machine, for the page, omniacli machine and the MCP
         tools alike. what: an action of _VM_ACTIONS; "run", the command
         payload["command"]; or "script", payload's script, args and timeout
-        run once. A command goes to the machine's backup on a linked OmniaCLI
-        (backup False: never, the request of another OmniaCLI's job) when the
-        machine cannot be used, when it is busy and its backup is free, and
-        when it cannot be started; user: who acts, as the link tells there."""
+        run once. A command goes to the machine's backup, on this OmniaCLI or
+        a linked one (backup False: never, the request of another OmniaCLI's
+        job), when the machine cannot be used, when it is busy and its backup
+        is free, and when it cannot be started; user: who acts, as a link
+        tells there."""
         try:
             vm = virtual_machines().get(name)
         except HTTPException as exc:
@@ -4172,7 +4227,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise virtualmachines.MachineRefused(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
         payload = payload or {}
         command = str(payload.get("command") or "")
-        to_backup = backup and what == "run" and vm.backup is not None and bool(vm.backup.link)
+        to_backup = backup and what == "run" and vm.backup is not None
         note = ""
         if to_backup:
             vm_type = vm_types().get(vm.type)
@@ -4180,11 +4235,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if not why and vm_type and not vm_type.can_run_commands:
                 why = f"a machine of type {vm.type} runs no commands"
             if not why and command in vm.commands:
-                busy = [k for k in [vm.key, *vm_type.lock_keys(vm)] if jobs.is_busy(k)]
+                busy = [k for k in machine_keys(vm, vm_type) if jobs.is_busy(k)]
                 if busy:
                     running = jobs.running_on(busy[0])
-                    not_free = await backup_free(vm, settings.link_targets[vm.backup.link], command, user) \
-                        if vm.backup.link in settings.link_targets else f"no link {vm.backup.link}"
+                    not_free = await backup_free(vm, command, user)
                     if not_free is None:
                         why = f"{name} is busy" + (f" with the job {running.id}" if running else "")
                     else:
@@ -4192,14 +4246,20 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             elif not why:
                 why = f"{name} has no command {command}"
             if why:
+                if vm.backup.link:
+                    keys = [f"link/{vm.backup.link}/vm/{vm.backup.vm}"]
+                else:
+                    found = local_backup(vm, command, busy_too=False)
+                    if isinstance(found, str):
+                        raise virtualmachines.MachineRefused(f"{why}; its backup: {found}")
+                    keys = machine_keys(*found)
                 cmd = vm.commands.get(command)
                 label = (cmd.label or cmd.name) if cmd else command
 
                 async def on_backup(job):
-                    await run_on_backup(job, vm, command, user, why)
+                    await run_on_backup(job, vm, command, user, why, holds=not vm.backup.link)
 
-                return jobs.submit(f"{label} on {vm.backup} (backup of {name})",
-                                   [f"link/{vm.backup.link}/vm/{vm.backup.vm}"], source, on_backup)
+                return jobs.submit(f"{label} on {vm.backup} (backup of {name})", keys, source, on_backup)
         if vm.error:
             raise virtualmachines.MachineRefused(f"{name}: {vm.error}")
         vm_type = vm_types()[vm.type]
