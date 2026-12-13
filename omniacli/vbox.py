@@ -473,6 +473,44 @@ class Guest:
             await asyncio.sleep(POLL)
 
 
+_SHARED_FOLDER = re.compile(r"^Name: '(?P<name>[^']*)', Host path: '(?P<path>[^']*)' "
+                            r"\((?P<kind>[a-z]+) mapping\)(?P<rest>.*)$")
+
+
+def parse_shared_folders(text: str) -> list[dict]:
+    """The shared folders in showvminfo's human output (the machine-readable
+    one leaves out their mount points), as VirtualBox 7.0.26 writes them:
+    Name: 'share', Host path: '/srv/share' (machine mapping), writable,
+    auto-mount, mount-point: 'S:'. Each: name, path, kind (machine or
+    transient), automount, mount_point ("" none)."""
+    found = []
+    for line in text.splitlines():
+        m = _SHARED_FOLDER.match(line.strip())
+        if m:
+            point = re.search(r"mount-point: '([^']*)'", m["rest"])
+            found.append({"name": m["name"], "path": m["path"], "kind": m["kind"],
+                          "automount": "auto-mount" in m["rest"], "mount_point": point.group(1) if point else ""})
+    return found
+
+
+async def shared_folders(vm: str) -> list[dict]:
+    return parse_shared_folders(await vbox("showvminfo", vm))
+
+
+async def add_shared_folder(vm: str, name: str, path: str, letter: str = "") -> None:
+    """A permanent shared folder (the VM stopped). With letter, mounted on
+    it by the Guest Additions at the VM's start (*verified*: a Windows 11
+    guest, VirtualBox 7.0.26, S: seen by guestcontrol's commands too);
+    without, not mounted at all (an auto-mounted folder with no letter takes
+    one the guest picks, and moves the others' letters)."""
+    await vbox("sharedfolder", "add", vm, "--name", name, "--hostpath", path,
+               *(["--automount", f"--auto-mount-point={letter}:"] if letter else []))
+
+
+async def remove_shared_folder(vm: str, name: str) -> None:
+    await vbox("sharedfolder", "remove", vm, "--name", name)
+
+
 def guest_exit(code: int) -> int | None:
     """What guestcontrol run's exit code says of the program in the guest:
     0 it succeeded; 32 + its own exit code when it failed (*verified*,

@@ -23,13 +23,14 @@ leaves the VM as it is.</p>
     <thead><tr><th>Machine</th><th>State</th><th>Type</th><th>Backup</th><th></th></tr></thead>
     {% for m in machines %}
     <tr {{ item(m.name ~ " " ~ m.label ~ " " ~ m.type_label ~ " " ~ m.state ~ " " ~ m.describe ~ " " ~ m.backup_text) }}
-        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "type": m.type, "backup": m.backup, "values": m.settings, "commands": m.commands, "account": m.account} | tojson }}'>
+        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "type": m.type, "backup": m.backup, "values": m.settings, "commands": m.commands, "account": m.account, "shares": m.shares_chosen} | tojson }}'>
       <td><strong>{{ m.name }}</strong>{% if m.label %}<br><span class="muted">{{ m.label }}</span>{% endif %}</td>
       <td>{% if m.error %}<span class="error">{{ m.error }}</span>
         {% else %}<span class="status {{ 'success' if m.ready else ('running' if m.state in ('running', 'starting', 'stopping', 'paused') else '') }}">{{ m.state }}</span>
         {% if m.detail %}<br><span class="muted">{{ m.detail }}</span>{% endif %}{% if m.busy %}<br><span class="muted">a job is running on it</span>{% endif %}{% endif %}</td>
       <td>{{ m.type_label }}{% if m.describe %}<br><span class="muted">{{ m.describe }}</span>{% endif %}
-        {% if m.uses_credentials and not m.error %}<br><span class="muted">{% if m.account %}commands as {{ m.account }}{% else %}no account saved: its commands cannot run{% endif %}</span>{% endif %}</td>
+        {% if m.uses_credentials and not m.error %}<br><span class="muted">{% if m.account %}commands as {{ m.account }}{% else %}no account saved: its commands cannot run{% endif %}</span>{% endif %}
+        {% if m.can_share and m.shares %}<br><span class="muted" title="Its shared spaces, attached at its start">{% for sh in m.shares %}{{ sh.name }}{% if sh.letter %} ({{ sh.letter }}:){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}</td>
       <td>{% if m.backup %}{{ m.backup.vm }}{% if m.backup.link %}<br><span class="muted">on <a href="/links/{{ m.backup.link | urlencode }}/">{{ m.backup.link }}</a></span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
       <td><div class="actions" style="margin: 0">
         {% if not m.error %}{{ power_buttons(m.state, m.can_poweroff) }}{% endif %}
@@ -46,6 +47,129 @@ leaves the VM as it is.</p>
   </div>
   <div class="actions"><button type="button" id="machine-add">Add a machine</button></div>
 </div>
+
+<h2 style="margin-top: 24px">Shared spaces</h2>
+<p class="muted">Folders OmniaCLI makes and attaches to its machines: a Windows guest sees each on its drive letter, and
+always as <span class="mono">\\vboxsvr\omniacli-&lt;name&gt;</span>. <strong>Local</strong>: these machines only;
+<strong>synced</strong>: also with the OmniaCLIs of its links. Put symbolic links in them at will (the guest follows
+them). Kept in <span class="mono">{{ shares_file }}</span>.</p>
+<div class="panel">
+  <div class="scroll">
+  <table id="shares">
+    <thead><tr><th>Space</th><th>Scope</th><th>Letter</th><th>Folder</th><th>Machines</th><th></th></tr></thead>
+    {% for sh in shares %}
+    <tr data-share-row="{{ sh.name }}" data-values='{{ sh | tojson }}'>
+      <td><strong>{{ sh.name }}</strong>{% if sh.label %}<br><span class="muted">{{ sh.label }}</span>{% endif %}</td>
+      <td>{% if sh.scope == "linked" %}synced{% if sh.links %}<br><span class="muted">with {{ sh.links | join(", ") }}</span>{% endif %}{% else %}local{% endif %}</td>
+      <td class="mono">{{ sh.letter ~ ":" if sh.letter else "—" }}</td>
+      <td class="mono">{{ sh.path }}</td>
+      <td>{{ sh.machines | join(", ") if sh.machines else "—" }}</td>
+      <td><div class="actions" style="margin: 0">
+        <button type="button" data-share-edit>Change</button>
+        <button type="button" data-share-delete title="Take it off OmniaCLI and its machines: its folder and files stay">Remove</button>
+      </div></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">No shared space yet.</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+  <div class="form-grid" style="margin-top: 8px">
+    <label for="shares-folder">Their folders in</label>
+    <div><input type="text" id="shares-folder" class="mono" size="50" value="{{ shares_folder }}" {% if shares %}disabled title="It changes only while there is no space"{% endif %}>
+      {% if not shares %}<button type="button" id="shares-folder-save">Save</button>{% endif %}
+      <span class="muted">each space is the folder &lt;this&gt;/&lt;name&gt;</span></div>
+  </div>
+  <p class="error" id="shares-error" hidden></p>
+  <div class="actions"><button type="button" id="share-add">Add a space</button></div>
+</div>
+
+<dialog id="share-dialog">
+  <form method="dialog" id="share-form">
+    <h2 id="share-title">Shared space</h2>
+    <div class="form-grid">
+      <label for="share-name">Name</label>
+      <div><input type="text" id="share-name" class="mono" maxlength="32" required placeholder="scripts">
+        <span class="muted">lower case letters, digits, - and _</span></div>
+      <label for="share-label">Label</label>
+      <div><input type="text" id="share-label" maxlength="200"></div>
+      <label for="share-scope">Scope</label>
+      <div><select id="share-scope"><option value="local">Local: the machines of this OmniaCLI</option>
+        <option value="linked">Synced: also with the OmniaCLIs of its links</option></select></div>
+      <label for="share-letter">Drive letter</label>
+      <div><select id="share-letter"><option value="">none</option>{% for l in letters %}<option value="{{ l }}">{{ l }}:</option>{% endfor %}</select>
+        <span class="muted">in a Windows guest; a letter the machine already uses is not given</span></div>
+      <label id="share-links-label" hidden>Synced with</label>
+      <div id="share-links" hidden>{% for l in links %}<label><input type="checkbox" data-share-link="{{ l }}"> {{ l }}</label> {% else %}<span class="muted">no link yet</span>{% endfor %}</div>
+    </div>
+    <p class="error" id="share-error"></p>
+    <div class="actions">
+      <button type="submit" value="save">Save</button>
+      <button type="button" id="share-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+// the shared spaces: added, changed, removed; their folder
+(function () {
+  const errorBox = document.getElementById("shares-error");
+  async function post(url, body, box) {
+    box = box || errorBox;
+    box.hidden = true;
+    const resp = await fetch("{{ prefix }}/api/vm-shares/" + url, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { box.textContent = data.error || data.detail || ("Error " + resp.status); box.hidden = false; return null; }
+    return data;
+  }
+  const dialog = document.getElementById("share-dialog"), dialogError = document.getElementById("share-error");
+  const scope = document.getElementById("share-scope");
+  const showScope = () => {
+    for (const id of ["share-links", "share-links-label"]) document.getElementById(id).hidden = scope.value !== "linked";
+  };
+  scope.onchange = showScope;
+  const backupLinks = {{ backup_links | tojson }};
+  let original = "";
+  function open(model) {
+    original = model.name || "";
+    document.getElementById("share-title").textContent = original ? `Shared space ${original}` : "New shared space";
+    document.getElementById("share-name").value = model.name || "";
+    document.getElementById("share-label").value = model.label || "";
+    scope.value = model.scope || "local";
+    document.getElementById("share-letter").value = model.letter || "";
+    // a new space: synced with the links of the machines' backups
+    const links = original ? (model.links || []) : backupLinks;
+    for (const box of document.querySelectorAll("[data-share-link]")) box.checked = links.includes(box.dataset.shareLink);
+    showScope();
+    dialogError.textContent = "";
+    dialog.showModal();
+  }
+  document.getElementById("share-add").onclick = () => open({});
+  document.getElementById("share-cancel").onclick = () => dialog.close();
+  document.getElementById("share-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = await post("save", {original, name: document.getElementById("share-name").value.trim(),
+      label: document.getElementById("share-label").value.trim(), scope: scope.value,
+      letter: document.getElementById("share-letter").value,
+      links: [...document.querySelectorAll("[data-share-link]:checked")].map((b) => b.dataset.shareLink)}, dialogError);
+    if (data) location.reload();
+  });
+  const folderSave = document.getElementById("shares-folder-save");
+  if (folderSave) folderSave.onclick = async () => {
+    if (await post("save", {folder: document.getElementById("shares-folder").value.trim()})) location.reload();
+  };
+  for (const row of document.querySelectorAll("tr[data-share-row]")) {
+    const name = row.dataset.shareRow;
+    row.querySelector("[data-share-edit]").onclick = () => open(JSON.parse(row.dataset.values));
+    row.querySelector("[data-share-delete]").onclick = async () => {
+      if (!confirm(`Take the space ${name} off OmniaCLI and its machines? Its folder and files stay on this computer.`)) return;
+      const data = await post(`${encodeURIComponent(name)}/delete`);
+      if (data) { alert(`Its files stay in ${data.kept}`); location.reload(); }
+    };
+  }
+})();
+</script>
 
 <dialog id="machine-dialog">
   <form method="dialog" id="machine-form">
@@ -83,6 +207,13 @@ leaves the VM as it is.</p>
       <tbody></tbody>
     </table>
     <div class="actions"><button type="button" id="machine-command-add">Add command</button></div>
+    {% if shares %}
+    <h3 style="margin-bottom: 4px">Shared spaces</h3>
+    <p class="muted" style="margin-top: 0">The spaces it sees, attached at its next start (a new space reaches every machine).</p>
+    <div id="machine-shares" class="actions" style="margin-top: 0">
+      {% for sh in shares %}<label><input type="checkbox" data-share="{{ sh.name }}" checked> {{ sh.name }}{% if sh.letter %} ({{ sh.letter }}:){% endif %}</label>{% endfor %}
+    </div>
+    {% endif %}
     <div class="form-grid">
       <label for="machine-backup-link">Backup on</label>
       <div><select id="machine-backup-link"><option value="">this OmniaCLI</option>{% for l in links %}<option value="{{ l }}">link {{ l }}</option>{% endfor %}</select></div>
@@ -262,6 +393,9 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
     for (const c of model.commands || []) addCommand(c);
     document.getElementById("machine-guest-user").value = model.account || (typeSelect.selectedOptions[0] || {dataset: {}}).dataset.account || "";
     document.getElementById("machine-guest-password").value = "";
+    for (const box of document.querySelectorAll("[data-share]")) {
+      box.checked = !model.shares || model.shares.includes(box.dataset.share);
+    }
     document.getElementById("machine-backup-link").value = (model.backup || {}).link || "";
     document.getElementById("machine-backup-vm").value = (model.backup || {}).vm || "";
     dialogError.textContent = "";
@@ -302,7 +436,9 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
       guest_password: document.getElementById("machine-guest-password").value,
       label: document.getElementById("machine-label").value, type: typeSelect.value, values,
       backup_vm: document.getElementById("machine-backup-vm").value.trim(),
-      backup_link: document.getElementById("machine-backup-link").value}, dialogError);
+      backup_link: document.getElementById("machine-backup-link").value,
+      ...(document.querySelector("[data-share]") ? {shares: [...document.querySelectorAll("[data-share]:checked")].map((b) => b.dataset.share)} : {})},
+      dialogError);
     if (data) location.reload();
   });
   for (const row of document.querySelectorAll("tr[data-machine]")) {

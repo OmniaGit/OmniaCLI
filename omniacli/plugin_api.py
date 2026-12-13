@@ -81,7 +81,7 @@ __all__ = [
     "ROLES", "SERVER_NAME", "USER_NAME", "Field", "FormButton", "Action", "ActionRefused", "Host",
     "Discovered", "COMPOSE_TOOLS", "is_sql_dump", "sql_dump_problem",
     "DEMO_ODOO_MAJORS", "odoo_demo_option", "check_unknown_odoo_modules",
-    "VM_TYPE_API", "VM_ENTRY_POINT_GROUP", "VmType", "VmState", "VmUsage", "VmHost", "VM_STATES", "VirtualMachine",
+    "VM_TYPE_API", "VM_ENTRY_POINT_GROUP", "VmType", "VmState", "VmUsage", "VmHost", "VmShare", "VM_STATES", "VirtualMachine",
     "Backup", "Command",
 ]
 
@@ -703,6 +703,15 @@ class VmUsage:
     tx_bytes: int | None = None
 
 
+@dataclass(frozen=True)
+class VmShare:
+    """A shared space of OmniaCLI as a machine gets it (vmshares.py): its
+    name, its folder on this computer, its drive letter ("" none)."""
+    name: str
+    path: str
+    letter: str = ""
+
+
 class VmHost(ABC):
     """What OmniaCLI gives a type of virtual machine that runs commands."""
 
@@ -814,6 +823,19 @@ class VmType(ABC):
     def can_run_commands(self) -> bool:
         return type(self).run_command is not VmType.run_command
 
+    async def apply_shares(self, job: Job, vm: VirtualMachine, shares: list[VmShare]) -> None:
+        """Attach exactly these shared spaces of OmniaCLI to the machine
+        (each a folder of this computer, letter its drive letter in a Windows
+        guest or ""), and detach those of OmniaCLI it no longer sees; the
+        machine's other shares are left alone. OmniaCLI calls it on a
+        stopped machine, before it starts it. can_share says whether the
+        type can."""
+        raise JobFailed(f"A machine of type {self.name} has no shared spaces")
+
+    @property
+    def can_share(self) -> bool:
+        return type(self).apply_shares is not VmType.apply_shares
+
     async def credentials_key(self, vm: VirtualMachine) -> str:
         """Under which key its account is kept (a VirtualBox VM: its UUID,
         so that the VMs OmniaCLI made from a template need none typed)."""
@@ -835,7 +857,7 @@ class VmType(ABC):
 
 
 VM_ASYNC_METHODS = ("state", "start", "shutdown", "restart", "poweroff", "usage", "disks", "run_command",
-                    "credentials_key")
+                    "credentials_key", "apply_shares")
 
 
 def vm_type_problems(cls) -> list[str]:

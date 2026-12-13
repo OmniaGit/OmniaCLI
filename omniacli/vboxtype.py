@@ -23,7 +23,8 @@ from pathlib import Path
 
 from . import vbox
 from .config import ConfigError
-from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmHost, VmState, VmType, VmUsage
+from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmHost, VmShare, VmState, VmType, VmUsage
+from .vmshares import LETTERS, VBOX_PREFIX
 
 DEFAULT_SHUTDOWN = "acpi"
 DEFAULT_SHUTDOWN_TIMEOUT = 300
@@ -223,6 +224,52 @@ class VBoxLinux(VmType):
             return []
         return [{"label": m.disk.rsplit("/", 1)[-1], "title": f"{m.disk} ({fmt}): its file on the host against its size",
                  "used": min(on_disk, capacity) if capacity else on_disk, "total": capacity or on_disk}]
+
+    async def apply_shares(self, job: Job, vm: VirtualMachine, shares: list[VmShare]) -> None:
+        """Its permanent shared folders named omniacli-<share>, mounted at the
+        VM's start on the share's letter; the VM's other shared folders are
+        left alone, and a letter one of them takes is not given twice."""
+        m = await self._machine(vm)
+        if not m.stopped:
+            job.log(f"{vm.name} is {m.state}: its shared spaces change at its next start")
+            return
+        try:
+            current = await vbox.shared_folders(m.uuid)
+            ours = {f["name"]: f for f in current if f["name"].startswith(VBOX_PREFIX) and f["kind"] == "machine"}
+            others = [f for f in current if f["name"] not in ours and f["kind"] == "machine"]
+            taken = {f["mount_point"].rstrip(":").upper(): f"its shared folder {f['name']}"
+                     for f in others if f["mount_point"]}
+            # an auto-mounted folder with no letter gets one from the guest:
+            # the highest free, from Z: down (*verified*, Windows 11 guest,
+            # VirtualBox 7.0.26: share on Z: and workspace on Y: moved to Y:
+            # and X: when a space took Z:); those letters stay theirs
+            # (which of them gets which letter is not known here)
+            free = [x for x in reversed(LETTERS) if x not in taken]
+            lettered = sorted(f["name"] for f in others if f["automount"] and not f["mount_point"])
+            for x in free[:len(lettered)]:
+                taken[x] = f"the guest's letters for its shared folders {', '.join(lettered)}"
+            wanted = {VBOX_PREFIX + s.name: s for s in shares}
+            for name, folder in sorted(ours.items()):
+                share = wanted.get(name)
+                if share is None or folder["path"] != share.path or \
+                        folder["mount_point"].rstrip(":").upper() != share.letter:
+                    await vbox.remove_shared_folder(m.uuid, name)
+                    if share is None:
+                        job.log(f"Shared space {name[len(VBOX_PREFIX):]} taken off {vm.name}")
+                    del ours[name]
+            for name, share in sorted(wanted.items()):
+                if name in ours:
+                    continue
+                letter = share.letter
+                if letter and letter in taken:
+                    job.log(f"WARNING: {letter}: is taken on {vm.name} by {taken[letter]}: "
+                            f"the shared space {share.name} gets no letter there (\\\\vboxsvr\\{name})")
+                    letter = ""
+                await vbox.add_shared_folder(m.uuid, name, share.path, letter)
+                job.log(f"Shared space {share.name} on {vm.name}: "
+                        + (f"{letter}: and " if letter else "") + f"\\\\vboxsvr\\{name}")
+        except vbox.VBoxError as exc:
+            raise JobFailed(f"{vm.name}: its shared spaces: {exc}") from None
 
     async def credentials_key(self, vm: VirtualMachine) -> str:
         """The VM's UUID: the key of vm_passwords.yaml, where the template

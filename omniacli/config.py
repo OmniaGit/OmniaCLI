@@ -422,6 +422,8 @@ class Settings:
     vm_passwords_file: Path | None = None
     # the virtual machines (virtualmachines.py, Virtual machines page)
     virtual_machines_file: Path | None = None
+    # the shared spaces of the virtual machines (vmshares.py)
+    vm_shares_file: Path | None = None
     workspaces: dict[str, Workspace] = field(default_factory=dict)
     # {name: folder}; storage_error: why there are none usable (a list of before)
     storage_roots: dict[str, str] = field(default_factory=dict)
@@ -1911,6 +1913,7 @@ def parse_settings(data: dict, base_dir: Path = Path(".")) -> Settings:
         credentials_file=servers_file.parent / "credentials.yaml",
         vm_passwords_file=servers_file.parent / "vm_passwords.yaml",
         virtual_machines_file=servers_file.parent / "virtual_machines.yaml",
+        vm_shares_file=servers_file.parent / "vm_shares.yaml",
         storage_roots=storage_roots,
         storage_error=storage_error,
         machine=parse_machine(data.get("machine"), os.environ.get("OMNIACLI_USER")),

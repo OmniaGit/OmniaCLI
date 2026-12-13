@@ -272,6 +272,51 @@ build-windows:
   `get_job` follows it after.
 - Admins only, as the rest of the page.
 
+### Shared spaces
+
+Folders OmniaCLI makes and attaches to its machines, to pass scripts and
+files between this computer and them (and, later, between OmniaCLIs). They
+are kept in `vm_shares.yaml` next to the machines' file, and set in the
+section **Shared spaces** of the page (admins only):
+
+```yaml
+folder: /media/data/omniacli-shares   # where their folders are; default: vm_shares/ next to the file
+shares:
+  scripts:
+    label: The build scripts
+    scope: local       # local: the machines of this OmniaCLI; linked: synced with the OmniaCLIs of links
+    letter: S          # its drive letter in a Windows guest (D to Z), or none
+  output:
+    scope: linked
+    links: [office]
+```
+
+- Each space is the folder `<folder>/<name>`, made when the space is
+  saved. Put symbolic links in it at will: the guest follows them, for
+  reading and writing (*verified*, Windows 11 guest, VirtualBox 7.0.26).
+- A machine sees every space unless it names its own (its form,
+  **Shared spaces**; `shares: [...]` in `virtual_machines.yaml`). A new
+  space reaches every machine, those that name their own too.
+- They are attached **when OmniaCLI starts the machine** (Start, Restart,
+  a command that starts it), while it is stopped: a VirtualBox VM gets the
+  permanent shared folder `omniacli-<name>`, mounted on the space's letter;
+  the guest also reaches it as `\\vboxsvr\omniacli-<name>`, the only
+  way for a space with no letter (it is not mounted: an auto-mounted
+  folder with no letter takes one the guest picks). A space added,
+  changed or removed reaches a running machine at its next start from
+  OmniaCLI.
+- The machine's other shared folders and their letters are left alone. A
+  letter one of them has in VirtualBox is not given to a space, nor are
+  the letters the guest gives to those auto-mounted with none: the highest
+  free ones, from Z: down (*verified* on a Windows 11 guest: a space on
+  Z: moved `share` from Z: to Y:, so Z: is now kept for it). The job's
+  log says when a space gets no letter for this.
+- Removing a space takes it off OmniaCLI and its machines: its folder and
+  files stay. Renaming it renames its folder. The folder of the spaces
+  changes only while there is none.
+- `scope: linked` and `links` are kept, but the sync between OmniaCLIs is
+  not done yet.
+
 ## Not done yet
 
 - Start and shut down from the Dashboard's row: on the Virtual machines

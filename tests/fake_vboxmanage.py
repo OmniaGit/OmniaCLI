@@ -142,8 +142,36 @@ command = args[0] if args else ""
 if command == "list" and args[1:] == ["vms"]:
     for vm in state["vms"]:
         print(f'"{vm["name"]}" {{{vm["uuid"]}}}')
-elif command == "showvminfo":
+elif command == "showvminfo" and "--machinereadable" in args:
     print(info(find(args[1])))
+elif command == "showvminfo":
+    # the human output, as VirtualBox 7.0.26 shows a shared folder in it
+    vm = find(args[1])
+    print(f"Name:                        {vm['name']}\nState:                       {vm['state']}")
+    print("\nShared folders:\n")
+    for folder in vm.get("shared_folders", []):
+        line = f"Name: '{folder['name']}', Host path: '{folder['path']}' ({folder.get('kind', 'machine')} mapping), writable"
+        if folder.get("automount"):
+            line += ", auto-mount"
+        if folder.get("mount_point"):
+            line += f", mount-point: '{folder['mount_point']}'"
+        print(line)
+elif command == "sharedfolder":
+    vm = find(args[2])
+    folders = vm.setdefault("shared_folders", [])
+    name = option(args, "--name")
+    if args[1] == "add":
+        if vm["state"] != "poweroff" and "--transient" not in args:
+            fail(f"fake: {vm['name']} is {vm['state']}: a permanent shared folder needs it stopped")
+        if any(f["name"] == name for f in folders):
+            fail(f"Shared folder named '{name}' already exists")
+        point = next((a.split("=", 1)[1] for a in args if a.startswith("--auto-mount-point=")), "")
+        folders.append({"name": name, "path": option(args, "--hostpath"), "automount": "--automount" in args,
+                        "mount_point": point})
+    elif args[1] == "remove":
+        if not any(f["name"] == name for f in folders):
+            fail(f"Could not find a shared folder named '{name}'")
+        vm["shared_folders"] = [f for f in folders if f["name"] != name]
 elif command == "getextradata":
     value = find(args[1])["extradata"].get(args[2])
     print("No value set!" if value is None else f"Value: {value}")

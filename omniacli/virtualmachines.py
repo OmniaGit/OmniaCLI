@@ -45,7 +45,7 @@ from .jobs import JobFailed
 _logger = logging.getLogger(__name__)
 
 # the keys of a machine's mapping the core reads
-CORE_KEYS = ("type", "label", "backup", "commands")
+CORE_KEYS = ("type", "label", "backup", "commands", "shares")
 MAX_NAME = 63
 # a command's name: what omniacli machine run and the page call it by
 COMMAND_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -159,6 +159,8 @@ class VirtualMachine:
     backup: Backup | None = None
     # its commands, by name
     commands: dict[str, Command] = field(default_factory=dict)
+    # the shared spaces it sees (vmshares.py): None, all of them
+    shares: list[str] | None = None
     # what the type's parse_options returned (None while error is set)
     options: Any = None
     # the whole mapping as the file has it: written back unchanged when the
@@ -209,7 +211,11 @@ def parse_machine(name: str, data, types: dict) -> VirtualMachine:
     if backup is not None and not backup.link and backup.vm == name:
         raise ConfigError(f"{where}: it cannot be its own backup")
     commands = parse_commands(data.get("commands"), where)
-    vm = VirtualMachine(name=name, type=type_name, label=label, backup=backup, commands=commands, data=dict(data))
+    shares = data.get("shares")
+    if shares is not None and not (isinstance(shares, list) and all(isinstance(x, str) for x in shares)):
+        raise ConfigError(f"{where}: shares is a list of share names")
+    vm = VirtualMachine(name=name, type=type_name, label=label, backup=backup, commands=commands,
+                        shares=sorted(set(shares)) if shares is not None else None, data=dict(data))
     vm_type = types.get(type_name)
     if vm_type is None:
         vm.error = f"no plugin of the type {type_name} is loaded"
@@ -251,6 +257,8 @@ def to_dict(vm: VirtualMachine, vm_type=None) -> dict:
         out["backup"] = vm.backup.to_dict()
     if vm.commands:
         out["commands"] = {name: vm.commands[name].to_dict() for name in sorted(vm.commands)}
+    if vm.shares is not None:
+        out["shares"] = list(vm.shares)
     out.update(own)
     return out
 

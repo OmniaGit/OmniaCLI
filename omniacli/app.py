@@ -38,7 +38,7 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
 from . import (backupchoices, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
-               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines,
+               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares,
                workspacehelper, workspaceops)
 from .accesslog import AccessLog
 from .diskhistory import DiskHistory, DiskRecorder
@@ -96,7 +96,7 @@ from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
 from .jobs import Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
-                         VmHost, VmState, restore_fetched)
+                         VmHost, VmShare, VmState, restore_fetched)
 from .pullcrypto import new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .logtail import read_since
@@ -3918,7 +3918,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                              "timeout": c.timeout} for c in vm.commands.values()],
                "can_run": bool(vm_type and vm_type.can_run_commands),
                "uses_credentials": bool(vm_type and vm_type.uses_credentials), "account": "",
-               "settings": virtualmachines.to_dict(vm, vm_type)}
+               "settings": virtualmachines.to_dict(vm, vm_type),
+               "can_share": bool(vm_type and vm_type.can_share), "shares_chosen": vm.shares,
+               "shares": [{"name": sh.name, "letter": sh.letter}
+                          for sh in vmshares.of_machine(vm.shares, shares_config())]}
         if vm.error:
             return row
         why = vm_type.available()
@@ -3950,6 +3953,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             vms, vm_error = {}, str(exc)
         machines = list(await asyncio.gather(*(vm_row(vm) for vm in vms.values())))
         problems = virtualmachines.check_backups(vms, set(settings.link_targets))
+        try:
+            config = vmshares.load(settings.vm_shares_file)
+            shares = [share_row(config, config.shares[n], vms) for n in sorted(config.shares)]
+            shares_folder = str(config.folder)
+        except ConfigError as exc:
+            shares, shares_folder = [], ""
+            problems = [*problems, str(exc)]
+        backup_links = sorted({vm.backup.link for vm in vms.values() if vm.backup and vm.backup.link})
         by_vbox = {}
         for vm in vms.values():
             if vm.type == "vbox_linux" and not vm.error:
@@ -3976,7 +3987,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "vms": rows, "error": error, "templates": [r for r in rows if r["template"] is not None],
             "passwords_file": settings.vm_passwords_file, "vbox": vbox.available(),
             "machines": machines, "vm_error": vm_error, "vm_problems": problems, "vm_types": types,
-            "links": sorted(settings.link_targets), "machines_file": settings.virtual_machines_file})
+            "links": sorted(settings.link_targets), "machines_file": settings.virtual_machines_file,
+            "shares": shares, "shares_folder": shares_folder, "shares_file": settings.vm_shares_file,
+            "backup_links": backup_links, "letters": vmshares.LETTERS})
 
     # --- virtual machines (virtualmachines.py, docs/vms.md) ----------------
 
@@ -4016,6 +4029,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             data["label"] = label
         if payload.get("commands"):
             data["commands"] = payload["commands"]
+        if isinstance(payload.get("shares"), list):
+            chosen = sorted({str(x) for x in payload["shares"]})
+            known = vm_shares().shares
+            unknown = [n for n in chosen if n not in known]
+            if unknown:
+                return refuse(f"No shared space {', '.join(unknown)}")
+            # all of them: none named, so a new one reaches it too
+            if set(chosen) != set(known):
+                data["shares"] = chosen
         backup_vm = str(payload.get("backup_vm") or "").strip()
         if backup_vm:
             data["backup"] = {"vm": backup_vm, **({"link": str(payload["backup_link"]).strip()}
@@ -4091,6 +4113,121 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             except OSError as exc:
                 return refuse(f"Cannot write {settings.virtual_machines_file}: {exc}", 500)
         return {"ok": True}
+
+    def shares_config() -> "vmshares.Shares":
+        """The shares for the rows: a file that cannot be read shows none."""
+        try:
+            return vmshares.load(settings.vm_shares_file)
+        except ConfigError:
+            return vmshares.Shares(folder=vmshares.default_folder(settings.vm_shares_file))
+
+    def vm_shares() -> "vmshares.Shares":
+        try:
+            return vmshares.load(settings.vm_shares_file)
+        except ConfigError as exc:
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
+
+    def share_row(config: "vmshares.Shares", share: "vmshares.Share", vms: dict) -> dict:
+        return {**share.to_dict(), "name": share.name, "links": share.links, "path": str(config.path(share.name)),
+                "machines": sorted(n for n, vm in vms.items() if vm.shares is None or share.name in vm.shares)}
+
+    @app.get("/api/vm-shares", dependencies=[Depends(admin)])
+    async def vm_shares_list():
+        config, vms = vm_shares(), virtual_machines()
+        return {"folder": str(config.folder), "folder_set": config.folder_set,
+                "shares": [share_row(config, config.shares[n], vms) for n in sorted(config.shares)]}
+
+    @app.post("/api/vm-shares/save", dependencies=[Depends(admin)])
+    async def vm_share_save(payload: dict = Body(...)):
+        """A shared space added or changed (original: its name before), or,
+        with folder, the folder of the shares' folders."""
+        async with vms_lock:
+            config, vms = vm_shares(), virtual_machines()
+            if "folder" in payload:
+                folder = str(payload.get("folder") or "").strip()
+                if folder and not os.path.isabs(folder):
+                    return refuse("The folder is an absolute path")
+                if config.shares and (Path(folder) if folder else vmshares.default_folder(
+                        settings.vm_shares_file)) != config.folder:
+                    return refuse("The shares' folder changes only while there is no share: "
+                                  "their folders would stay behind")
+                config.folder_set = folder
+                config.folder = Path(folder) if folder else vmshares.default_folder(settings.vm_shares_file)
+            else:
+                original = str(payload.get("original") or "").strip()
+                name = str(payload.get("name") or "").strip()
+                try:
+                    share = vmshares.parse_share(name, {k: payload.get(k) for k in ("scope", "label", "letter", "links")
+                                                        if payload.get(k) not in (None, "")})
+                except ConfigError as exc:
+                    return refuse(str(exc))
+                if original and original not in config.shares:
+                    return refuse(f"No shared space {original}", status.HTTP_404_NOT_FOUND)
+                if name != original and name in config.shares:
+                    return refuse(f"A shared space named {name} already exists")
+                missing = [n for n in share.links if n not in settings.link_targets]
+                if missing:
+                    return refuse(f"No link {', '.join(missing)}")
+                if original and original != name:
+                    old, new = config.path(original), config.path(name)
+                    if new.exists():
+                        return refuse(f"{new} exists already: the space cannot take that name")
+                    if old.exists():
+                        await asyncio.to_thread(old.rename, new)
+                    del config.shares[original]
+                    for vm in vms.values():
+                        if vm.shares is not None and original in vm.shares:
+                            vm.shares = sorted({*vm.shares, name} - {original})
+                elif not original:
+                    # a new space reaches every machine, those that name their own too
+                    for vm in vms.values():
+                        if vm.shares is not None:
+                            vm.shares = sorted({*vm.shares, name})
+                config.shares[name] = share
+                try:
+                    vmshares.check_letters(config.shares)
+                except ConfigError as exc:
+                    return refuse(str(exc))
+            try:
+                await asyncio.to_thread(vmshares.make_folders, config)
+                await asyncio.to_thread(vmshares.save, settings.vm_shares_file, config)
+                await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
+            except OSError as exc:
+                return refuse(f"Cannot write the shared spaces: {exc}", 500)
+        return {"ok": True}
+
+    @app.post("/api/vm-shares/{name}/delete", dependencies=[Depends(admin)])
+    async def vm_share_delete(name: str):
+        """A shared space taken off OmniaCLI and its machines (at their next
+        start): its folder and its files stay on this computer."""
+        async with vms_lock:
+            config, vms = vm_shares(), virtual_machines()
+            if name not in config.shares:
+                return refuse(f"No shared space {name}", status.HTTP_404_NOT_FOUND)
+            del config.shares[name]
+            for vm in vms.values():
+                if vm.shares is not None and name in vm.shares:
+                    vm.shares = [n for n in vm.shares if n != name]
+            try:
+                await asyncio.to_thread(vmshares.save, settings.vm_shares_file, config)
+                await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
+            except OSError as exc:
+                return refuse(f"Cannot write the shared spaces: {exc}", 500)
+        return {"ok": True, "kept": str(config.path(name))}
+
+    async def start_machine(job: Job, vm: "virtualmachines.VirtualMachine", vm_type) -> None:
+        """Start it, its shared spaces attached first when it is stopped."""
+        if vm_type.can_share and (await vm_type.state(vm)).state == "stopped":
+            config = vm_shares()
+            chosen = vmshares.of_machine(vm.shares, config)
+            await asyncio.to_thread(vmshares.make_folders, config)
+            await vm_type.apply_shares(job, vm, [VmShare(s.name, str(config.path(s.name)), s.letter) for s in chosen])
+        await vm_type.start(job, vm)
+
+    async def restart_machine(job: Job, vm: "virtualmachines.VirtualMachine", vm_type) -> None:
+        if (await vm_type.state(vm)).state in ("running", "paused", "starting"):
+            await vm_type.shutdown(job, vm)
+        await start_machine(job, vm, vm_type)
 
     _VM_ACTIONS = {"start": "Start", "shutdown": "Shut down", "restart": "Restart", "poweroff": "Power off"}
 
@@ -4302,7 +4439,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             title = f"{_VM_ACTIONS[what]} {name}"
 
             async def action(job):
-                await getattr(vm_type, what)(job, vm)
+                if what == "start":
+                    await start_machine(job, vm, vm_type)
+                elif what == "restart":
+                    await restart_machine(job, vm, vm_type)
+                else:
+                    await getattr(vm_type, what)(job, vm)
         else:
             raise virtualmachines.MachineRefused(f"No action {what}", status.HTTP_404_NOT_FOUND)
         return jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, action)
@@ -4327,7 +4469,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             try:
                 if started:
                     job.log(f"--- {vm.name} is stopped: starting it (this job shuts it down at its end)")
-                    await vm_type.start(job, vm)
+                    await start_machine(job, vm, vm_type)
                 elif not now.ready:
                     job.log(f"--- {vm.name} is {now.state}: waiting until it takes commands")
                     await vm_type.start(job, vm)

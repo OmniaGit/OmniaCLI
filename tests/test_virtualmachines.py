@@ -4,6 +4,8 @@
 (plugin_api.VmType), the VirtualBox type (vboxtype.py) against the fake
 VBoxManage (fake_vboxmanage.py), and the routes of the Virtual machines page."""
 
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -887,3 +889,119 @@ async def test_a_busy_machine_sends_the_command_to_its_backup_here(client, fake_
     client.settings.virtual_machines_file.write_text(yaml.safe_dump(machines))
     resp = await client.post("/api/virtual-machines/build/run/build", headers=auth())
     assert resp.status_code == 400 and "its backup: build2 has no command build" in resp.json()["error"]
+
+
+# --- shared spaces (vmshares.py) ------------------------------------------------
+
+
+def test_shares_file(tmp_path):
+    from omniacli import vmshares
+
+    path = tmp_path / "vm_shares.yaml"
+    config = vmshares.load(path)
+    assert config.folder == tmp_path / "vm_shares" and config.shares == {}
+    path.write_text(yaml.safe_dump({"folder": "/data/shares", "shares": {
+        "scripts": {"scope": "linked", "letter": "s:", "links": ["office", "office"], "label": "Scripts"},
+        "output": {"letter": "T"}}}))
+    config = vmshares.load(path)
+    assert config.path("scripts") == Path("/data/shares/scripts")
+    assert config.shares["scripts"].to_dict() == {"scope": "linked", "label": "Scripts", "letter": "S", "links": ["office"]}
+    assert config.shares["output"].to_dict() == {"scope": "local", "letter": "T"}
+    vmshares.save(path, config)
+    assert vmshares.load(path).shares == config.shares
+    assert [s.name for s in vmshares.of_machine(None, config)] == ["output", "scripts"]
+    assert [s.name for s in vmshares.of_machine(["scripts", "gone"], config)] == ["scripts"]
+    for data, message in [({"shares": {"Bad": {}}}, "lower case"), ({"shares": {"a": {"scope": "all"}}}, "local or linked"),
+                          ({"shares": {"a": {"letter": "C"}}}, "D to Z"),
+                          ({"shares": {"a": {"letter": "S"}, "b": {"letter": "S"}}}, "both take S:"),
+                          ({"folder": "relative"}, "absolute"), ({"shares": {"a": {"nope": 1}}}, "no key nope")]:
+        path.write_text(yaml.safe_dump(data))
+        with pytest.raises(ConfigError, match=message):
+            vmshares.load(path)
+
+
+def test_shared_folders_in_showvminfo():
+    text = "\n".join([
+        "Shared folders:", "",
+        "Name: 'share', Host path: '/home/u/share' (machine mapping), writable, auto-mount",
+        "Name: 'omniacli-scripts', Host path: '/data/shares/scripts' (machine mapping), writable, auto-mount, "
+        "mount-point: 'S:'",
+        "Name: 'omnitest', Host path: '/tmp/x' (transient mapping), readonly"])
+    assert vbox.parse_shared_folders(text) == [
+        {"name": "share", "path": "/home/u/share", "kind": "machine", "automount": True, "mount_point": ""},
+        {"name": "omniacli-scripts", "path": "/data/shares/scripts", "kind": "machine", "automount": True,
+         "mount_point": "S:"},
+        {"name": "omnitest", "path": "/tmp/x", "kind": "transient", "automount": False, "mount_point": ""}]
+
+
+async def test_shared_spaces_reach_the_machines(client, fake_vbox, tmp_path):
+    data = fake_vbox()
+    # the VM already has folders of its own: one on X:, one the guest gives Z: (the highest free)
+    data["vms"][0].update(root_password="s3cret", shared_folders=[
+        {"name": "share", "path": "/home/u/share", "automount": True},
+        {"name": "work", "path": "/home/u/work", "automount": True, "mount_point": "X:"},
+        {"name": "manual", "path": "/home/u/manual"}])
+    fake_vbox(vms=data["vms"])
+    for name, vm in (("build", "debian13"), ("other", "old")):
+        resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+            "name": name, "type": "vbox_linux", "values": {"vm": vm, "settle": 0}})
+        assert resp.status_code == 200, resp.text
+
+    async def share(**body):
+        return await client.post("/api/vm-shares/save", headers=auth(), json=body)
+    folder = tmp_path / "shares"
+    assert (await share(folder=str(folder))).status_code == 200
+    assert (await share(name="scripts", scope="linked", letter="S", links=["nope"])).json()["error"] == "No link nope"
+    assert (await share(name="scripts", scope="local", letter="S", label="Scripts")).status_code == 200
+    assert (folder / "scripts").is_dir()
+    assert "both take S:" in (await share(name="out", letter="S")).json()["error"]
+    assert (await share(name="out", letter="Z")).status_code == 200
+    assert (await share(name="xs", letter="X")).status_code == 200
+    assert "only while there is no share" in (await share(folder=str(tmp_path / "elsewhere"))).json()["error"]
+
+    # other sees only scripts; a new space reaches it too
+    resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+        "original": "other", "name": "other", "type": "vbox_linux", "values": {"vm": "old", "settle": 0},
+        "shares": ["scripts"]})
+    assert resp.status_code == 200, resp.text
+    assert (await share(name="logs")).status_code == 200
+    machines = yaml.safe_load(client.settings.virtual_machines_file.read_text())
+    assert "shares" not in machines["build"] and machines["other"]["shares"] == ["logs", "scripts"]
+    listed = (await client.get("/api/vm-shares", headers=auth())).json()
+    assert {s["name"]: s["machines"] for s in listed["shares"]} == {
+        "logs": ["build", "other"], "out": ["build"], "scripts": ["build", "other"], "xs": ["build"]}
+
+    # the start attaches them; Z: is the VM's own: out gets no letter
+    job = (await client.post("/api/virtual-machines/build/start", headers=auth())).json()["job"]
+    data = await wait_job(client, job)
+    assert data["status"] == "success", data
+    folders = {f["name"]: f for f in fake_vbox()["vms"][0]["shared_folders"]}
+    assert folders["omniacli-scripts"]["mount_point"] == "S:" and folders["omniacli-scripts"]["path"] == str(folder / "scripts")
+    assert folders["omniacli-out"]["mount_point"] == "" and not folders["omniacli-out"]["automount"]
+    assert not folders["omniacli-logs"]["automount"] and not folders["share"].get("mount_point")
+    assert set(folders) == {"share", "work", "manual", "omniacli-scripts", "omniacli-out", "omniacli-logs", "omniacli-xs"}
+    log = "\n".join(data["lines"])
+    assert "Shared space scripts on build: S: and \\\\vboxsvr\\omniacli-scripts" in log
+    assert "WARNING: X: is taken on build by its shared folder work:" in log
+    assert "WARNING: Z: is taken on build by the guest's letters for its shared folders share" in log
+    page = (await client.get("/vms", headers=auth())).text
+    assert "logs, out (Z:), scripts (S:), xs (X:)" in page and 'data-share-row="scripts"' in page
+
+    # renamed, a letter changed, one removed: at the next start
+    await client.post("/api/virtual-machines/build/poweroff", headers=auth())
+    for _ in range(100):
+        if fake_vbox()["vms"][0]["state"] == "poweroff":
+            break
+        await __import__("asyncio").sleep(0.02)
+    (folder / "scripts" / "build.bat").write_text("echo hi")
+    assert (await share(original="scripts", name="tools", letter="R")).status_code == 200
+    assert (folder / "tools" / "build.bat").exists() and not (folder / "scripts").exists()
+    assert yaml.safe_load(client.settings.virtual_machines_file.read_text())["other"]["shares"] == ["logs", "tools"]
+    resp = await client.post("/api/vm-shares/logs/delete", headers=auth())
+    assert resp.json()["kept"] == str(folder / "logs") and (folder / "logs").is_dir()
+    data = await wait_job(client, (await client.post("/api/virtual-machines/build/start", headers=auth())).json()["job"])
+    assert data["status"] == "success", data
+    folders = {f["name"]: f for f in fake_vbox()["vms"][0]["shared_folders"]}
+    assert set(folders) == {"share", "work", "manual", "omniacli-tools", "omniacli-out", "omniacli-xs"}
+    assert folders["omniacli-tools"]["mount_point"] == "R:"
+    assert "Shared space logs taken off build" in "\n".join(data["lines"])
