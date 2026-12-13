@@ -98,9 +98,9 @@ Above the VirtualBox list, the page lists the **virtual machines** of
 OmniaCLI: machines it starts, shuts down, restarts and powers off, each time
 as a job (its log on the Jobs page, its Stop), and on which it runs
 commands (install a program, run a script that is in the machine), each a
-job too. Later steps send a job to a machine's backup when the machine is
-busy or does not answer, and let a build script ask OmniaCLI for those jobs
-(`omniacli machine run … --wait`).
+job too, from the page, a build script (`omniacli machine run … --wait`)
+or MCP. A later step sends a job to a machine's backup when the machine is
+busy or does not answer.
 
 They are kept in `virtual_machines.yaml`, next to the servers file, one
 mapping per machine. The core reads `type`, `label`, `backup` and
@@ -200,6 +200,29 @@ build-windows:
   `metrics` `Net/Rate` stayed at 0 B/s on the same VM, even after `metrics
   setup`); the disk is its first hard disk, the space its file takes on this
   computer against its size (not what the guest's file systems use).
+- **From a script** (`omniacli machine`, machinecli.py): a build script
+  asks an OmniaCLI for a job and waits for it, as it runs a build script of
+  its own; several at once run in parallel, one job per machine at a time:
+
+  ```sh
+  export OMNIACLI_URL=http://127.0.0.1:8090     # the default
+  export OMNIACLI_TOKEN=...                     # or --token-file FILE
+  omniacli machine list                         # name, state, commands
+  omniacli machine run build-windows build-client --wait
+  omniacli machine action build-windows shutdown --wait
+  ```
+
+  The token is a **link token** of that OmniaCLI with role admin
+  (`omniacli new-link-token release --role admin --save` there), never on
+  the command line. `--wait` prints the job's log as it comes; exit code 0
+  success, 1 the job failed or was stopped (its error on stderr), 2 it
+  could not be asked (no such machine or command, the token, the network),
+  130 Ctrl-C, which stops the job there (its VBoxManage is ended: a program
+  already started in the machine runs to its end). Without `--wait` it
+  prints the job's id (`/api/jobs/<id>`). The job shows "manual: link
+  <name>" on the Jobs page. *Verified* against `omniacli serve` with the
+  build VM: a command (0), one with `exit 5` (1, "exited with 5"), Ctrl-C
+  after 8 s ("STOPPED by link release", 130) and a name it does not have (2).
 - **Through MCP** (an admin token, as the page): `list_machines`,
   `machine_action`, `run_machine_command` and `run_machine_script` make the
   same jobs as the page's buttons (one function, `machine_job` in app.py),

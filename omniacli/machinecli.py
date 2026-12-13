@@ -1,0 +1,193 @@
+# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""omniacli machine: the virtual machines of an OmniaCLI, from a script.
+
+A build script (the api's release.py) asks OmniaCLI for a job on a machine
+and waits for it, as it runs a build script of its own:
+
+    omniacli machine run build-windows build-client --wait
+
+The job is the one of the machine's button on the Virtual machines page
+(app.machine_job): queued behind the machine's other jobs, a stopped machine
+started first and shut down at the end. With --wait its log is printed as it
+comes, and the exit code is the job's: 0 success, 1 it failed or was
+stopped, 2 it could not be asked (refused, no such machine or command, the
+token, the network); Ctrl-C stops the job there (130).
+
+Over HTTP with a link token (auth.links, role admin: the page's), read from
+OMNIACLI_TOKEN or --token-file, never from the command line (ps shows it);
+the address from --url or OMNIACLI_URL (default http://127.0.0.1:8090).
+Several at once run in parallel, one job per machine at a time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import signal
+import sys
+from pathlib import Path
+from typing import TextIO
+
+import httpx
+
+DEFAULT_URL = "http://127.0.0.1:8090"
+POLL_EVERY = 1.0
+FINISHED = ("success", "failed", "interrupted", "stopped")
+ACTIONS = ("start", "shutdown", "restart", "poweroff")
+# exit codes
+OK, JOB_FAILED, NOT_ASKED, INTERRUPTED = 0, 1, 2, 130
+
+
+class Refused(Exception):
+    """The request could not be made, or OmniaCLI refused it."""
+
+
+def token_from(token_file: str | None) -> str:
+    if token_file:
+        try:
+            token = Path(token_file).read_text().strip()
+        except OSError as exc:
+            raise Refused(f"cannot read the token file {token_file}: {exc.strerror}") from None
+    else:
+        token = os.environ.get("OMNIACLI_TOKEN", "").strip()
+    if not token:
+        raise Refused("no token: give a link token of the OmniaCLI (role admin) in OMNIACLI_TOKEN "
+                      "or in a file with --token-file")
+    return token
+
+
+def _error_of(resp: httpx.Response) -> str:
+    try:
+        data = resp.json()
+    except ValueError:
+        return f"HTTP {resp.status_code}"
+    return str(data.get("error") or data.get("detail") or f"HTTP {resp.status_code}")
+
+
+async def _request(client: httpx.AsyncClient, method: str, path: str, **kwargs) -> httpx.Response:
+    try:
+        resp = await client.request(method, path, **kwargs)
+    except httpx.HTTPError as exc:
+        raise Refused(f"{client.base_url}: {exc.__class__.__name__}: {exc}") from None
+    if resp.status_code == 401:
+        raise Refused("the token is refused: is it a link token of this OmniaCLI?")
+    if resp.status_code == 403:
+        raise Refused(f"refused: {_error_of(resp)} (the link's role must be admin)")
+    return resp
+
+
+async def submit(client: httpx.AsyncClient, machine: str, what: str, command: str = "") -> str:
+    """Start the job; its id."""
+    path = f"/api/virtual-machines/{machine}/" + (f"run/{command}" if what == "run" else what)
+    resp = await _request(client, "POST", path)
+    if resp.status_code != 200:
+        raise Refused(_error_of(resp))
+    return str(resp.json()["job"])
+
+
+async def follow(client: httpx.AsyncClient, job_id: str, out: TextIO, stop: asyncio.Event | None = None,
+                 poll: float = POLL_EVERY) -> dict:
+    """Print its log as it comes until it ends; with stop set (Ctrl-C), ask
+    OmniaCLI to stop it, once, and go on until it has ended. The last state."""
+    seen, stopping = 0, False
+    while True:
+        resp = await _request(client, "GET", f"/api/jobs/{job_id}", params={"since": seen})
+        if resp.status_code != 200:
+            raise Refused(f"the job {job_id}: {_error_of(resp)}")
+        data = resp.json()
+        for line in data.get("lines", []):
+            print(line, file=out, flush=True)
+        seen = data.get("next", seen)
+        if data.get("status") in FINISHED:
+            if stopping:
+                data["interrupted_here"] = True
+            return data
+        if stop is not None and stop.is_set() and not stopping:
+            stopping = True
+            print(f"--- asking OmniaCLI to stop the job {job_id}", file=out, flush=True)
+            await _request(client, "POST", f"/jobs/{job_id}/stop", follow_redirects=False)
+        if stop is not None and not stopping:
+            # Ctrl-C asks at once, not at the next poll
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=poll)
+            except asyncio.TimeoutError:
+                pass
+        else:
+            await asyncio.sleep(poll)
+
+
+async def run(client: httpx.AsyncClient, args, out: TextIO = sys.stdout, err: TextIO = sys.stderr,
+              stop: asyncio.Event | None = None) -> int:
+    """One `omniacli machine ...` with client bound to the OmniaCLI and its token."""
+    try:
+        if args.machine_command == "list":
+            resp = await _request(client, "GET", "/api/virtual-machines")
+            if resp.status_code != 200:
+                raise Refused(_error_of(resp))
+            for m in resp.json()["machines"]:
+                state = m["error"] and f"cannot be used: {m['error']}" or m["state"] + (" (busy)" if m["busy"] else "")
+                commands = ", ".join(c["name"] for c in m["commands"]) or "no commands"
+                print(f"{m['name']}\t{state}\t{commands}", file=out)
+            return OK
+        what = "run" if args.machine_command == "run" else args.action
+        job_id = await submit(client, args.machine, what, getattr(args, "name", ""))
+        if not args.wait:
+            print(job_id, file=out)
+            return OK
+        data = await follow(client, job_id, out, stop)
+    except Refused as exc:
+        print(f"omniacli machine: {exc}", file=err)
+        return NOT_ASKED
+    if data.get("interrupted_here"):
+        print(f"omniacli machine: the job {job_id} {data['status']}", file=err)
+        return INTERRUPTED
+    if data["status"] != "success":
+        print(f"omniacli machine: the job {job_id} {data['status']}: {data.get('error') or 'no reason given'}",
+              file=err)
+        return JOB_FAILED
+    return OK
+
+
+def main(args) -> int:
+    """From the command line: the token, the address, Ctrl-C."""
+    try:
+        token = token_from(args.token_file)
+    except Refused as exc:
+        print(f"omniacli machine: {exc}", file=sys.stderr)
+        return NOT_ASKED
+    url = (args.url or os.environ.get("OMNIACLI_URL") or DEFAULT_URL).rstrip("/")
+
+    async def go() -> int:
+        stop = asyncio.Event()
+        try:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGINT, stop.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+        headers = {"Authorization": f"Bearer {token}"}
+        async with httpx.AsyncClient(base_url=url, headers=headers, timeout=60) as client:
+            return await run(client, args, stop=stop)
+
+    return asyncio.run(go())
+
+
+def add_parser(sub) -> None:
+    """omniacli machine list|run|action."""
+    machine = sub.add_parser("machine", help="the virtual machines of an OmniaCLI: list, run a command, "
+                                             "start or shut down, as jobs (for build scripts)")
+    machine.add_argument("--url", default="", help=f"the OmniaCLI (default: OMNIACLI_URL, else {DEFAULT_URL})")
+    machine.add_argument("--token-file", default="",
+                         help="a file with a link token of that OmniaCLI, role admin (default: OMNIACLI_TOKEN)")
+    what = machine.add_subparsers(dest="machine_command", required=True)
+    what.add_parser("list", help="the machines: state and commands")
+    run_cmd = what.add_parser("run", help="run one of a machine's named commands")
+    run_cmd.add_argument("machine")
+    run_cmd.add_argument("name", help="the command's name, as the machine's form gives it")
+    action = what.add_parser("action", help="start, shut down, restart or power off a machine")
+    action.add_argument("machine")
+    action.add_argument("action", choices=ACTIONS)
+    for p in (run_cmd, action):
+        p.add_argument("--wait", action="store_true",
+                       help="print its log as it comes and exit with its result (0 success, 1 failed); "
+                            "without: print the job's id")
+    machine.set_defaults(func=main)

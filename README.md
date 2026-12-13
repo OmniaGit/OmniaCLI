@@ -931,7 +931,10 @@ every step: [docs/vms.md](docs/vms.md).
 Above them, the page lists the **virtual machines** (`virtual_machines.yaml`
 next to the servers file): machines of a type given by a plugin (built in: a
 VirtualBox VM), each with an optional backup machine here or on a linked
-OmniaCLI, started, shut down, restarted or powered off as jobs
+OmniaCLI, started, shut down, restarted or powered off as jobs, and each
+with its own named commands (a script of the machine), run as jobs too from
+the page, from a build script (`omniacli machine run <machine> <command>
+--wait`, with a link token of role admin) or through MCP
 ([docs/vms.md](docs/vms.md), "Virtual machines as objects").
 
 `omniacli new-link-token <name> --save [--hash sha256$…] [-c config]` writes

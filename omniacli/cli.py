@@ -412,6 +412,9 @@ def main(argv: list[str] | None = None) -> int:
     unban.add_argument("-c", "--config", default="/etc/omniacli/omniacli.yaml")
     unban.set_defaults(func=_unban_ip)
 
+    from . import machinecli
+    machinecli.add_parser(sub)
+
     check = sub.add_parser("check-config", help="run the Test & activate checks on every server")
     check.add_argument("-c", "--config", default="omniacli.yaml")
     check.set_defaults(func=_check_config)

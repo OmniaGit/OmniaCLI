@@ -565,3 +565,86 @@ async def _machines_through_mcp(call, rpc, fake_vbox):
     assert "No virtual machine ghost" in (await call("machine_action", machine="ghost", action="start"))["error"]
     assert "No action fly" in (await call("machine_action", machine="build", action="fly"))["error"]
     assert "no script" in (await call("run_machine_script", machine="build", script=""))["error"]
+
+
+# --- omniacli machine (machinecli.py) --------------------------------------------
+
+
+async def test_machine_command_line(client, fake_vbox, monkeypatch, tmp_path):
+    import argparse
+    import asyncio
+    import io
+
+    import httpx
+
+    from omniacli import cli, machinecli
+
+    from .test_vbox import DEV_TOKEN, RELEASE_TOKEN
+
+    data = fake_vbox()
+    data["vms"][0].update(root_password="s3cret", scripts={"/root/build.sh": {"output": "compiled"},
+                                                           "/root/broken.sh": {"output": "oops", "exit": 4}})
+    fake_vbox(vms=data["vms"])
+    resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
+        "name": "build", "type": "vbox_linux", "values": {"vm": "debian13", "settle": 0},
+        "guest_user": "root", "guest_password": "s3cret",
+        "commands": {"build": {"script": "/root/build.sh", "args": "--release"},
+                     "broken": {"script": "/root/broken.sh"}}})
+    assert resp.status_code == 200, resp.text
+
+    def parse(*argv):
+        parser = argparse.ArgumentParser()
+        machinecli.add_parser(parser.add_subparsers(dest="command"))
+        return parser.parse_args(["machine", *argv])
+
+    async def omniacli(*argv, token=RELEASE_TOKEN, stop=None):
+        out, err = io.StringIO(), io.StringIO()
+        async with httpx.AsyncClient(transport=client._transport, base_url="http://omniacli.test",
+                                     headers={"Authorization": f"Bearer {token}"}) as c:
+            monkeypatch.setattr(machinecli, "POLL_EVERY", 0.02)
+            code = await machinecli.run(c, parse(*argv), out, err, stop)
+        return code, out.getvalue(), err.getvalue()
+
+    code, out, _ = await omniacli("list")
+    assert code == 0 and out == "build\tstopped\tbroken, build\n"
+
+    # --wait: the log as it comes, the job's result as exit code
+    code, out, err = await omniacli("run", "build", "build", "--wait")
+    assert code == 0 and err == "", err
+    assert "starting it" in out and "compiled" in out and "shutting build down" in out
+    assert fake_vbox()["vms"][0]["ran"][-1] == ["/root/build.sh", "--release"]
+    jobs = (await client.get("/api/jobs", headers=auth())).json()["jobs"]
+    assert jobs[0]["source"] == "manual: link release"
+
+    code, out, err = await omniacli("run", "build", "broken", "--wait")
+    assert code == 1 and "oops" in out and "failed: /root/broken.sh exited with 4 on build" in err
+
+    # without --wait: the job's id, at once
+    code, out, _ = await omniacli("action", "build", "start")
+    assert code == 0
+    assert (await wait_job(client, out.strip()))["status"] == "success"
+
+    # Ctrl-C: the job is stopped there (a command that takes 30 s)
+    await client.post("/api/virtual-machines/save", headers=auth(), json={
+        "original": "build", "name": "build", "type": "vbox_linux", "values": {"vm": "debian13", "settle": 0},
+        "commands": {"slow": {"script": "/bin/sleep", "args": "30"}}})
+    monkeypatch.setattr(
+        "omniacli.vboxtype.VBoxLinux.run_command",
+        lambda self, job, vm, host, script, args, timeout: asyncio.sleep(30))
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.3, stop.set)
+    code, out, err = await omniacli("run", "build", "slow", "--wait", stop=stop)
+    assert code == 130 and "asking OmniaCLI to stop the job" in out and "stopped" in err, (out, err)
+
+    # refused: no such command, a developer's link, a wrong token, no token
+    code, _, err = await omniacli("run", "build", "nope", "--wait")
+    assert code == 2 and "build has no command nope (it has: slow)" in err
+    code, _, err = await omniacli("list", token=DEV_TOKEN + "-link")
+    assert code == 2 and "the link's role must be admin" in err
+    code, _, err = await omniacli("list", token="wrong")
+    assert code == 2 and "the token is refused" in err
+    monkeypatch.delenv("OMNIACLI_TOKEN", raising=False)
+    assert cli.main(["machine", "list"]) == 2
+    (tmp_path / "token").write_text("")
+    with pytest.raises(machinecli.Refused, match="no token"):
+        machinecli.token_from(str(tmp_path / "token"))
