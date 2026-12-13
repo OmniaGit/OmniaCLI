@@ -99,8 +99,8 @@ OmniaCLI: machines it starts, shuts down, restarts and powers off, each time
 as a job (its log on the Jobs page, its Stop), and on which it runs
 commands (install a program, run a script that is in the machine), each a
 job too, from the page, a build script (`omniacli machine run … --wait`)
-or MCP. A later step sends a job to a machine's backup when the machine is
-busy or does not answer.
+or MCP; a command goes to the machine's backup on a linked OmniaCLI when
+the machine is busy or cannot take it.
 
 They are kept in `virtual_machines.yaml`, next to the servers file, one
 mapping per machine. The core reads `type`, `label`, `backup` and
@@ -185,7 +185,37 @@ build-windows:
 - **Backup**: a machine of this OmniaCLI, or of a linked one (`link`). The
   page checks that the machine or the link exists; renaming a machine
   renames it in the backups that name it, and a machine that is another's
-  backup is not removed. Not used by any job yet.
+  backup is not removed. It declares the same command names.
+- **A backup on a linked OmniaCLI takes a named command** (from the page,
+  `omniacli machine run` or MCP; not the actions nor Run script):
+  - when the machine **cannot be used** (its type missing or unusable here,
+    settings its type refuses): straight away;
+  - when it is **busy** (a job of it runs) and its backup is free: OmniaCLI
+    asks the linked one (`GET /api/virtual-machines`) whether the backup
+    exists, can be used, has the command and is not busy; otherwise the
+    command waits here, and its log says why;
+  - when it **cannot be started** (its VM missing, a start that fails: the
+    Guest Additions that do not answer, a Windows at its Recovery screen):
+    the job, after shutting it down if it started it, sends the command
+    on. A command that ran and failed is not run again on the backup: the
+    build failed.
+
+  The job here (title "… on build2 on office (backup of build)" when sent
+  straight away) asks the linked OmniaCLI for its job
+  (`POST /api/virtual-machines/<backup>/run/<command>?backup=0`: there it is
+  never sent on to a backup of its own, so two machines that are each
+  other's backup do not bounce a job) and follows its log, each line marked
+  with the link's name (the follower of Copy from link, `linkcopy.follow_job`);
+  its result names the job there. Stop here asks the job there to stop. The
+  link's token needs the **admin** role there (the machines' routes are
+  admins'); the job there says who acted here ("link office (release)").
+  *Verified* with two `omniacli serve` linked on this computer, both
+  machines on the build VM: a command while the machine was busy went to
+  the backup and its log came line by line; with the machine's VM missing,
+  the backup started the VM and ran it; Ctrl-C on `omniacli machine run`
+  stopped the job here and there, and the job there powered the VM off
+  after its 180 s. A backup on this same OmniaCLI (no `link`) is not used
+  yet.
 - **Remove** takes the machine off the list only: the VM is not touched.
 - **On the Dashboard** (admins), a row per machine with the same CPU,
   network and disk widgets as this machine's and the linked ones': every

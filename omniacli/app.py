@@ -583,7 +583,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         mcp_route, mcp_manager = create_mcp(settings, jobs, updater, sampler, authenticator, access_log,
                                             lambda name, data: add_draft_server(name, data),
                                             machines_of=lambda: machines_for_mcp(),
-                                            machine_job=lambda *args: machine_job(*args))
+                                            machine_job=lambda *args, **kw: machine_job(*args, **kw))
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -4110,16 +4110,96 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     vm_host = _VmHost()
 
-    def machine_job(name: str, what: str, source: str, payload: dict | None = None) -> Job:
-        """A job of a machine, for the page and the MCP tools alike. what: an
-        action of _VM_ACTIONS; "run", the command payload["command"]; or
-        "script", payload's script, args and timeout run once."""
+    async def backup_free(vm: "virtualmachines.VirtualMachine", link: LinkTarget, command: str,
+                          user: str) -> str | None:
+        """None when the backup machine there may take the command now, else why not."""
+        try:
+            resp = await link_clients.client(link).get("/api/virtual-machines",
+                                                       headers=link_headers(link, user, "admin"))
+        except httpx.HTTPError as exc:
+            return f"{link.name} does not answer: {describe_error(exc)}"
+        if resp.status_code != 200:
+            return str(linkcopy.refused(link, resp, "its machines", needs="admin"))
+        there = next((m for m in resp.json().get("machines", []) if m.get("name") == vm.backup.vm), None)
+        if there is None:
+            return f"{link.name} has no machine {vm.backup.vm}"
+        if there.get("error"):
+            return f"{vm.backup} cannot be used: {there['error']}"
+        if command not in {c.get("name") for c in there.get("commands", [])}:
+            return f"{vm.backup} has no command {command}"
+        if there.get("busy"):
+            return f"{vm.backup} is busy too"
+        return None
+
+    async def run_on_backup(job: Job, vm: "virtualmachines.VirtualMachine", command: str, user: str,
+                            why: str) -> None:
+        """The command run by the backup machine on its linked OmniaCLI, as a
+        job there (which does not send it on to a backup of its own); its log
+        followed into this job, its stop asked there when this one stops."""
+        link = settings.link_targets.get(vm.backup.link)
+        if link is None:
+            raise JobFailed(f"{why}, and the link {vm.backup.link} of its backup does not exist")
+        job.log(f"--- {why}: its backup {vm.backup} runs {command}")
+        client, headers = link_clients.client(link), link_headers(link, user, "admin")
+        what = f"the command {command} of {vm.backup.vm}"
+        try:
+            resp = await client.post(f"/api/virtual-machines/{quote(vm.backup.vm, safe='')}/run/"
+                                     f"{quote(command, safe='')}", params={"backup": "0"}, headers=headers)
+        except httpx.HTTPError as exc:
+            raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
+        if resp.status_code != 200:
+            raise linkcopy.refused(link, resp, what, needs="admin")
+        remote_id = str(resp.json()["job"])
+        job.result = {**(job.result or {}), "backup": {"link": link.name, "vm": vm.backup.vm, "job": remote_id}}
+        data = await linkcopy.follow_job(job, client, link, headers, remote_id, what, stop_there=True)
+        if data["status"] != "success":
+            raise JobFailed(f"{command} on {vm.backup} {data['status']}: {data.get('error') or 'no reason given'}")
+
+    async def machine_job(name: str, what: str, source: str, payload: dict | None = None, user: str = "",
+                          backup: bool = True) -> Job:
+        """A job of a machine, for the page, omniacli machine and the MCP
+        tools alike. what: an action of _VM_ACTIONS; "run", the command
+        payload["command"]; or "script", payload's script, args and timeout
+        run once. A command goes to the machine's backup on a linked OmniaCLI
+        (backup False: never, the request of another OmniaCLI's job) when the
+        machine cannot be used, when it is busy and its backup is free, and
+        when it cannot be started; user: who acts, as the link tells there."""
         try:
             vm = virtual_machines().get(name)
         except HTTPException as exc:
             raise virtualmachines.MachineRefused(str(exc.detail), exc.status_code) from None
         if vm is None:
             raise virtualmachines.MachineRefused(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
+        payload = payload or {}
+        command = str(payload.get("command") or "")
+        to_backup = backup and what == "run" and vm.backup is not None and bool(vm.backup.link)
+        note = ""
+        if to_backup:
+            vm_type = vm_types().get(vm.type)
+            why = vm.error or (vm_type.available() if vm_type else f"no type {vm.type}")
+            if not why and vm_type and not vm_type.can_run_commands:
+                why = f"a machine of type {vm.type} runs no commands"
+            if not why and command in vm.commands:
+                busy = [k for k in [vm.key, *vm_type.lock_keys(vm)] if jobs.is_busy(k)]
+                if busy:
+                    running = jobs.running_on(busy[0])
+                    not_free = await backup_free(vm, settings.link_targets[vm.backup.link], command, user) \
+                        if vm.backup.link in settings.link_targets else f"no link {vm.backup.link}"
+                    if not_free is None:
+                        why = f"{name} is busy" + (f" with the job {running.id}" if running else "")
+                    else:
+                        note = f"--- {name} is busy, and its backup cannot take it now ({not_free}): waiting here"
+            elif not why:
+                why = f"{name} has no command {command}"
+            if why:
+                cmd = vm.commands.get(command)
+                label = (cmd.label or cmd.name) if cmd else command
+
+                async def on_backup(job):
+                    await run_on_backup(job, vm, command, user, why)
+
+                return jobs.submit(f"{label} on {vm.backup} (backup of {name})",
+                                   [f"link/{vm.backup.link}/vm/{vm.backup.vm}"], source, on_backup)
         if vm.error:
             raise virtualmachines.MachineRefused(f"{name}: {vm.error}")
         vm_type = vm_types()[vm.type]
@@ -4147,7 +4227,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 title = f"Run {cmd.script} on {name}"
 
             async def action(job):
-                await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
+                if note:
+                    job.log(note)
+                try:
+                    await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
+                except virtualmachines.StartFailed as exc:
+                    if not to_backup:
+                        raise
+                    job.log(f"FAILED here: {exc}")
+                    await run_on_backup(job, vm, cmd.name, user, f"{name} could not take it")
         elif what in _VM_ACTIONS:
             if what == "poweroff" and not vm_type.can_poweroff:
                 raise virtualmachines.MachineRefused(f"A machine of type {vm.type} cannot be powered off")
@@ -4159,9 +4247,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise virtualmachines.MachineRefused(f"No action {what}", status.HTTP_404_NOT_FOUND)
         return jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, action)
 
-    def machine_route(name: str, what: str, me: Principal, payload: dict | None = None):
+    async def machine_route(name: str, what: str, me: Principal, payload: dict | None = None,
+                            backup: bool = True):
         try:
-            return {"job": machine_job(name, what, f"manual: {me}", payload).id}
+            return {"job": (await machine_job(name, what, f"manual: {me}", payload, me.name, backup)).id}
         except virtualmachines.MachineRefused as exc:
             return refuse(str(exc), exc.code)
 
@@ -4171,16 +4260,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         do with their VM)."""
         now = await vm_type.state(vm)
         if now.state in ("missing", "unknown"):
-            raise JobFailed(f"{vm.name} is {now.state}: {now.detail}")
+            raise virtualmachines.StartFailed(f"{vm.name} is {now.state}: {now.detail}")
         # a start that fails leaves the machine running: shut down too
         started = now.state == "stopped"
         try:
-            if started:
-                job.log(f"--- {vm.name} is stopped: starting it (this job shuts it down at its end)")
-                await vm_type.start(job, vm)
-            elif not now.ready:
-                job.log(f"--- {vm.name} is {now.state}: waiting until it takes commands")
-                await vm_type.start(job, vm)
+            try:
+                if started:
+                    job.log(f"--- {vm.name} is stopped: starting it (this job shuts it down at its end)")
+                    await vm_type.start(job, vm)
+                elif not now.ready:
+                    job.log(f"--- {vm.name} is {now.state}: waiting until it takes commands")
+                    await vm_type.start(job, vm)
+            except JobFailed as exc:
+                raise virtualmachines.StartFailed(str(exc)) from None
             job.log(f"--- {script} {shlex.join(args)}".rstrip())
             await vm_type.run_command(job, vm, vm_host, script, args, timeout)
         finally:
@@ -4192,22 +4284,24 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     job.log(f"It did not shut down: {exc}")
 
     @app.post("/api/virtual-machines/{name}/run/{command}")
-    async def vm_run(name: str, command: str, me: Principal = Depends(admin)):
-        """Run a command of the machine, by its name: a job of the machine."""
-        return machine_route(name, "run", me, {"command": command})
+    async def vm_run(name: str, command: str, backup: bool = True, me: Principal = Depends(admin)):
+        """Run a command of the machine, by its name: a job of the machine, or
+        of its backup on a linked OmniaCLI (backup=0: not, as a linked
+        OmniaCLI asks it)."""
+        return await machine_route(name, "run", me, {"command": command}, backup)
 
     @app.post("/api/virtual-machines/{name}/script")
     async def vm_script(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
         """Run a program or script of the machine given by its path, once
         (an admin's: the named commands are the everyday ones)."""
-        return machine_route(name, "script", me, payload)
+        return await machine_route(name, "script", me, payload)
 
     @app.post("/api/virtual-machines/{name}/{what}")
     async def vm_action(name: str, what: str, me: Principal = Depends(admin)):
         """Start, shut down, restart or power off a machine: a job of it."""
         if what not in _VM_ACTIONS:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No action {what}")
-        return machine_route(name, what, me)
+        return await machine_route(name, what, me)
 
     async def machines_for_mcp() -> list[dict]:
         """The machines as their rows show them, for list_machines."""

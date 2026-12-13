@@ -149,7 +149,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                machines_of=None, machine_job=None) -> tuple[Route, object]:
     """The /mcp route and the session manager to run in the app's lifespan.
     add_draft(name, data): the app's own way to add a draft server.
-    machines_of() and machine_job(name, what, source, payload): the
+    machines_of() and machine_job(name, what, source, payload, user): the
     Virtual machines page's own (app.machine_job), raising MachineRefused."""
     server = MCPServer(name="OmniaCLI", instructions=_instructions())
 
@@ -450,7 +450,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         if machine_job is None:
             raise ToolError("This OmniaCLI has no virtual machines")
         try:
-            job = machine_job(name, what, f"mcp: {caller(ctx)}", payload)
+            job = await machine_job(name, what, f"mcp: {caller(ctx)}", payload, caller(ctx))
         except MachineRefused as exc:
             raise ToolError(str(exc)) from None
         await _wait(job, wait_seconds)

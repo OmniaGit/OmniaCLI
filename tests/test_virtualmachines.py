@@ -648,3 +648,152 @@ async def test_machine_command_line(client, fake_vbox, monkeypatch, tmp_path):
     (tmp_path / "token").write_text("")
     with pytest.raises(machinecli.Refused, match="no token"):
         machinecli.token_from(str(tmp_path / "token"))
+
+
+# --- a command sent to the backup machine on a linked OmniaCLI ------------------
+
+
+@pytest.fixture
+async def linked(fake_vbox, tmp_path, monkeypatch):
+    """here: the machine build (VM debian13), its backup build2 on the linked
+    OmniaCLI office (there, the same fake VM); /root/slow.sh takes 30 s."""
+    import asyncio
+
+    import httpx
+
+    from omniacli import linkcopy
+    from omniacli.app import create_app
+    from omniacli.auth import hash_token
+    from omniacli.config import parse_settings
+
+    from .conftest import USER_HASH, BasicAsSession
+
+    monkeypatch.setattr(linkcopy, "POLL_EVERY", 0.02)
+    data = fake_vbox()
+    data["vms"][0].update(root_password="s3cret", scripts={"/root/build.sh": {"output": "compiled"}})
+    fake_vbox(vms=data["vms"])
+    original = VBoxLinux.run_command
+
+    async def run_command(self, job, vm, host, script, args, timeout):
+        if script == "/root/slow.sh":
+            job.log("slow: started")
+            await asyncio.sleep(30)
+        return await original(self, job, vm, host, script, args, timeout)
+    monkeypatch.setattr(VBoxLinux, "run_command", run_command)
+
+    def settings_of(name, auth_extra):
+        conf = tmp_path / name
+        conf.mkdir()
+        return conf, parse_settings({"auth": {"users": {"admin": USER_HASH}, **auth_extra},
+                                     "backup_dir": str(tmp_path / f"{name}-backups"),
+                                     "jobs_dir": str(conf / "jobs"), "servers_file": "servers.yaml"}, base_dir=conf)
+    _, there_settings = settings_of("there", {"links": {"office": {"token": hash_token("office-token"),
+                                                                  "role": "admin"}}})
+    conf, here_settings = settings_of("here", {})
+    (conf / "links.yaml").write_text(yaml.safe_dump({"links": {"office": {"url": "http://there.test",
+                                                                          "token": "office-token"}}}))
+    here_settings = parse_settings({"auth": {"users": {"admin": USER_HASH}},
+                                    "backup_dir": str(tmp_path / "here-backups"), "jobs_dir": str(conf / "jobs"),
+                                    "servers_file": "servers.yaml"}, base_dir=conf)
+    there_app = create_app(there_settings)
+    here_app = create_app(here_settings, link_transport=httpx.ASGITransport(app=there_app))
+    commands = {"build": {"script": "/root/build.sh", "label": "Build"}, "slow": {"script": "/root/slow.sh"}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(there_app)),
+                                 base_url="http://there.test") as there, \
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(here_app)),
+                              base_url="http://omniacli.test") as here:
+        for client, name, backup in ((there, "build2", None),
+                                     (here, "build", {"backup_vm": "build2", "backup_link": "office"})):
+            resp = await client.post("/api/virtual-machines/save", headers=auth() | {
+                "Origin": str(client.base_url)}, json={
+                "name": name, "type": "vbox_linux", "values": {"vm": "debian13", "settle": 0},
+                "guest_user": "root", "guest_password": "s3cret", "commands": commands,
+                **(backup or {})})
+            assert resp.status_code == 200, resp.text
+        here.settings, there.settings = here_settings, there_settings
+        yield here, there
+
+
+async def _job(client, job_id, until=("success", "failed", "stopped", "interrupted")):
+    import asyncio
+    for _ in range(600):
+        data = (await client.get(f"/api/jobs/{job_id}", headers=auth() | {"Origin": str(client.base_url)})).json()
+        if data["status"] in until:
+            return data
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not reach {until}")
+
+
+async def _post(client, path):
+    resp = await client.post(path, headers=auth() | {"Origin": str(client.base_url)})
+    assert resp.status_code in (200, 303), resp.text
+    return resp
+
+
+async def test_a_busy_machine_sends_the_command_to_its_linked_backup(linked):
+    here, there = linked
+    slow = (await _post(here, "/api/virtual-machines/build/run/slow")).json()["job"]
+    await _job(here, slow, until=("running",))
+    job = (await _post(here, "/api/virtual-machines/build/run/build")).json()["job"]
+    data = await _job(here, job)
+    assert data["status"] == "success", data
+    assert data["title"] == "Build on build2 on office (backup of build)"
+    log = "\n".join(data["lines"])
+    assert f"build is busy with the job {slow}: its backup build2 on office runs build" in log
+    assert "office: " in log and "compiled" in log
+    remote = data["result"]["backup"]
+    assert remote["link"] == "office" and remote["vm"] == "build2"
+    there_job = await _job(there, remote["job"])
+    assert there_job["status"] == "success" and there_job["title"] == "Build on build2"
+    assert there_job["source"] == "manual: link office (admin)"
+
+    # the backup busy too: the command waits here
+    there_slow = (await _post(there, "/api/virtual-machines/build2/run/slow")).json()["job"]
+    await _job(there, there_slow, until=("running",))
+    job = (await _post(here, "/api/virtual-machines/build/run/build")).json()["job"]
+    await _job(here, job, until=("queued", "running"))
+    assert (await here.get(f"/api/jobs/{job}", headers=auth())).json()["title"] == "Build on build"
+    for client, j in ((here, slow), (there, there_slow)):
+        await _post(client, f"/jobs/{j}/stop")
+    data = await _job(here, job)
+    assert data["status"] == "success", data
+    assert any("build is busy, and its backup cannot take it now (build2 on office is busy too): waiting here"
+               in line for line in data["lines"])
+
+
+async def test_a_machine_that_cannot_start_sends_the_command_to_its_backup(linked, fake_vbox):
+    here, there = linked
+    # its VM gone: the start fails, the command was not run, the backup runs it
+    machines = yaml.safe_load(here.settings.virtual_machines_file.read_text())
+    machines["build"]["vm"] = "ghost"
+    here.settings.virtual_machines_file.write_text(yaml.safe_dump(machines))
+    data = await _job(here, (await _post(here, "/api/virtual-machines/build/run/build")).json()["job"])
+    assert data["status"] == "success", (data["error"], data["lines"])
+    log = "\n".join(data["lines"])
+    assert "FAILED here: build is missing: no VirtualBox VM ghost" in log
+    assert "build could not take it: its backup build2 on office runs build" in log and "compiled" in log
+
+    # settings its type refuses: straight to the backup
+    machines["build"]["shutdown"] = "never"
+    here.settings.virtual_machines_file.write_text(yaml.safe_dump(machines))
+    data = await _job(here, (await _post(here, "/api/virtual-machines/build/run/build")).json()["job"])
+    assert data["status"] == "success" and data["title"] == "Build on build2 on office (backup of build)"
+    assert "build: shutdown is acpi or poweroff" in "\n".join(data["lines"])
+
+    # stopped here: stopped there too
+    job = (await _post(here, "/api/virtual-machines/build/run/slow")).json()["job"]
+    for _ in range(300):
+        data = (await here.get(f"/api/jobs/{job}", headers=auth())).json()
+        if any("slow: started" in line for line in data["lines"]):
+            break
+        await __import__("asyncio").sleep(0.02)
+    await _post(here, f"/jobs/{job}/stop")
+    data = await _job(here, job)
+    assert data["status"] == "stopped" and any("stop asked there" in line for line in data["lines"]), data
+    there_job = await _job(there, data["result"]["backup"]["job"])
+    assert there_job["status"] == "stopped" and there_job["error"] == "stopped by link office (admin)"
+
+    # a command the backup asked by a linked OmniaCLI never goes on to a backup of its own
+    resp = await here.post("/api/virtual-machines/build/run/build?backup=0", headers=auth() | {
+        "Origin": "http://omniacli.test"})
+    assert resp.status_code == 400 and "shutdown is acpi or poweroff" in resp.json()["error"]

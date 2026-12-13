@@ -43,13 +43,13 @@ def _said(resp: httpx.Response) -> str:
     return text[:200] + ("..." if len(text) > 200 else "")
 
 
-def _refused(link: LinkTarget, resp: httpx.Response, what: str) -> JobFailed:
+def refused(link: LinkTarget, resp: httpx.Response, what: str, needs: str = "developer") -> JobFailed:
     said = _said(resp)
     said = f": {said}" if said else ""
     if resp.status_code == 401:
         return JobFailed(f"{link.name} refused the link's token: ask it for a new one{said}")
     if resp.status_code == 403:
-        return JobFailed(f"{link.name} refused {what}: the developer role is needed there, for the link "
+        return JobFailed(f"{link.name} refused {what}: the {needs} role is needed there, for the link "
                          f"and for you{said}")
     if resp.status_code == 404:
         return JobFailed(f"{link.name} does not know {what} (404){said}")
@@ -69,8 +69,23 @@ async def _remote_backup(job: Job, client: httpx.AsyncClient, link: LinkTarget, 
     except httpx.HTTPError as exc:
         raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
     if resp.status_code != 303:
-        raise _refused(link, resp, f"the backup of {where}")
+        raise refused(link, resp, f"the backup of {where}")
     remote_id = resp.headers.get("location", "").split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    data = await follow_job(job, client, link, headers, remote_id, "the backup")
+    if data["status"] != "success":
+        raise JobFailed(f"the backup on {link.name} {data['status']}: {data.get('error') or 'no reason given'}")
+    name = str((data.get("result") or {}).get("file") or "")
+    if not BACKUP_NAME.fullmatch(name):
+        raise JobFailed(f"the backup on {link.name} names no zip (job {remote_id})")
+    return name
+
+
+async def follow_job(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: dict, remote_id: str,
+                     what: str, stop_there: bool = False) -> dict:
+    """Follow the job remote_id there until it ends, its log into job's, each
+    line marked with the link's name; its last state. job stopped here:
+    with stop_there, the job there is asked to stop too (Stop there needs the
+    admin role), else it goes on."""
     seen = 0
     try:
         while True:
@@ -79,23 +94,25 @@ async def _remote_backup(job: Job, client: httpx.AsyncClient, link: LinkTarget, 
             except httpx.HTTPError as exc:
                 raise JobFailed(f"{link.name}: {describe_error(exc)} (its job {remote_id} goes on)") from exc
             if resp.status_code != 200:
-                raise _refused(link, resp, f"the job {remote_id}")
+                raise refused(link, resp, f"the job {remote_id}")
             data = resp.json()
             for line in data.get("lines", []):
                 job.log(f"  {link.name}: {line}")
             seen = data.get("next", seen)
             if data.get("status") in _FINISHED:
-                break
+                return data
             await asyncio.sleep(POLL_EVERY)
     except asyncio.CancelledError:
-        job.log(f"--- the backup on {link.name} (its job {remote_id}) is not stopped there")
+        if not stop_there:
+            job.log(f"--- {what} on {link.name} (its job {remote_id}) is not stopped there")
+            raise
+        try:
+            resp = await asyncio.shield(client.post(f"/jobs/{remote_id}/stop", headers=headers))
+            job.log(f"--- {what} on {link.name} (its job {remote_id}): stop asked there"
+                    + ("" if resp.status_code in (303, 409) else f", it answered HTTP {resp.status_code}"))
+        except (httpx.HTTPError, asyncio.CancelledError) as exc:
+            job.log(f"--- {what} on {link.name} (its job {remote_id}) could not be stopped there: {exc}")
         raise
-    if data["status"] != "success":
-        raise JobFailed(f"the backup on {link.name} {data['status']}: {data.get('error') or 'no reason given'}")
-    name = str((data.get("result") or {}).get("file") or "")
-    if not BACKUP_NAME.fullmatch(name):
-        raise JobFailed(f"the backup on {link.name} names no zip (job {remote_id})")
-    return name
 
 
 async def _download(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: dict,
@@ -109,7 +126,7 @@ async def _download(job: Job, client: httpx.AsyncClient, link: LinkTarget, heade
         async with client.stream("GET", f"/backups/{src.server}/{src.role}/{name}", headers=headers) as resp:
             if resp.status_code != 200:
                 await resp.aread()
-                raise _refused(link, resp, f"the backup {name} of {src.server}/{src.role}")
+                raise refused(link, resp, f"the backup {name} of {src.server}/{src.role}")
             length = int(resp.headers.get("content-length") or 0)
             # since: the page's first look gets a speed
             progress.update(done=0, total=length, since=time.time())

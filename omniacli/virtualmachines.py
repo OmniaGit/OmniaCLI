@@ -40,6 +40,7 @@ from typing import Any, Callable
 import yaml
 
 from .config import SERVER_NAME, ConfigError
+from .jobs import JobFailed
 
 _logger = logging.getLogger(__name__)
 
@@ -51,6 +52,12 @@ COMMAND_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 DEFAULT_COMMAND_TIMEOUT = 3600
 MAX_COMMAND_TIMEOUT = 24 * 3600
 
+
+
+class StartFailed(JobFailed):
+    """The machine could not be made to take the command (missing, unknown,
+    a start that failed): the command did not run, so its backup may run
+    it (app.run_in_machine)."""
 
 
 class MachineRefused(Exception):
