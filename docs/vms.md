@@ -361,8 +361,18 @@ have it yet (synced, no letter, every machine), and its row says
   left for the next sync. A file keeps its time, and the permissions of
   the file it replaces.
 - **When:** **Sync now** on the space's row (the whole space, each link a
-  job), or in the file explorer (the folder shown). The sync before and
-  after a command sent to a backup on a linked OmniaCLI is not done yet.
+  job), or in the file explorer (the folder shown); and around every
+  command a machine sends to its backup on a linked OmniaCLI (the page,
+  `omniacli machine run`, the MCP tools alike): the synced spaces the
+  machine sees that name the backup's link are synced **before** the
+  command is sent (the backup gets the scripts as they are here) and
+  **after** it ends, failed or not (what it made comes back). A space the
+  machine sees but not synced with that link is named in the job's log. A
+  file that cannot be synced is a warning in the log; a link that does not
+  answer stops the job before the command, and after it makes the job
+  fail, the command's own outcome first. A job stopped here does not sync
+  after. Two syncs of the same space and link never run at once: the
+  second waits.
 - **The file explorer** shows each entry's status against each link:
   synced, to send, to receive, changed on both sides, only here (deleted
   there), only there (deleted here); the files and folders there only are

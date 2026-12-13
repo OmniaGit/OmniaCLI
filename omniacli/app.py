@@ -4476,13 +4476,28 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"No link {', '.join(missing)}")
         return share, [settings.link_targets[n] for n in names]
 
+    # one sync of a space with a link at a time, whoever starts it (Sync now,
+    # a command sent to a backup): each keeps what the files were at its end
+    sync_locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    async def sync_share(job: Job, name: str, link: LinkTarget, user: str, under: str = "") -> "sharesync.Summary":
+        lock = sync_locks.setdefault((name, link.name), asyncio.Lock())
+        if lock.locked():
+            job.log(f"--- the shared space {name} is being synced with {link.name}: waiting for it")
+        async with lock:
+            try:
+                root = share_root(name)
+            except HTTPException as exc:
+                raise JobFailed(str(exc.detail)) from None
+            return await sharesync.sync(job, link_clients.client(link), link, link_headers(link, user, "admin"),
+                                        name, root, sharesync.SpaceState(share_sync_dir, name), under)
+
     def share_sync_job(name: str, link: LinkTarget, source: str, user: str, under: str = "") -> Job:
         """A job: the space (its folder under) synced with the link."""
-        root = share_root(name)
+        share_root(name)
 
         async def action(job):
-            summary = await sharesync.sync(job, link_clients.client(link), link, link_headers(link, user, "admin"),
-                                           name, root, sharesync.SpaceState(share_sync_dir, name), under)
+            summary = await sync_share(job, name, link, user, under)
             job.result = {**(job.result or {}), "sync": {"link": link.name, "sent": summary.sent,
                                                          "received": summary.received,
                                                          "conflicts": summary.conflicts}}
@@ -4658,6 +4673,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if link is None:
             raise JobFailed(f"{why}, and the link {vm.backup.link} of its backup does not exist")
         job.log(f"--- {why}: its backup {vm.backup} runs {command}")
+        spaces = backup_spaces(job, vm, link)
+        for name in spaces:
+            await sync_for_backup(job, name, link, user, "before")
         client, headers = link_clients.client(link), link_headers(link, user, "admin")
         what = f"the command {command} of {vm.backup.vm}"
         try:
@@ -4670,8 +4688,49 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         remote_id = str(resp.json()["job"])
         job.result = {**(job.result or {}), "backup": {"link": link.name, "vm": vm.backup.vm, "job": remote_id}}
         data = await linkcopy.follow_job(job, client, link, headers, remote_id, what, stop_there=True)
+        # what it made comes back, failed or not (a build's log is wanted too)
+        not_back = []
+        for name in spaces:
+            try:
+                await sync_for_backup(job, name, link, user, "after")
+            except JobFailed as exc:
+                job.log(f"FAILED: the shared space {name} after the command: {exc}")
+                not_back.append(name)
         if data["status"] != "success":
             raise JobFailed(f"{command} on {vm.backup} {data['status']}: {data.get('error') or 'no reason given'}")
+        if not_back:
+            raise JobFailed(f"{command} ran on {vm.backup}, but the shared space {', '.join(not_back)} "
+                            "could not be synced after it: Sync now on its row")
+
+    def backup_spaces(job: Job, vm: "virtualmachines.VirtualMachine", link: LinkTarget) -> list[str]:
+        """The synced spaces the machine sees that are synced with the link
+        of its backup: synced before and after a command it sends there."""
+        try:
+            config = vmshares.load(settings.vm_shares_file)
+        except ConfigError as exc:
+            job.log(f"WARNING: no shared space synced: {exc}")
+            return []
+        names = []
+        for share in vmshares.of_machine(vm.shares, config):
+            if share.scope != "linked":
+                continue
+            if link.name in share.links:
+                names.append(share.name)
+            else:
+                job.log(f"--- the shared space {share.name} is not synced with {link.name}: "
+                        f"{vm.backup} does not get its files")
+        return names
+
+    async def sync_for_backup(job: Job, name: str, link: LinkTarget, user: str, when: str) -> None:
+        """A space synced around a command sent to a backup: a file that
+        could not be synced is a warning, a link that does not answer stops
+        the job (before: the command is not sent)."""
+        job.log(f"--- the shared space {name}: synced with {link.name} {when} the command")
+        summary = await sync_share(job, name, link, user)
+        job.log(f"--- the shared space {name}: {summary.text()}")
+        if summary.errors:
+            job.log(f"WARNING: {len(summary.errors)} files of {name} not synced: {'; '.join(summary.errors[:5])}"
+                    + (" ..." if len(summary.errors) > 5 else ""))
 
     async def machine_job(name: str, what: str, source: str, payload: dict | None = None, user: str = "",
                           backup: bool = True) -> Job:

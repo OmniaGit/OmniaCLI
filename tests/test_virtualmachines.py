@@ -1099,3 +1099,60 @@ async def test_share_files_through_the_routes(client, tmp_path):
     from .test_vbox import DEV_TOKEN
     dev = {"Authorization": f"Bearer {DEV_TOKEN}"}
     assert (await client.get(f"{api}?path=", headers=dev)).status_code == 403
+
+
+async def test_a_command_sent_to_a_linked_backup_syncs_the_spaces(linked, tmp_path, monkeypatch):
+    """Its synced spaces go there before the command, and what it made
+    comes back after it, failed or not."""
+    here, there = linked
+    for client in (here, there):
+        resp = await client.post("/api/vm-shares/save", headers=auth() | {"Origin": str(client.base_url)},
+                                 json={"folder": str(tmp_path / f"{client.base_url.host}-spaces")})
+        assert resp.status_code == 200, resp.text
+    for share in ({"name": "work", "scope": "linked", "links": ["office"]},
+                  {"name": "other", "scope": "linked"}, {"name": "tools", "scope": "local"}):
+        assert (await _post_json(here, "/api/vm-shares/save", share)).status_code == 200
+    work_here, work_there = tmp_path / "omniacli.test-spaces" / "work", tmp_path / "there.test-spaces" / "work"
+    (work_here / "build.bat").write_text("echo build\n")
+    (tmp_path / "omniacli.test-spaces" / "tools" / "local.txt").write_text("stays here\n")
+    seen = {}
+    original = VBoxLinux.run_command
+
+    async def run_command(self, job, vm, host, script, args, timeout):
+        if script in ("/root/build.sh", "/root/broken.sh"):
+            seen["script there"] = (work_there / "build.bat").read_text()
+            (work_there / "out").mkdir(exist_ok=True)
+            (work_there / "out" / "setup.exe").write_text(f"made by {script}\n")
+        if script == "/root/broken.sh":
+            raise JobFailed("the build broke")
+        return await original(self, job, vm, host, script, args, timeout)
+    monkeypatch.setattr(VBoxLinux, "run_command", run_command)
+    machines = yaml.safe_load(here.settings.virtual_machines_file.read_text())
+    machines["build"]["vm"] = "ghost"
+    here.settings.virtual_machines_file.write_text(yaml.safe_dump(machines))
+
+    data = await _job(here, (await _post(here, "/api/virtual-machines/build/run/build")).json()["job"])
+    assert data["status"] == "success", (data["error"], data["lines"])
+    log = "\n".join(data["lines"])
+    assert seen["script there"] == "echo build\n"
+    assert (work_here / "out" / "setup.exe").read_text() == "made by /root/build.sh\n"
+    assert "the shared space work: synced with office before the command" in log
+    assert "the shared space work: 1 sent, 0 received, 0 conflicts" in log
+    assert "the shared space work: 0 sent, 1 received, 0 conflicts" in log
+    assert "the shared space other is not synced with office: build2 on office does not get its files" in log
+    assert "tools" not in log and not (tmp_path / "there.test-spaces" / "tools").exists()
+    assert log.index("synced with office before") < log.index("compiled") < log.index("synced with office after")
+
+    # a command that fails: its files come back all the same
+    there_machines = yaml.safe_load(there.settings.virtual_machines_file.read_text())
+    there_machines["build2"]["commands"]["broken"] = {"script": "/root/broken.sh"}
+    there.settings.virtual_machines_file.write_text(yaml.safe_dump(there_machines))
+    machines["build"]["commands"]["broken"] = {"script": "/root/broken.sh"}
+    here.settings.virtual_machines_file.write_text(yaml.safe_dump(machines))
+    data = await _job(here, (await _post(here, "/api/virtual-machines/build/run/broken")).json()["job"])
+    assert data["status"] == "failed" and "broken on build2 on office failed" in data["error"], data["error"]
+    assert (work_here / "out" / "setup.exe").read_text() == "made by /root/broken.sh\n"
+
+
+async def _post_json(client, path, body):
+    return await client.post(path, headers=auth() | {"Origin": str(client.base_url)}, json=body)
