@@ -31,6 +31,9 @@ case "$1" in
             /var/lib/omniacli/packages /var/lib/omniacli/plugins /var/lib/omniacli/templates
         # the logins of Odoo's users of each instance, a file a day (odoologins.py)
         rm -rf /var/lib/omniacli/logins
+        # what the syncs of the shared spaces knew (sharesync.py); the
+        # spaces' own files are not touched here
+        rm -rf /var/lib/omniacli/vm_shares_sync
         # the templates installed from the download server (the instances
         # made from them keep their own files)
         rm -rf /var/lib/omniacli-templates

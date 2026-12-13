@@ -275,7 +275,7 @@ build-windows:
 ### Shared spaces
 
 Folders OmniaCLI makes and attaches to its machines, to pass scripts and
-files between this computer and them (and, later, between OmniaCLIs). They
+files between this computer and them, and between OmniaCLIs. They
 are kept in `vm_shares.yaml` next to the machines' file, and set in the
 section **Shared spaces** of the page (admins only):
 
@@ -329,8 +329,47 @@ shares:
   A file with a NUL byte, or that neither encoding reads, is not opened.
   Names Windows refuses (`\ / : * ? " < > |`, a final dot or space) cannot
   be given. Every change is in the access log, every download too.
-- `scope: linked` and `links` are kept, but the sync between OmniaCLIs is
-  not done yet.
+
+#### Synced spaces
+
+A space with `scope: linked` is synced with the space of the same name on
+the OmniaCLIs of its `links` (a new space starts with the links of the
+machines' backups ticked). The OmniaCLI whose space names the link is the
+**master** of that sync; the other one makes the space when it does not
+have it yet (synced, no letter, every machine), and its row says
+`synced by <link>`. The link needs the **admin** role there.
+
+- **Both ways, new and updated files only, nothing deleted.** A file
+  deleted on one side stays on the other, and is not taken back.
+- **Which side changed a file** is told by the file as it was at the last
+  sync (its sha256, kept here in `vm_shares_sync/<space>/` next to
+  `vm_shares.yaml`), never by the clocks. A file is read again only when
+  its size, time or inode changed.
+- **A file changed on both sides** since the last sync (or made on both
+  before the first): the master's is kept and sent, the other side's
+  comes next to it as `<name>.remote-YYYYMMDD-HHMMSS`. In the file
+  explorer **Compare** shows the two side by side and keeps one: keeping
+  the other side's puts it in the file's place, and the next sync sends
+  it. These copies are never synced.
+- **Not synced:** symbolic links and what they lead to (a link to a big
+  folder of this computer stays here), the `.part` files of a transfer,
+  empty folders. A file whose name is a folder on the other side (or the
+  other way round) is reported and left.
+- **A file is written whole or not at all:** it arrives as a `.part` file,
+  its sha256 is checked, and it takes its place only if the file there is
+  still the one the sync listed. A file changed while it was synced is
+  left for the next sync. A file keeps its time, and the permissions of
+  the file it replaces.
+- **When:** **Sync now** on the space's row (the whole space, each link a
+  job), or in the file explorer (the folder shown). The sync before and
+  after a command sent to a backup on a linked OmniaCLI is not done yet.
+- **The file explorer** shows each entry's status against each link:
+  synced, to send, to receive, changed on both sides, only here (deleted
+  there), only there (deleted here); the files and folders there only are
+  listed too. The space's row shows each link's last sync (when, files
+  sent and received, conflicts, files not synced).
+- Each side's access log records the sync (the master: the job; the other
+  side: the space made, and the files sent and received).
 
 ## Not done yet
 

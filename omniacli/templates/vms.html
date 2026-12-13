@@ -60,12 +60,18 @@ them). Kept in <span class="mono">{{ shares_file }}</span>.</p>
     {% for sh in shares %}
     <tr data-share-row="{{ sh.name }}" data-values='{{ sh | tojson }}'>
       <td><strong>{{ sh.name }}</strong>{% if sh.label %}<br><span class="muted">{{ sh.label }}</span>{% endif %}</td>
-      <td>{% if sh.scope == "linked" %}synced{% if sh.links %}<br><span class="muted">with {{ sh.links | join(", ") }}</span>{% endif %}{% else %}local{% endif %}</td>
+      <td>{% if sh.scope == "linked" %}synced{% for link in sh.links %}{% set last = sh.synced[link] %}
+        <br><span class="muted" title="{% if last.when %}its last sync{% if last.under %} (the folder {{ last.under }}){% endif %}: {{ last.sent }} sent, {{ last.received }} received, {{ last.conflicts | length }} conflicts, {{ last.errors | length }} not synced{% else %}not synced yet{% endif %}">with {{ link }}:
+          {% if last.when %}<time data-when="{{ last.when }}">{{ last.when }}</time> ↑{{ last.sent }} ↓{{ last.received }}{% if last.conflicts %} <span style="color: var(--warn)">⚠ {{ last.conflicts | length }}</span>{% endif %}{% if last.errors %} <span style="color: var(--err)">✗ {{ last.errors | length }}</span>{% endif %}{% else %}never{% endif %}</span>
+        {%- endfor %}{% for link, last in sh.synced_by | dictsort %}
+        <br><span class="muted" title="A linked OmniaCLI syncs it with its own space {{ sh.name }}">synced by {{ link }}: <time data-when="{{ last.when }}">{{ last.when }}</time></span>
+        {%- endfor %}{% else %}local{% endif %}</td>
       <td class="mono">{{ sh.letter ~ ":" if sh.letter else "—" }}</td>
       <td class="mono">{{ sh.path }}</td>
       <td>{{ sh.machines | join(", ") if sh.machines else "—" }}</td>
       <td><div class="actions" style="margin: 0">
         <a class="button" href="{{ prefix }}/vms/shares/{{ sh.name | urlencode }}">Files</a>
+        {% if sh.scope == "linked" and sh.links %}<button type="button" data-share-sync title="Sync it now with {{ sh.links | join(', ') }}: new and updated files, both ways">Sync now</button>{% endif %}
         <button type="button" data-share-edit>Change</button>
         <button type="button" data-share-delete title="Take it off OmniaCLI and its machines: its folder and files stay">Remove</button>
       </div></td>
@@ -160,8 +166,16 @@ them). Kept in <span class="mono">{{ shares_file }}</span>.</p>
   if (folderSave) folderSave.onclick = async () => {
     if (await post("save", {folder: document.getElementById("shares-folder").value.trim()})) location.reload();
   };
+  for (const t of document.querySelectorAll("#shares time[data-when]")) t.textContent = new Date(t.dataset.when).toLocaleString();
   for (const row of document.querySelectorAll("tr[data-share-row]")) {
     const name = row.dataset.shareRow;
+    const sync = row.querySelector("[data-share-sync]");
+    if (sync) sync.onclick = async () => {
+      sync.disabled = true;
+      const data = await post(`${encodeURIComponent(name)}/sync`);
+      if (!data) { sync.disabled = false; return; }
+      location.href = "{{ prefix }}/jobs" + (data.jobs.length === 1 ? "/" + data.jobs[0] : "");
+    };
     row.querySelector("[data-share-edit]").onclick = () => open(JSON.parse(row.dataset.values));
     row.querySelector("[data-share-delete]").onclick = async () => {
       if (!confirm(`Take the space ${name} off OmniaCLI and its machines? Its folder and files stay on this computer.`)) return;

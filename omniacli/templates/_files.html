@@ -4,7 +4,7 @@
    entries made, renamed and deleted. Every page that shows files uses it.
 
    {% from "_files.html" import files with context %}
-   {{ files(api, title) }}
+   {{ files(api, title, sync) }}
 
    api: the routes, all under one base (sharefiles.py does the work):
      GET  api?path=             {path, entries: [{name, kind dir|file, link, broken, size, modified}]}
@@ -13,9 +13,17 @@
      POST api/text              {path, text, encoding, crlf, bom}
      POST api/upload?path=&name=   the raw body (_upload.html): {name, renamed}
      POST api/mkdir|rename|delete  {path, name}
+   sync (a shared space synced with linked OmniaCLIs, sharesync.py): the
+   base of its routes; each entry then shows its status against each link
+   as an icon, the entries there only are listed too, Sync now syncs the
+   folder shown, and a conflict's copy (<name>.remote-...) is compared with
+   its file and one of them kept:
+     GET  sync/status?path=     {links: [{name, error, status: {name: status}, only_there: [entry]}]}
+     POST sync?path=            {jobs: [id]}
+     POST api/resolve           {path: the copy, keep: here|remote}
    The folder shown is kept in the page's #hash. One per page. -#}
 {% from "_icons.html" import icon %}
-{% macro files(api, title="") %}
+{% macro files(api, title="", sync="") %}
 {% include "_upload.html" %}
 <style>
 .files .files-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
@@ -26,10 +34,17 @@
 .files .icon { margin-right: 6px; vertical-align: -2px; }
 .files.files-drop .scroll { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .files-editor { width: min(92vw, 1000px); }
+.files tr.files-there td { color: var(--muted); }
+.files .files-sync { white-space: nowrap; }
+.files .files-sync span { margin-right: 6px; }
+.files-compare { width: min(96vw, 1400px); }
+.files-compare .files-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.files-compare textarea { box-sizing: border-box; width: 100%; height: 55vh; font-family: var(--mono); font-size: 12px;
+  border: 1px solid var(--border); border-radius: var(--r); padding: 6px; background: var(--bg); color: var(--text); }
 .files-editor textarea { box-sizing: border-box; width: 100%; height: 60vh; font-family: var(--mono); font-size: 13px;
   border: 1px solid var(--border); border-radius: var(--r); padding: 6px; background: var(--bg); color: var(--text); }
 </style>
-<div class="panel files" id="files" data-api="{{ prefix }}{{ api }}">
+<div class="panel files" id="files" data-api="{{ prefix }}{{ api }}"{% if sync %} data-sync="{{ prefix }}{{ sync }}" data-jobs="{{ prefix }}/jobs"{% endif %}>
   {% if title %}<h2 style="margin-top: 0">{{ title }}</h2>{% endif %}
   <div class="files-bar">
     <nav class="crumbs" aria-label="Folder"><ol id="files-crumbs"></ol></nav>
@@ -38,12 +53,13 @@
     <input type="file" id="files-input" multiple hidden>
     <button type="button" id="files-mkdir">{{ icon("folder") }}New folder</button>
     <button type="button" id="files-refresh">{{ icon("restart") }}Refresh</button>
+    {% if sync %}<button type="button" id="files-sync" hidden>{{ icon("sync") }}Sync now</button>{% endif %}
   </div>
   <p class="muted" id="files-state" style="margin: 0 0 6px">Drop files here to upload them into this folder.</p>
   <p class="error" id="files-error" hidden></p>
   <div class="scroll">
   <table>
-    <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Size</th><th>Modified</th>{% if sync %}<th title="Against each OmniaCLI it is synced with">Sync</th>{% endif %}<th></th></tr></thead>
     <tbody id="files-rows"></tbody>
   </table>
   </div>
@@ -52,6 +68,10 @@
   <template data-files-icon="link">{{ icon("link") }}</template>
   <template data-files-icon="broken">{{ icon("broken") }}</template>
   <template data-files-icon="download">{{ icon("download") }}</template>
+  {% if sync %}{% for st in ("same", "send", "receive", "conflict", "here", "there") %}<template data-files-icon="sync-{{ st }}">{{ icon("sync-" ~ st) }}</template>{% endfor %}
+  <p class="muted" style="margin: 8px 0 0">{{ icon("sync-same") }}synced · {{ icon("sync-send") }}to send · {{ icon("sync-receive") }}to receive ·
+    {{ icon("sync-conflict") }}changed on both sides · {{ icon("sync-here") }}only here · {{ icon("sync-there") }}only there.
+    Nothing is deleted by a sync; symbolic links are not synced.</p>{% endif %}
 </div>
 
 <dialog id="files-editor" class="files-editor">
@@ -67,9 +87,35 @@
   </form>
 </dialog>
 
+{% if sync %}
+<dialog id="files-compare" class="files-compare">
+  <form method="dialog" id="files-compare-form">
+    <h2 style="margin-top: 0">Changed on both sides</h2>
+    <p class="muted" style="margin-top: 0">The last sync kept the file of this OmniaCLI and sent it; the other side's version
+      came next to it. Keep one: keeping the other side's puts it in the file's place, and the next sync sends it.</p>
+    <div class="files-sides">
+      <div><h3 class="mono" id="files-compare-here"></h3><p class="muted" id="files-compare-here-info"></p>
+        <textarea id="files-compare-here-text" readonly spellcheck="false" wrap="off"></textarea></div>
+      <div><h3 class="mono" id="files-compare-there"></h3><p class="muted" id="files-compare-there-info"></p>
+        <textarea id="files-compare-there-text" readonly spellcheck="false" wrap="off"></textarea></div>
+    </div>
+    <p class="error" id="files-compare-error"></p>
+    <div class="actions">
+      <button type="button" id="files-keep-here">Keep this OmniaCLI's</button>
+      <button type="button" id="files-keep-remote">Keep the other side's</button>
+      <button type="button" id="files-compare-close">Close</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+
 <script>
 (function () {
-  const box = document.getElementById("files"), api = box.dataset.api;
+  const box = document.getElementById("files"), api = box.dataset.api, syncApi = box.dataset.sync || "";
+  const STATUS = {same: "synced", send: "to send", receive: "to receive", conflict: "changed on both sides",
+    here: "only here: deleted there, not sent again", there: "only there: deleted here, not taken again"};
+  const CONFLICT_COPY = /\.remote-\d{8}-\d{6}(-\d+)?$/;
+  const columns = syncApi ? 5 : 4;
   const rows = document.getElementById("files-rows"), crumbs = document.getElementById("files-crumbs");
   const errorBox = document.getElementById("files-error"), state = document.getElementById("files-state");
   const hint = state.textContent;
@@ -125,10 +171,11 @@
     rows.replaceChildren();
     if (!data.entries.length) {
       const tr = rows.insertRow(), td = tr.insertCell();
-      td.colSpan = 4; td.className = "muted"; td.textContent = "Empty folder.";
+      td.colSpan = columns; td.className = "muted"; td.textContent = "Empty folder.";
     }
     for (const e of data.entries) {
       const path = join(here, e.name), tr = rows.insertRow();
+      tr.dataset.name = e.name;
       const name = tr.insertCell(); name.className = "files-name";
       // what it is, then a link mark: a broken link only its own icon
       name.appendChild(iconOf(e.broken ? "broken" : e.kind));
@@ -148,12 +195,18 @@
       name.title = title;
       tr.insertCell().textContent = e.kind === "file" && !e.broken ? size(e.size) : "";
       tr.insertCell().textContent = e.modified ? new Date(e.modified).toLocaleString() : "";
+      if (syncApi) { const td = tr.insertCell(); td.className = "files-sync"; }
       const actions = document.createElement("div"); actions.className = "actions"; actions.style.margin = "0";
       if (e.kind === "file" && !e.broken) {
         const a = document.createElement("a"); a.className = "button"; a.href = `${api}/download?path=${encodeURIComponent(path)}`;
         a.appendChild(iconOf("download")); a.appendChild(document.createTextNode("Download"));
         actions.appendChild(a);
         actions.appendChild(button("Open", "View and edit it as text", () => edit(path)));
+        if (syncApi && CONFLICT_COPY.test(e.name)) {
+          name.prepend(iconOf("sync-conflict"));
+          name.title = "the other side's version of a file changed on both sides";
+          actions.appendChild(button("Compare", "Compare it with the file and keep one", () => compare(path, e)));
+        }
       }
       actions.appendChild(button("Rename", e.link ? "Rename the link (not what it points to)" : "", async () => {
         const to = prompt(`New name of ${e.name}:`, e.name);
@@ -165,6 +218,88 @@
       }));
       tr.insertCell().appendChild(actions);
     }
+    if (syncApi) syncStatus(here, data.entries);
+  }
+
+  // the status of each entry against each link; the entries there only
+  async function syncStatus(path, entries) {
+    const resp = await fetch(`${syncApi}/status?path=${encodeURIComponent(path)}`);
+    const data = await resp.json().catch(() => ({}));
+    if (path !== here) return;
+    if (!resp.ok) { fail(data.error || data.detail || ("Error " + resp.status)); return; }
+    const links = data.links || [];
+    const syncButton = document.getElementById("files-sync");
+    syncButton.hidden = !links.length;
+    syncButton.title = `Sync ${here ? "the folder " + here : "the whole space"} with ${links.map((l) => l.name).join(", ")}`;
+    const errors = links.filter((l) => l.error).map((l) => `${l.name}: ${l.error}`);
+    if (errors.length) fail(errors.join("; "));
+    const known = new Set(entries.map((e) => e.name));
+    const there = new Map();
+    for (const l of links) for (const e of l.only_there || []) if (!known.has(e.name)) there.set(e.name, e);
+    if (there.size && !entries.length) rows.replaceChildren();
+    for (const e of [...there.values()].sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1))) {
+      const tr = rows.insertRow(); tr.className = "files-there"; tr.dataset.name = e.name;
+      const name = tr.insertCell(); name.className = "files-name";
+      name.appendChild(iconOf(e.kind));
+      const span = document.createElement("span"); span.className = "mono"; span.textContent = e.name; name.appendChild(span);
+      name.title = "not on this computer: on the other side only";
+      tr.insertCell().textContent = e.kind === "file" ? size(e.size) : "";
+      tr.insertCell().textContent = e.modified ? new Date(e.modified).toLocaleString() : "";
+      const td = tr.insertCell(); td.className = "files-sync";
+      tr.insertCell();
+    }
+    for (const tr of rows.querySelectorAll("tr[data-name]")) {
+      const cell = tr.querySelector(".files-sync");
+      cell.replaceChildren();
+      for (const l of links) {
+        const st = (l.status || {})[tr.dataset.name];
+        if (!st) continue;
+        const mark = document.createElement("span");
+        mark.title = `${l.name}: ${STATUS[st] || st}`;
+        mark.appendChild(iconOf("sync-" + st));
+        if (links.length > 1) mark.appendChild(document.createTextNode(l.name));
+        cell.appendChild(mark);
+      }
+    }
+  }
+  if (syncApi) document.getElementById("files-sync").onclick = async (ev) => {
+    ev.target.disabled = true;
+    const data = await call("POST", `${syncApi}?path=${encodeURIComponent(here)}`);
+    ev.target.disabled = false;
+    if (!data) return;
+    location.href = box.dataset.jobs + (data.jobs.length === 1 ? "/" + data.jobs[0] : "");
+  };
+
+  // a conflict's copy beside its file: one of them kept
+  async function compare(copyPath, entry) {
+    const dialog = document.getElementById("files-compare"), error = document.getElementById("files-compare-error");
+    const original = copyPath.replace(CONFLICT_COPY, "");
+    error.textContent = "";
+    document.getElementById("files-compare-here").textContent = original;
+    document.getElementById("files-compare-there").textContent = copyPath;
+    for (const [side, path] of [["here", original], ["there", copyPath]]) {
+      const text = document.getElementById(`files-compare-${side}-text`), info = document.getElementById(`files-compare-${side}-info`);
+      const resp = await fetch(`${api}/text?path=${encodeURIComponent(path)}`);
+      const data = await resp.json().catch(() => ({}));
+      text.value = resp.ok ? data.text : "";
+      info.textContent = side === "here" ? "this OmniaCLI's, kept and sent" : "the other side's";
+      if (!resp.ok) info.textContent += ` · not shown: ${data.error || data.detail || resp.status}`;
+    }
+    const keep = async (which) => {
+      if (!confirm(which === "here" ? `Keep ${original} as it is here, and delete the other side's copy?`
+        : `Put the other side's version in the place of ${original}? The next sync sends it.`)) return;
+      const resp = await fetch(`${api}/resolve`, {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({path: copyPath, keep: which})});
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) { error.textContent = data.error || data.detail || ("Error " + resp.status); return; }
+      dialog.close();
+      state.textContent = which === "here" ? `Kept ${original}` : `${original} is now the other side's: Sync now sends it`;
+      go(here);
+    };
+    document.getElementById("files-keep-here").onclick = () => keep("here");
+    document.getElementById("files-keep-remote").onclick = () => keep("remote");
+    document.getElementById("files-compare-close").onclick = () => dialog.close();
+    dialog.showModal();
   }
 
   // uploads: one after the other, with the percentage

@@ -10,5 +10,10 @@
 <p class="muted">{% if share.label %}{{ share.label }} · {% endif %}{% if share.scope == "linked" %}synced{% if share.links %} with {{ share.links | join(", ") }}{% endif %}{% else %}local: the machines of this OmniaCLI{% endif %}
 {% if share.letter %} · {{ share.letter }}: in a Windows guest{% endif %} · <span class="mono">\\vboxsvr\omniacli-{{ share.name }}</span>
 · on this computer <span class="mono">{{ root }}</span></p>
-{{ files(api) }}
+{% if synced_by %}<p class="muted">Synced by {% for link, last in synced_by | dictsort %}the link {{ link }} (last on <time data-when="{{ last.when }}">{{ last.when }}</time>){% if not loop.last %}, {% endif %}{% endfor %}:
+its files on this computer are kept in step with that OmniaCLI's when it syncs.</p>{% endif %}
+{{ files(api, sync=sync) }}
+<script>
+for (const t of document.querySelectorAll("time[data-when]")) t.textContent = new Date(t.dataset.when).toLocaleString();
+</script>
 {% endblock %}
