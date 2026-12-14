@@ -15,6 +15,8 @@ def full():
         "install_on": ["test-sw", {"vm": "test-se", "link": "office"}],
         "script": {"program": "/srv/api/Setup/release.py", "args": ["test"], "cwd": "/srv/api"},
         "output": "/srv/share/Software/OmniaSolutions/api",
+        "install": {"in_machine": "Z:\\Software\\OmniaSolutions\\api", "installers": "*.exe",
+                    "script": "C:\\tools\\install.bat", "args": ["{installer}", "/quiet"]},
         "actions": {
             "before_build": "/usr/local/bin/notify 'build starts'",
             "after_build": {"program": "/usr/local/bin/notify", "args": ["built"], "timeout": 60},
@@ -36,6 +38,24 @@ def test_a_full_build_is_read():
     assert b.machine_actions["after_install"].args == ["-q"]
     assert b.machine_actions["after_install"].timeout == 600
     assert b.key == "build/api"
+    assert b.install.command("api-1.exe") == ("C:\\tools\\install.bat",
+                                              ["Z:\\Software\\OmniaSolutions\\api\\api-1.exe", "/quiet"])
+    plain = builds.parse_install({"in_machine": "/mnt/out/"}, "x")
+    assert plain.command("a.deb") == ("/mnt/out/a.deb", [])
+
+
+def test_install_on_needs_output_and_install():
+    data = full()
+    del data["install"]
+    with pytest.raises(ConfigError, match="install_on needs output"):
+        builds.parse_build("api", data)
+    data = {**full(), "install_on": [], "actions": {}}
+    with pytest.raises(ConfigError, match="install with no machine"):
+        builds.parse_build("api", data)
+    with pytest.raises(ConfigError, match="no in_machine"):
+        builds.parse_build("api", {**full(), "install": {"installers": "*.exe"}})
+    with pytest.raises(ConfigError, match="no folder"):
+        builds.parse_build("api", {**full(), "install": {"in_machine": "Z:", "installers": "x/*.exe"}})
 
 
 def test_a_build_is_written_back_as_it_was_read(tmp_path):
@@ -47,6 +67,8 @@ def test_a_build_is_written_back_as_it_was_read(tmp_path):
     assert data["small"] == {"build_on": ["b"], "script": {"program": "/x/build.sh"}}
     assert data["api"]["build_on"] == ["build-windows", "office:build-windows"]
     assert data["api"]["install_on"] == ["test-sw", "office:test-se"]
+    assert data["api"]["install"] == {"in_machine": "Z:\\Software\\OmniaSolutions\\api", "installers": "*.exe",
+                                      "script": "C:\\tools\\install.bat", "args": ["{installer}", "/quiet"]}
     assert data["api"]["actions"]["after_build"] == {"program": "/usr/local/bin/notify", "args": ["built"],
                                                      "timeout": 60}
     again = builds.load(path)
@@ -66,7 +88,8 @@ def test_no_file_is_no_build(tmp_path):
     ({"script": {"program": "/x", "timeout": 0}}, "timeout from 1"),
     ({"output": "rel"}, "output is an absolute path"),
     ({"actions": {"after_test": "/x"}}, "no moment after_test"),
-    ({"install_on": [], "actions": {"after_install": "C:\\x.bat"}}, "with no machine in install_on"),
+    ({"install_on": [], "install": None, "actions": {"after_install": "C:\\x.bat"}},
+     "with no machine in install_on"),
     ({"install_on": ["bad name"]}, "letters, digits"),
     ({"colour": "red"}, "no key colour"),
 ])

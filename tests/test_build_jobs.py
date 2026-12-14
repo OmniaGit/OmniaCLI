@@ -20,6 +20,8 @@ def build_script(tmp_path, name="build.sh"):
     script.write_text(f"""#!/bin/sh
 env | grep '^OMNIACLI_' | sort > "{tmp_path}/$1.env"
 pwd > "{tmp_path}/$1.cwd"
+mkdir -p "{tmp_path}/out"
+[ "$2" = "--no-installer" ] || echo built > "{tmp_path}/out/$1.exe"
 for i in $(seq 1 600); do
   [ -f "{tmp_path}/$1.go" ] && exit "$(cat "{tmp_path}/$1.go")"
   sleep 0.05
@@ -46,10 +48,14 @@ async def machines(client, fake_vbox):
     data = fake_vbox()
     data["vms"][0].update(guest_user="builder", root_password="s3cret",
                           scripts={"/home/builder/step.sh": {"output": "step done"}})
+    data["vms"][1].update(booted=True, scripts={
+        "/mnt/out/one.exe": {"output": "one installed"}, "/mnt/out/two.exe": {"output": "two broke", "exit": 2},
+        "/opt/before.sh": {"output": "closing what runs"}, "/opt/after.sh": {"output": "smoke test passed"}})
     fake_vbox(vms=data["vms"])
     for body in ({"name": "builder", "type": "vbox_linux", "role": "build", "values": {"vm": "debian13"},
                   "guest_user": "builder", "guest_password": "s3cret"},
-                 {"name": "tester", "type": "vbox_linux", "role": "test", "values": {"vm": "old"}}):
+                 {"name": "tester", "type": "vbox_linux", "role": "test", "values": {"vm": "old"},
+                  "guest_user": "root", "guest_password": "x"}):
         resp = await client.post(SAVE, headers=auth(), json=body)
         assert resp.status_code == 200, resp.text
 
@@ -63,7 +69,9 @@ async def test_a_build_takes_its_machine_and_lets_it_go(client, fake_vbox, tmp_p
     client.settings.builds_file.write_text(yaml.safe_dump({
         "api": {"label": "api", "build_on": ["builder"], "install_on": ["tester"],
                 "script": {"program": str(script), "args": ["one"]},
-                "actions": {"before_build": f"{hook} before", "after_build": f"{hook} after"}},
+                "output": str(tmp_path / "out"), "install": {"in_machine": "/mnt/out", "installers": "*.exe"},
+                "actions": {"before_build": f"{hook} before", "after_build": f"{hook} after",
+                            "before_install": "/opt/before.sh", "after_install": "/opt/after.sh"}},
         "other": {"build_on": ["builder"], "script": {"program": str(script), "args": ["two"]}},
     }))
     listed = (await client.get("/api/builds", headers=auth())).json()["builds"]
@@ -108,7 +116,13 @@ async def test_a_build_takes_its_machine_and_lets_it_go(client, fake_vbox, tmp_p
     assert data["status"] == "success", data
     log = "\n".join(data["lines"])
     assert "--- builder builds it" in log
-    assert "installing on tester: not done yet" in log
+    assert "--- installing one.exe on tester" in log and "--- tester: OK" in log
+    assert data["result"]["installs"] == {"tester": "ok"} and data["result"]["installers"] == ["one.exe"]
+    assert fake_vbox()["vms"][1]["ran"] == [["/opt/before.sh"], ["/mnt/out/one.exe"], ["/opt/after.sh"]]
+    install_job = next(j for j in (await client.get("/api/jobs", headers=auth())).json()["jobs"]
+                       if j["title"] == "Install api on tester")
+    install_log = "\n".join((await client.get(f"/api/jobs/{install_job['id']}", headers=auth())).json()["lines"])
+    assert "closing what runs" in install_log and "one installed" in install_log and "smoke test passed" in install_log
     assert (tmp_path / "hooks").read_text().split() == ["before", "after"]
     assert data["result"]["machine"] == "builder"
     # its token is no more
@@ -125,7 +139,7 @@ async def test_a_build_that_no_machine_can_build_fails(client, fake_vbox, tmp_pa
     await machines(client, fake_vbox)
     client.settings.builds_file.write_text(yaml.safe_dump({
         "api": {"build_on": ["ghost", "office:builder"], "install_on": ["builder"],
-                "script": str(build_script(tmp_path))}}))
+                "script": str(build_script(tmp_path)), "output": "/out", "install": {"in_machine": "/mnt"}}}))
     listed = (await client.get("/api/builds", headers=auth())).json()["builds"]
     assert listed[0]["problems"] == ["build_on ghost: no machine of this OmniaCLI",
                                      "build_on builder on office: no link office",
@@ -178,7 +192,7 @@ async def test_build_command_line(client, fake_vbox, tmp_path):
     (tmp_path / "one.go").write_text("0")
     (tmp_path / "two.go").write_text("5")
     client.settings.builds_file.write_text(yaml.safe_dump({
-        "api": {"build_on": ["builder"], "install_on": ["tester"], "script": f"{script} one"},
+        "api": {"build_on": ["builder"], "script": f"{script} one"},
         "bad": {"build_on": ["builder"], "script": f"{script} two"}}))
 
     async def omniacli(*argv):
@@ -192,7 +206,7 @@ async def test_build_command_line(client, fake_vbox, tmp_path):
         return code, out.getvalue(), err.getvalue()
 
     code, out, _ = await omniacli("list")
-    assert code == 0 and out.splitlines() == ["api\tidle\tbuilt on builder\tinstalled on tester",
+    assert code == 0 and out.splitlines() == ["api\tidle\tbuilt on builder\tinstalled on none",
                                               "bad\tidle\tbuilt on builder\tinstalled on none"]
     code, out, _ = await omniacli("run", "api", "--wait")
     assert code == 0 and "--- builder builds it" in out
@@ -200,3 +214,27 @@ async def test_build_command_line(client, fake_vbox, tmp_path):
     assert code == 1 and "exited with code 5" in err
     code, _, err = await omniacli("run", "nope")
     assert code == 2 and "No build nope" in err
+
+
+async def test_an_install_that_fails_fails_the_build(client, fake_vbox, tmp_path):
+    await machines(client, fake_vbox)
+    script = build_script(tmp_path)
+    for run in ("two", "three"):
+        (tmp_path / f"{run}.go").write_text("0")
+    install = {"in_machine": "/mnt/out", "installers": "*.exe"}
+    client.settings.builds_file.write_text(yaml.safe_dump({
+        "broken": {"build_on": ["builder"], "install_on": ["tester", "ghost", "office:tester"],
+                   "script": f"{script} two", "output": str(tmp_path / "out"), "install": install},
+        "empty": {"build_on": ["builder"], "install_on": ["tester"],
+                  "script": f"{script} three --no-installer", "output": str(tmp_path / "out"), "install": install},
+    }))
+    data = await wait_job(client, (await client.post("/api/builds/broken/run", headers=auth())).json()["job"])
+    assert data["status"] == "failed", data
+    assert data["error"] == "built, but not installed on tester, ghost, office:tester"
+    installs = data["result"]["installs"]
+    assert installs["ghost"] == "not run: no such machine"
+    assert installs["office:tester"] == "not run: a machine of a linked OmniaCLI does not install yet"
+    assert installs["tester"].startswith("failed: /mnt/out/two.exe exited with 2"), installs
+    # only what this build wrote: two.exe of the run before is not new
+    data = await wait_job(client, (await client.post("/api/builds/empty/run", headers=auth())).json()["job"])
+    assert data["status"] == "failed" and "wrote no installer (*.exe)" in data["error"], data

@@ -432,6 +432,12 @@ api:
     cwd: /srv/api                                   # default: the program's folder
     timeout: 14400                                  # seconds (default 4 hours)
   output: /srv/share/Software/OmniaSolutions/api    # where its installers end up
+  install:                                          # how install_on installs them
+    in_machine: 'Z:\Software\OmniaSolutions\api'   # output as the machines reach it
+    installers: '*.exe'                             # which files of output (default: all)
+    script: 'C:\Windows\System32\cmd.exe'          # default: the installer itself
+    args: ['/c', 'Z:\tools\install.bat', '{installer}']   # {installer}: its path in the machine
+    timeout: 1800                                   # seconds (default 3600)
   actions:                                          # each optional
     before_build: /usr/local/bin/notify start       # on this host: a command line
     after_build: {program: /usr/local/bin/notify, args: [built], timeout: 60}
@@ -448,7 +454,14 @@ api:
   build takes the first free one, so two builds run side by side on two
   machines.
 - **`install_on`** lists the machines that install what it built, each
-  once the build has ended well.
+  once the build has ended well. It needs `output` and `install`.
+- **`install`** says how: the installers are the files of `output` whose
+  name matches `installers` and that the build wrote (new, or changed
+  since it started); each is run in the machine as `script` with `args`,
+  where `{installer}` becomes its path there (`in_machine`, then its
+  name). How a product installs (silent options, what to close first,
+  the desktop session) is that command's business: OmniaCLI only runs
+  it.
 - **The actions** run at four moments: `before_build` and `after_build`
   on this host; `before_install` and `after_install` in each machine of
   `install_on`, around its install.
@@ -477,8 +490,14 @@ Running a build (`POST /api/builds/<name>/run`, or `omniacli build run
    stopped (also when the build is stopped). A machine started for the
    build is shut down when idle, as after any command.
 6. `after_build` runs on this host.
-7. Installing on `install_on`, with `before_install` and `after_install`:
-   not done yet.
+7. **Installing**: for each machine of `install_on` a job of that
+   machine (started when stopped and shut down when idle after, waited
+   for when busy), all at once: `before_install`, each installer,
+   `after_install`. The build job waits for them and fails when one did
+   not install, with each machine's result (`ok`, `failed: ...`, `not
+   run: ...`) in its log and result. A build that wrote no installer
+   fails. Stopping the build stops them. Machines on a link do not
+   install yet.
 
 Two builds of the same definition never run at once: the second waits.
 

@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import dataclasses
 import datetime
+import fnmatch
 import functools
 import hmac
 import importlib.metadata
@@ -96,7 +97,7 @@ from .config import (
 )
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
-from .jobs import QUEUED, RUNNING, Job, JobFailed, JobManager, filter_jobs
+from .jobs import QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
                          VmHost, VmShare, VmState, restore_fetched)
 from .pullcrypto import new_key
@@ -304,6 +305,8 @@ _AUDIT_FIELDS = ("name", "role", "host", "server", "kind", "path")
 _VM_IDLE_SHUTDOWN = 600
 # seconds a build waits before it looks again for a free build machine
 _BUILD_WAIT = 15
+# seconds between two looks of a build at its install jobs
+_INSTALL_POLL = 1.0
 # what a build's token reaches (its script's steps): the machines' list,
 # a command or a program of one, the jobs it follows and stops
 _BUILD_TOKEN_PATHS = re.compile(
@@ -5060,6 +5063,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         build script run here with what it needs to send its steps there
         (OMNIACLI_URL, OMNIACLI_TOKEN of this build only, OMNIACLI_MACHINE,
         OMNIACLI_BUILD), the machine let go, after_build here."""
+        before = await asyncio.to_thread(output_files, build)
         token = secrets.token_urlsafe(32)
         env = ops.child_env({"OMNIACLI_URL": self_url, "OMNIACLI_TOKEN": token, "OMNIACLI_BUILD": job.id})
         env.pop("OMNIACLI_TOKEN_FILE", None)
@@ -5076,8 +5080,89 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if "after_build" in build.host_actions:
             await run_host_program(job, build.host_actions["after_build"], "after_build", env)
         if build.install_on:
-            job.log("--- installing on " + ", ".join(builds.str_ref(r) for r in build.install_on)
-                    + ": not done yet in this version of OmniaCLI")
+            after = await asyncio.to_thread(output_files, build)
+            made = sorted(name for name, seen in after.items() if before.get(name) != seen)
+            await install_build(job, build, made)
+
+    def output_files(build: "builds.Build") -> dict[str, tuple[int, int]]:
+        """The installers in the build's output now: name -> (size, mtime)."""
+        folder = Path(build.output) if build.output else None
+        if folder is None or build.install is None or not folder.is_dir():
+            return {}
+        found = {}
+        for entry in folder.iterdir():
+            if entry.is_file() and fnmatch.fnmatchcase(entry.name, build.install.installers):
+                st = entry.stat()
+                found[entry.name] = (st.st_size, st.st_mtime_ns)
+        return found
+
+    async def install_build(job: Job, build: "builds.Build", installers: list[str]) -> None:
+        """What the build made installed on each machine of install_on, each
+        as a job of that machine (started when stopped, waited for when
+        busy), all at once; the build fails when one did not install."""
+        if not installers:
+            raise JobFailed(f"the build wrote no installer ({build.install.installers}) in {build.output}: "
+                            "nothing to install")
+        job.log(f"--- installing {', '.join(installers)} on "
+                + ", ".join(builds.str_ref(r) for r in build.install_on))
+        vms, types = virtual_machines(), vm_types()
+        # in the order of install_on
+        results: dict[str, str] = {builds.str_ref(r): "" for r in build.install_on}
+        started: dict[str, Job] = {}
+        for ref in build.install_on:
+            label = builds.str_ref(ref)
+            if ref.link:
+                results[label] = "not run: a machine of a linked OmniaCLI does not install yet"
+                continue
+            vm = vms.get(ref.vm)
+            vm_type = types.get(vm.type) if vm is not None and not vm.error else None
+            why = ("no such machine" if vm is None else vm.error or
+                   (f"no type {vm.type}" if vm_type is None else vm_type.available() or
+                    ("" if vm_type.can_run_commands else f"a machine of type {vm.type} runs no commands")))
+            if not why and vm.key in build_holding:
+                why = f"taken by the build job {build_holding[vm.key]}"
+            if why:
+                results[label] = f"not run: {why}"
+                continue
+
+            async def install(install_job: Job, vm=vm, vm_type=vm_type) -> None:
+                await install_on_machine(install_job, build, vm, vm_type, installers)
+
+            started[label] = jobs.submit(f"Install {build.label or build.name} on {vm.name}",
+                                         machine_keys(vm, vm_type), f"build: {job.id}", install)
+            job.log(f"--- {label}: the job {started[label].id}")
+        try:
+            while any(not j.finished_flag for j in started.values()):
+                await asyncio.sleep(_INSTALL_POLL)
+        except asyncio.CancelledError:
+            for j in started.values():
+                jobs.stop(j.id, f"the build job {job.id}")
+            raise
+        for label, j in started.items():
+            results[label] = "ok" if j.status == SUCCESS else f"{j.status}: {j.error or 'no reason given'}"
+        job.result = {**(job.result or {}), "installers": installers, "installs": results}
+        for label, result in results.items():
+            job.log(f"--- {label}: " + ("OK" if result == "ok" else f"FAIL {result}"))
+        failed = [label for label, result in results.items() if result != "ok"]
+        if failed:
+            raise JobFailed(f"built, but not installed on {', '.join(failed)}")
+
+    async def install_on_machine(job: Job, build: "builds.Build", vm: "virtualmachines.VirtualMachine",
+                                 vm_type, installers: list[str]) -> None:
+        """In the machine: before_install, each installer, after_install."""
+        actions = build.machine_actions
+        if "before_install" in actions:
+            cmd = actions["before_install"]
+            job.log("--- before_install")
+            await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
+        for name in installers:
+            script, args = build.install.command(name)
+            job.log(f"--- installing {name}")
+            await run_in_machine(job, vm, vm_type, script, args, build.install.timeout)
+        if "after_install" in actions:
+            cmd = actions["after_install"]
+            job.log("--- after_install")
+            await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
 
     def build_job(build: "builds.Build", source: str) -> Job:
         return jobs.submit(f"Build {build.label or build.name}", [build.key], source,

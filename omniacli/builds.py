@@ -12,6 +12,7 @@ says:
 - script: the build itself, a program run on this OmniaCLI's host (the
   product's build script, which sends its steps to the build machine);
 - output: the folder, on this host, its installers end up in;
+- install: how install_on reaches and installs them (Install);
 - actions: optional programs at four moments: before_build and
   after_build on this host, before_install and after_install in each
   machine that installs (a path there, as a machine's command).
@@ -27,6 +28,9 @@ They are kept in their own file (builds.yaml, next to the servers):
         args: [test]
         timeout: 14400
       output: /home/build/share/Software/OmniaSolutions/api
+      install:
+        in_machine: 'Z:\\Software\\OmniaSolutions\\api'
+        installers: '*.exe'
       actions:
         before_build: /usr/local/bin/notify start
         after_install: {script: 'C:\\tests\\smoke.bat', timeout: 600}
@@ -47,12 +51,15 @@ from .virtualmachines import (MAX_COMMAND_TIMEOUT, Command, MachineRef, VirtualM
                               parse_command, parse_machine_ref)
 
 BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
-KEYS = ("label", "build_on", "install_on", "script", "output", "actions")
+KEYS = ("label", "build_on", "install_on", "script", "output", "install", "actions")
 # the moments of the actions: on this host, then in each installing machine
 HOST_ACTIONS = ("before_build", "after_build")
 MACHINE_ACTIONS = ("before_install", "after_install")
 DEFAULT_BUILD_TIMEOUT = 4 * 3600
 DEFAULT_ACTION_TIMEOUT = 3600
+DEFAULT_INSTALL_TIMEOUT = 3600
+# in install's script and args: the installer, as the machine reaches it
+INSTALLER = "{installer}"
 
 
 @dataclass
@@ -78,6 +85,67 @@ class HostProgram:
 
 
 @dataclass
+class Install:
+    """How a machine of install_on installs what the build made: for each
+    installer the build wrote in output (a file new or changed, its name
+    matching installers), script with args run in the machine, {installer}
+    in them replaced by the installer's path there (in_machine, the output
+    folder as the machines reach it, and its name). By default the
+    installer itself is run."""
+
+    in_machine: str
+    installers: str = "*"
+    script: str = INSTALLER
+    args: list[str] = field(default_factory=list)
+    timeout: int = DEFAULT_INSTALL_TIMEOUT
+
+    def installer_path(self, name: str) -> str:
+        sep = "/" if "/" in self.in_machine and "\\" not in self.in_machine else "\\"
+        return self.in_machine.rstrip("/\\") + sep + name
+
+    def command(self, name: str) -> tuple[str, list[str]]:
+        """The program and its arguments for the installer name."""
+        path = self.installer_path(name)
+        return self.script.replace(INSTALLER, path), [a.replace(INSTALLER, path) for a in self.args]
+
+    def to_dict(self) -> dict:
+        out: dict = {"in_machine": self.in_machine}
+        if self.installers != "*":
+            out["installers"] = self.installers
+        if self.script != INSTALLER:
+            out["script"] = self.script
+        if self.args:
+            out["args"] = list(self.args)
+        if self.timeout != DEFAULT_INSTALL_TIMEOUT:
+            out["timeout"] = self.timeout
+        return out
+
+
+def parse_install(value, where: str) -> Install:
+    where = f"{where}, install"
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: a mapping {{in_machine, installers, script, args, timeout}} is needed")
+    unknown = set(value) - {"in_machine", "installers", "script", "args", "timeout"}
+    if unknown:
+        raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
+    in_machine = str(value.get("in_machine") or "").strip()
+    if not in_machine:
+        raise ConfigError(f"{where}: no in_machine (the output folder as the machines reach it)")
+    installers = str(value.get("installers") or "*").strip()
+    if "/" in installers or "\\" in installers:
+        raise ConfigError(f"{where}: installers is a pattern of file names (*.exe), no folder")
+    script = str(value.get("script") or INSTALLER).strip()
+    try:
+        timeout = int(DEFAULT_INSTALL_TIMEOUT if value.get("timeout") in (None, "") else value["timeout"])
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where}: timeout is a number of seconds") from None
+    if not 1 <= timeout <= MAX_COMMAND_TIMEOUT:
+        raise ConfigError(f"{where}: timeout from 1 to {MAX_COMMAND_TIMEOUT} seconds")
+    return Install(in_machine=in_machine, installers=installers, script=script,
+                   args=parse_args(value.get("args"), where), timeout=timeout)
+
+
+@dataclass
 class Build:
     name: str
     build_on: list[MachineRef]
@@ -85,6 +153,8 @@ class Build:
     label: str = ""
     install_on: list[MachineRef] = field(default_factory=list)
     output: str = ""
+    # how install_on installs (None: install_on is empty)
+    install: Install | None = None
     # host actions by moment (HOST_ACTIONS)
     host_actions: dict[str, HostProgram] = field(default_factory=dict)
     # machine actions by moment (MACHINE_ACTIONS)
@@ -176,9 +246,17 @@ def parse_build(name: str, data) -> Build:
     install_on = _refs(data.get("install_on"), where, "install_on", needed=False)
     if machine_actions and not install_on:
         raise ConfigError(f"{where}: {', '.join(machine_actions)} with no machine in install_on")
+    install = None
+    if data.get("install") not in (None, "", {}):
+        install = parse_install(data["install"], where)
+    if install_on and (install is None or not output):
+        raise ConfigError(f"{where}: install_on needs output (where the build puts its installers) "
+                          "and install (how the machines reach and install them)")
+    if install is not None and not install_on:
+        raise ConfigError(f"{where}: install with no machine in install_on")
     return Build(name=name, label=str(data.get("label") or "").strip()[:200],
                  build_on=_refs(data.get("build_on"), where, "build_on", needed=True),
-                 install_on=install_on, script=script, output=output,
+                 install_on=install_on, script=script, output=output, install=install,
                  host_actions=host_actions, machine_actions=machine_actions)
 
 
@@ -210,6 +288,8 @@ def to_dict(build: Build) -> dict:
     out["script"] = build.script.to_dict(DEFAULT_BUILD_TIMEOUT)
     if build.output:
         out["output"] = build.output
+    if build.install is not None:
+        out["install"] = build.install.to_dict()
     actions: dict = {m: build.host_actions[m].to_dict(DEFAULT_ACTION_TIMEOUT)
                      for m in HOST_ACTIONS if m in build.host_actions}
     actions.update({m: build.machine_actions[m].to_dict() for m in MACHINE_ACTIONS if m in build.machine_actions})
