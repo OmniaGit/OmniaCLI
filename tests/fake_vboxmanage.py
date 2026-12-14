@@ -83,7 +83,12 @@ def guest_run(vm: dict, args: list):
     if script is not None:
         # a program of the guest: its output, then 32 + its exit code when it fails, as VirtualBox 7.0.26 does
         vm.setdefault("ran", []).append([exe, *rest])
-        print(script.get("output", ""))
+        print(script.get("output", ""), flush=True)
+        if script.get("sleep"):
+            # a long program (stopped by its job)
+            save()
+            import time
+            time.sleep(script["sleep"])
         if script.get("exit"):
             save()
             sys.exit(32 + script["exit"])

@@ -9,6 +9,7 @@ import contextlib
 import dataclasses
 import datetime
 import functools
+import hmac
 import importlib.metadata
 import importlib.util
 import json
@@ -16,6 +17,7 @@ import logging
 import os
 import pwd
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -37,7 +39,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
-from . import (backupchoices, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
+from . import (backupchoices, builds, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
                sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, sharefiles, sharesync,
                workspacehelper, workspaceops)
 from .accesslog import AccessLog
@@ -300,6 +302,12 @@ _AUDIT_FIELDS = ("name", "role", "host", "server", "kind", "path")
 # a machine OmniaCLI started for a command is shut down when no command
 # came for this long after the last one
 _VM_IDLE_SHUTDOWN = 600
+# seconds a build waits before it looks again for a free build machine
+_BUILD_WAIT = 15
+# what a build's token reaches (its script's steps): the machines' list,
+# a command or a program of one, the jobs it follows and stops
+_BUILD_TOKEN_PATHS = re.compile(
+    r"/api/virtual-machines(/[A-Za-z0-9._-]+/(script|run/[a-z0-9_-]+))?|/api/jobs/[A-Za-z0-9-]+|/jobs/[A-Za-z0-9-]+/stop")
 _AUDIT_MAX_BODY = 64 * 1024
 # polled, or they change nothing: an access log full of them would hide the rest
 # (a file a sync sends is logged by its route, with its path)
@@ -417,6 +425,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     bans = BanList(settings.jobs_dir.parent / "banned_ips.json")
     # the pullers this instance relays: their state next to the jobs
     pullers = puller.PullerHub(settings, settings.jobs_dir.parent / "pullers")
+    # the token of each running build, given to its script: token -> the build job's id
+    build_tokens: dict[str, str] = {}
+    # where those scripts reach this OmniaCLI (cli.py serve sets it)
+    self_url = os.environ.get("OMNIACLI_SELF_URL") or "http://127.0.0.1:8090"
+
+    def build_of_token(token: str) -> str | None:
+        """The running build job whose token this is."""
+        found = None
+        for known, job_id in list(build_tokens.items()):
+            if hmac.compare_digest(known.encode(), token.encode()):
+                found = job_id
+        return found
 
     async def published_instance(inst: Instance) -> dict:
         """What the report of a publication says of its instance (publisher.py)."""
@@ -444,6 +464,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 if method not in ("GET", "HEAD"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "A token may only read")
                 return Principal(name, settings.token_role(name), "token")
+            build_id = build_of_token(token) if token else None
+            if build_id is not None:
+                # a build's script: its steps on the machine it took, nothing else
+                if not _BUILD_TOKEN_PATHS.fullmatch(request.url.path):
+                    raise HTTPException(status.HTTP_403_FORBIDDEN, "A build's token reaches only its machine's jobs")
+                return Principal(f"build {build_id}", "admin", "build")
             name = authenticator.link_name(token)
             if name is None:
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token",
@@ -4586,6 +4612,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # is shut down if no command comes first (kept while OmniaCLI runs: one
     # restarted forgets them, and they stay running)
     started_for_commands: set[str] = set()
+    # the build machines running builds hold: machine key -> the build job's id
+    build_holding: dict[str, str] = {}
+    # the jobs a build's script started on its machine: build job id -> job ids
+    build_steps: dict[str, list[str]] = {}
     idle_timers: dict[str, tuple[asyncio.Task, float]] = {}
 
     def cancel_idle(key: str) -> None:
@@ -4596,8 +4626,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def machine_wanted(keys: list[str], but: Job | None = None) -> bool:
         """A job runs on the machine (its keys: its VM's too, another
         machine may use it), or waits for it."""
-        return any(j is not but and j.status in (QUEUED, RUNNING) and set(keys) & set(j.instances)
-                   for j in jobs.jobs.values())
+        return any(k in build_holding for k in keys) or any(
+            j is not but and j.status in (QUEUED, RUNNING) and set(keys) & set(j.instances)
+            for j in jobs.jobs.values())
 
     def shut_down_when_idle(vm: "virtualmachines.VirtualMachine") -> None:
         """In _VM_IDLE_SHUTDOWN seconds, the machine shut down: unless a job
@@ -4799,7 +4830,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     + (" ..." if len(summary.errors) > 5 else ""))
 
     async def machine_job(name: str, what: str, source: str, payload: dict | None = None, user: str = "",
-                          backup: bool = True) -> Job:
+                          backup: bool = True, build: str = "") -> Job:
         """A job of a machine, for the page, omniacli machine and the MCP
         tools alike. what: an action of _VM_ACTIONS; "run", the command
         payload["command"]; or "script", payload's script, args, timeout and label
@@ -4807,13 +4838,24 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         a linked one (backup False: never, the request of another OmniaCLI's
         job), when the machine cannot be used, when it is busy and its backup
         is free, and when it cannot be started; user: who acts, as a link
-        tells there."""
+        tells there. build: the id of the build job asking, for a step of
+        its script: only on the machine it took, which no other job may
+        use until it ends."""
         try:
             vm = virtual_machines().get(name)
         except HTTPException as exc:
             raise virtualmachines.MachineRefused(str(exc.detail), exc.status_code) from None
         if vm is None:
             raise virtualmachines.MachineRefused(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
+        holder = build_holding.get(vm.key, "")
+        if build and holder != build:
+            raise virtualmachines.MachineRefused(f"The build job {build} did not take {name}: "
+                                                 "its steps run on the machine it took (OMNIACLI_MACHINE)")
+        if holder and holder != build:
+            raise virtualmachines.MachineRefused(f"{name} is taken by the build job {holder} until it ends")
+        if build:
+            # its steps: on its machine, never on a backup
+            backup = False
         payload = payload or {}
         command = str(payload.get("command") or "")
         to_backup = backup and what == "run" and vm.backup is not None
@@ -4905,12 +4947,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     await getattr(vm_type, what)(job, vm)
         else:
             raise virtualmachines.MachineRefused(f"No action {what}", status.HTTP_404_NOT_FOUND)
-        return jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, action)
+        step = jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, action)
+        if build:
+            build_steps.setdefault(build, []).append(step.id)
+        return step
 
     async def machine_route(name: str, what: str, me: Principal, payload: dict | None = None,
                             backup: bool = True):
+        build = me.name.removeprefix("build ") if me.kind == "build" else ""
+        source = f"build: {build}" if build else f"manual: {me}"
         try:
-            return {"job": (await machine_job(name, what, f"manual: {me}", payload, me.name, backup)).id}
+            return {"job": (await machine_job(name, what, source, payload, me.name, backup, build)).id}
         except virtualmachines.MachineRefused as exc:
             return refuse(str(exc), exc.code)
 
@@ -4945,6 +4992,124 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         f"{datetime.datetime.fromtimestamp(time.time() + _VM_IDLE_SHUTDOWN):%H:%M} "
                         "if no other command comes")
                 shut_down_when_idle(vm)
+
+    # --- builds (builds.py) ------------------------------------------------------
+
+    def defined_builds() -> dict[str, "builds.Build"]:
+        try:
+            return builds.load(settings.builds_file)
+        except ConfigError as exc:
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
+
+    async def run_host_program(job: Job, program: "builds.HostProgram", what: str, env: dict) -> None:
+        job.log(f"--- {what}")
+        cwd = Path(program.cwd) if program.cwd else Path(program.program).parent
+        await ops.run(job, [program.program, *program.args], cwd=cwd, timeout=program.timeout, env=env)
+
+    async def take_build_machine(job: Job, build: "builds.Build") -> "virtualmachines.VirtualMachine":
+        """The first machine of build_on that is free, held for the build
+        (build_holding) until it ends: while all are busy, waiting; when
+        none could ever build, the job fails."""
+        said = ""
+        while True:
+            vms, types = virtual_machines(), vm_types()
+            reasons, busy = [], False
+            for ref in build.build_on:
+                if ref.link:
+                    reasons.append(f"{ref}: a machine of a linked OmniaCLI does not build yet")
+                    continue
+                vm = vms.get(ref.vm)
+                vm_type = types.get(vm.type) if vm is not None and not vm.error else None
+                why = ("no such machine" if vm is None else vm.error or
+                       (f"no type {vm.type}" if vm_type is None else vm_type.available() or
+                        ("" if vm_type.can_run_commands else f"a machine of type {vm.type} runs no commands")))
+                if why:
+                    reasons.append(f"{ref.vm}: {why}")
+                elif vm.key in build_holding:
+                    reasons.append(f"{vm.name}: taken by the build job {build_holding[vm.key]}")
+                    busy = True
+                elif machine_wanted(machine_keys(vm, vm_type)):
+                    reasons.append(f"{vm.name}: busy")
+                    busy = True
+                else:
+                    build_holding[vm.key] = job.id
+                    cancel_idle(vm.key)
+                    job.log(f"--- {vm.name} builds it")
+                    return vm
+            if not busy:
+                raise JobFailed("no machine of build_on can build it: " + "; ".join(reasons))
+            now = "; ".join(reasons)
+            if now != said:
+                job.log(f"--- waiting for a free build machine ({now})")
+                said = now
+            await asyncio.sleep(_BUILD_WAIT)
+
+    def release_build_machine(job: Job, vm: "virtualmachines.VirtualMachine") -> None:
+        """The machine free again: the jobs the build's script left running
+        on it stopped (its script ended or was stopped first), its shut
+        down when idle counted from now when it was started for commands."""
+        build_holding.pop(vm.key, None)
+        for step_id in build_steps.pop(job.id, []):
+            if jobs.stop(step_id, f"the build job {job.id}"):
+                job.log(f"--- the job {step_id} of the build was still running on {vm.name}: stopped")
+        if vm.key in started_for_commands:
+            shut_down_when_idle(vm)
+
+    async def run_build(job: Job, build: "builds.Build") -> None:
+        """The build: before_build here, a free build machine taken, the
+        build script run here with what it needs to send its steps there
+        (OMNIACLI_URL, OMNIACLI_TOKEN of this build only, OMNIACLI_MACHINE,
+        OMNIACLI_BUILD), the machine let go, after_build here."""
+        token = secrets.token_urlsafe(32)
+        env = ops.child_env({"OMNIACLI_URL": self_url, "OMNIACLI_TOKEN": token, "OMNIACLI_BUILD": job.id})
+        env.pop("OMNIACLI_TOKEN_FILE", None)
+        if "before_build" in build.host_actions:
+            await run_host_program(job, build.host_actions["before_build"], "before_build", env)
+        vm = await take_build_machine(job, build)
+        build_tokens[token] = job.id
+        job.result = {**(job.result or {}), "machine": vm.name}
+        try:
+            await run_host_program(job, build.script, f"the build on {vm.name}", {**env, "OMNIACLI_MACHINE": vm.name})
+        finally:
+            build_tokens.pop(token, None)
+            release_build_machine(job, vm)
+        if "after_build" in build.host_actions:
+            await run_host_program(job, build.host_actions["after_build"], "after_build", env)
+        if build.install_on:
+            job.log("--- installing on " + ", ".join(builds.str_ref(r) for r in build.install_on)
+                    + ": not done yet in this version of OmniaCLI")
+
+    def build_job(build: "builds.Build", source: str) -> Job:
+        return jobs.submit(f"Build {build.label or build.name}", [build.key], source,
+                           lambda job: run_build(job, build))
+
+    @app.get("/api/builds", dependencies=[Depends(admin)])
+    async def builds_list():
+        """The builds defined, with what is wrong in the machines they name,
+        and the build job of each that runs now."""
+        defined = defined_builds()
+        try:
+            vms = virtual_machines()
+        except HTTPException:
+            vms = {}
+        problems = builds.check_machines(defined, vms, set(settings.link_targets))
+        out = []
+        for name, build in sorted(defined.items(), key=lambda kv: kv[0].lower()):
+            running = jobs.running_on(build.key)
+            out.append({"name": name, **builds.to_dict(build),
+                        "problems": [p.split(": ", 1)[1] for p in problems if p.startswith(f"{name}: ")],
+                        "job": running.id if running else None})
+        return {"builds": out}
+
+    @app.post("/api/builds/{name}/run")
+    async def build_run(name: str, me: Principal = Depends(admin)):
+        """Run a build: a job, queued behind a build of the same that runs."""
+        if me.kind == "build":
+            return refuse("A build cannot start a build")
+        build = defined_builds().get(name)
+        if build is None:
+            return refuse(f"No build {name}", status.HTTP_404_NOT_FOUND)
+        return {"job": build_job(build, f"manual: {me}").id}
 
     @app.post("/api/virtual-machines/{name}/run/{command}")
     async def vm_run(name: str, command: str, backup: bool = True, me: Principal = Depends(admin)):

@@ -22,6 +22,9 @@ def _serve(args) -> int:
     import uvicorn
 
     os.environ["OMNIACLI_CONFIG"] = args.config
+    # its own address, for the build scripts it runs (omniacli machine)
+    host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+    os.environ["OMNIACLI_SELF_URL"] = f"http://{f'[{host}]' if ':' in host else host}:{args.port}"
     settings = load_settings(args.config)  # fail here, not inside uvicorn
     _split_at_start(settings)
     uvicorn.run(

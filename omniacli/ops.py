@@ -65,6 +65,11 @@ def as_user(run_as: str | None, cmd: list, env: dict | None = None) -> list:
 OTHER_USER_CWD = Path("/")
 
 
+def child_env(extra: dict | None = None) -> dict:
+    """The environment of a program OmniaCLI runs (as run gives it), with extra."""
+    return {**_ENV, **(extra or {})}
+
+
 def _cwd(cmd: list, cwd: Path | None) -> Path | None:
     """cwd, or OTHER_USER_CWD for a command of as_user without one."""
     if cwd is None and len(cmd) > 2 and Path(str(cmd[0])).name == "sudo" and "-u" in [str(c) for c in cmd[1:3]]:

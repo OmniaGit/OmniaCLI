@@ -133,9 +133,46 @@ async def follow(client: httpx.AsyncClient, job_id: str, out: TextIO, stop: asyn
             await asyncio.sleep(poll)
 
 
+async def run_build(client: httpx.AsyncClient, args, out: TextIO = sys.stdout, err: TextIO = sys.stderr,
+                    stop: asyncio.Event | None = None) -> int:
+    """One `omniacli build ...`: list the builds, or run one."""
+    try:
+        if args.build_command == "list":
+            resp = await _request(client, "GET", "/api/builds")
+            if resp.status_code != 200:
+                raise Refused(_error_of(resp))
+            for b in resp.json()["builds"]:
+                state = f"running: job {b['job']}" if b["job"] else "idle"
+                problems = f"\t{'; '.join(b['problems'])}" if b["problems"] else ""
+                print(f"{b['name']}\t{state}\tbuilt on {', '.join(b['build_on'])}"
+                      f"\tinstalled on {', '.join(b.get('install_on') or []) or 'none'}{problems}", file=out)
+            return OK
+        resp = await _request(client, "POST", f"/api/builds/{args.name}/run")
+        if resp.status_code != 200:
+            raise Refused(_error_of(resp))
+        job_id = str(resp.json()["job"])
+        if not args.wait:
+            print(job_id, file=out)
+            return OK
+        data = await follow(client, job_id, out, stop)
+    except Refused as exc:
+        print(f"omniacli build: {exc}", file=err)
+        return NOT_ASKED
+    if data.get("interrupted_here"):
+        print(f"omniacli build: the job {job_id} {data['status']}", file=err)
+        return INTERRUPTED
+    if data["status"] != "success":
+        print(f"omniacli build: the job {job_id} {data['status']}: {data.get('error') or 'no reason given'}",
+              file=err)
+        return JOB_FAILED
+    return OK
+
+
 async def run(client: httpx.AsyncClient, args, out: TextIO = sys.stdout, err: TextIO = sys.stderr,
               stop: asyncio.Event | None = None) -> int:
     """One `omniacli machine ...` with client bound to the OmniaCLI and its token."""
+    if getattr(args, "build_command", None):
+        return await run_build(client, args, out, err, stop)
     try:
         if args.machine_command == "list":
             resp = await _request(client, "GET", "/api/virtual-machines")
@@ -174,7 +211,7 @@ def main(args) -> int:
     try:
         token = token_from(args.token_file)
     except Refused as exc:
-        print(f"omniacli machine: {exc}", file=sys.stderr)
+        print(f"omniacli {'build' if getattr(args, 'build_command', None) else 'machine'}: {exc}", file=sys.stderr)
         return NOT_ASKED
     url = (args.url or os.environ.get("OMNIACLI_URL") or DEFAULT_URL).rstrip("/")
 
@@ -220,3 +257,19 @@ def add_parser(sub) -> None:
                        help="print its log as it comes and exit with its result (0 success, 1 failed); "
                             "without: print the job's id")
     machine.set_defaults(func=main)
+
+    build = sub.add_parser("build", help="the builds of an OmniaCLI (builds.yaml): list them, or run one "
+                                         "as a job")
+    build.add_argument("--url", default="", help=f"the OmniaCLI (default: OMNIACLI_URL, else {DEFAULT_URL})")
+    build.add_argument("--token-file", default="",
+                       help="a file with a link token of that OmniaCLI, role admin (default: OMNIACLI_TOKEN, "
+                            f"else the file OMNIACLI_TOKEN_FILE, else {DEFAULT_TOKEN_FILE})")
+    what = build.add_subparsers(dest="build_command", required=True)
+    what.add_parser("list", help="the builds: running or not, their machines, what is wrong in them")
+    run_build_cmd = what.add_parser("run", help="run a build: a free build machine builds it, then the "
+                                                "machines of install_on install it")
+    run_build_cmd.add_argument("name")
+    run_build_cmd.add_argument("--wait", action="store_true",
+                               help="print its log as it comes and exit with its result (0 success, 1 failed); "
+                                    "without: print the job's id")
+    build.set_defaults(func=main)

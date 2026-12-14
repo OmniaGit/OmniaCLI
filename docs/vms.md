@@ -453,8 +453,34 @@ api:
   on this host; `before_install` and `after_install` in each machine of
   `install_on`, around its install.
 
-So far the definitions are read and checked: running a build is the next
-step.
+Running a build (`POST /api/builds/<name>/run`, or `omniacli build run
+<name> --wait`; `omniacli build list` lists them):
+
+1. `before_build` runs on this host.
+2. **A build machine is taken**: the first machine of `build_on` that no
+   job uses and no other build holds. While all are busy the build
+   waits, saying for what; when none could ever build it (missing, its
+   type not usable here) the job fails. Machines on a link do not build
+   yet.
+3. **The machine is held** until the build ends: a job that is not one
+   of the build's steps is refused on it, another build does not take
+   it, and it is not shut down for being idle between two steps.
+4. **The build script runs on this host**, as OmniaCLI's user, with:
+   `OMNIACLI_MACHINE` (the machine it took), `OMNIACLI_URL` (this
+   OmniaCLI), `OMNIACLI_TOKEN` (a token of this build only, valid until
+   it ends) and `OMNIACLI_BUILD` (the build job's id). The build scripts
+   that already send their steps with `omniacli machine script ...
+   "$OMNIACLI_MACHINE"` need nothing else, and no token file. The token
+   reaches only the machines' list, a command or a program of the
+   machine the build took, and the jobs it follows or stops.
+5. The machine is let go; a step the script left running there is
+   stopped (also when the build is stopped). A machine started for the
+   build is shut down when idle, as after any command.
+6. `after_build` runs on this host.
+7. Installing on `install_on`, with `before_install` and `after_install`:
+   not done yet.
+
+Two builds of the same definition never run at once: the second waits.
 
 ## Not done yet
 
