@@ -5156,7 +5156,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log("--- before_install")
             await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
         for name in installers:
-            script, args = build.install.command(name)
+            script, args = build.install.command(name, vm.name)
             job.log(f"--- installing {name}")
             await run_in_machine(job, vm, vm_type, script, args, build.install.timeout)
         if "after_install" in actions:

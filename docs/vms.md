@@ -459,7 +459,7 @@ api:
   name matches `installers` and that the build wrote (new, or changed
   since it started); each is run in the machine as `script` with `args`,
   where `{installer}` becomes its path there (`in_machine`, then its
-  name). How a product installs (silent options, what to close first,
+  name) and `{machine}` the name of the machine. How a product installs (silent options, what to close first,
   the desktop session) is that command's business: OmniaCLI only runs
   it.
 - **The actions** run at four moments: `before_build` and `after_build`

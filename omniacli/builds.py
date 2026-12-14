@@ -60,6 +60,8 @@ DEFAULT_ACTION_TIMEOUT = 3600
 DEFAULT_INSTALL_TIMEOUT = 3600
 # in install's script and args: the installer, as the machine reaches it
 INSTALLER = "{installer}"
+# and the name of the machine that installs
+MACHINE = "{machine}"
 
 
 @dataclass
@@ -103,10 +105,13 @@ class Install:
         sep = "/" if "/" in self.in_machine and "\\" not in self.in_machine else "\\"
         return self.in_machine.rstrip("/\\") + sep + name
 
-    def command(self, name: str) -> tuple[str, list[str]]:
-        """The program and its arguments for the installer name."""
+    def command(self, name: str, machine: str = "") -> tuple[str, list[str]]:
+        """The program and its arguments for the installer name, in machine."""
         path = self.installer_path(name)
-        return self.script.replace(INSTALLER, path), [a.replace(INSTALLER, path) for a in self.args]
+
+        def fill(text: str) -> str:
+            return text.replace(INSTALLER, path).replace(MACHINE, machine)
+        return fill(self.script), [fill(a) for a in self.args]
 
     def to_dict(self) -> dict:
         out: dict = {"in_machine": self.in_machine}

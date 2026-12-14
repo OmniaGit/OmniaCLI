@@ -40,6 +40,8 @@ def test_a_full_build_is_read():
     assert b.key == "build/api"
     assert b.install.command("api-1.exe") == ("C:\\tools\\install.bat",
                                               ["Z:\\Software\\OmniaSolutions\\api\\api-1.exe", "/quiet"])
+    with_machine = builds.parse_install({"in_machine": "/o", "args": ["-Installer", "{installer}", "-Vm", "{machine}"]}, "x")
+    assert with_machine.command("a.exe", "test-sw") == ("/o/a.exe", ["-Installer", "/o/a.exe", "-Vm", "test-sw"])
     plain = builds.parse_install({"in_machine": "/mnt/out/"}, "x")
     assert plain.command("a.deb") == ("/mnt/out/a.deb", [])
 
