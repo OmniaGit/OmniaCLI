@@ -1,0 +1,105 @@
+"""The build definitions (omniacli/builds.py) and the machines' role."""
+
+import pytest
+import yaml
+
+from omniacli import builds, virtualmachines
+from omniacli.config import ConfigError
+from omniacli.virtualmachines import MachineRef
+
+
+def full():
+    return {
+        "label": "api",
+        "build_on": ["build-windows", "office:build-windows"],
+        "install_on": ["test-sw", {"vm": "test-se", "link": "office"}],
+        "script": {"program": "/srv/api/Setup/release.py", "args": ["test"], "cwd": "/srv/api"},
+        "output": "/srv/share/Software/OmniaSolutions/api",
+        "actions": {
+            "before_build": "/usr/local/bin/notify 'build starts'",
+            "after_build": {"program": "/usr/local/bin/notify", "args": ["built"], "timeout": 60},
+            "before_install": {"script": "C:\\tests\\close.bat"},
+            "after_install": {"script": "C:\\tests\\smoke.bat", "args": "-q", "timeout": 600},
+        },
+    }
+
+
+def test_a_full_build_is_read():
+    b = builds.parse_build("api", full())
+    assert b.build_on == [MachineRef("build-windows"), MachineRef("build-windows", "office")]
+    assert b.install_on == [MachineRef("test-sw"), MachineRef("test-se", "office")]
+    assert b.script.program == "/srv/api/Setup/release.py" and b.script.args == ["test"]
+    assert b.script.timeout == builds.DEFAULT_BUILD_TIMEOUT and b.script.cwd == "/srv/api"
+    assert b.host_actions["before_build"].args == ["build starts"]
+    assert b.host_actions["after_build"].timeout == 60
+    assert b.machine_actions["before_install"].script == "C:\\tests\\close.bat"
+    assert b.machine_actions["after_install"].args == ["-q"]
+    assert b.machine_actions["after_install"].timeout == 600
+    assert b.key == "build/api"
+
+
+def test_a_build_is_written_back_as_it_was_read(tmp_path):
+    path = tmp_path / "builds.yaml"
+    builds.save(path, {"api": builds.parse_build("api", full()),
+                       "small": builds.parse_build("small", {"build_on": "b", "script": "/x/build.sh"})})
+    data = yaml.safe_load(path.read_text())
+    assert list(data) == ["api", "small"]
+    assert data["small"] == {"build_on": ["b"], "script": {"program": "/x/build.sh"}}
+    assert data["api"]["build_on"] == ["build-windows", "office:build-windows"]
+    assert data["api"]["install_on"] == ["test-sw", "office:test-se"]
+    assert data["api"]["actions"]["after_build"] == {"program": "/usr/local/bin/notify", "args": ["built"],
+                                                     "timeout": 60}
+    again = builds.load(path)
+    assert again["api"] == builds.parse_build("api", full())
+
+
+def test_no_file_is_no_build(tmp_path):
+    assert builds.load(tmp_path / "builds.yaml") == {}
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"build_on": []}, "build_on names no machine"),
+    ({"build_on": ["a", "a"]}, "names a twice"),
+    ({"script": ""}, "no script"),
+    ({"script": "release.py"}, "absolute path"),
+    ({"script": {"program": "/x", "cwd": "rel"}}, "cwd is an absolute path"),
+    ({"script": {"program": "/x", "timeout": 0}}, "timeout from 1"),
+    ({"output": "rel"}, "output is an absolute path"),
+    ({"actions": {"after_test": "/x"}}, "no moment after_test"),
+    ({"install_on": [], "actions": {"after_install": "C:\\x.bat"}}, "with no machine in install_on"),
+    ({"install_on": ["bad name"]}, "letters, digits"),
+    ({"colour": "red"}, "no key colour"),
+])
+def test_wrong_builds_are_refused(change, message):
+    with pytest.raises(ConfigError, match=message):
+        builds.parse_build("api", {**full(), **change})
+
+
+def test_a_wrong_build_name_is_refused():
+    with pytest.raises(ConfigError, match="a build's name"):
+        builds.parse_build("a b", full())
+
+
+def vm(name, role=""):
+    return virtualmachines.VirtualMachine(name=name, type="vbox_windows", role=role)
+
+
+def test_the_machines_a_build_names_are_checked():
+    b = builds.parse_build("api", full())
+    vms = {"build-windows": vm("build-windows", "build"), "test-sw": vm("test-sw")}
+    assert builds.check_machines({"api": b}, vms, {"office"}) == []
+    assert builds.check_machines({"api": b}, {"build-windows": vm("build-windows", "test")}, set()) == [
+        "api: build_on build-windows: a test machine",
+        "api: build_on build-windows on office: no link office",
+        "api: install_on test-sw: no machine of this OmniaCLI",
+        "api: install_on test-se on office: no link office",
+    ]
+
+
+def test_a_machine_has_a_role():
+    m = virtualmachines.parse_machine("b", {"type": "nope", "role": "build"}, {})
+    assert m.role == "build"
+    assert virtualmachines.to_dict(m)["role"] == "build"
+    assert virtualmachines.parse_machine("b", {"type": "nope"}, {}).role == ""
+    with pytest.raises(ConfigError, match="role is build or test"):
+        virtualmachines.parse_machine("b", {"type": "nope", "role": "builder"}, {})

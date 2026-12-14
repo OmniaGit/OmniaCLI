@@ -23,8 +23,8 @@ leaves the VM as it is.</p>
     <thead><tr><th>Machine</th><th>State</th><th>Type</th><th>Backup</th><th></th></tr></thead>
     {% for m in machines %}
     <tr {{ item(m.name ~ " " ~ m.label ~ " " ~ m.type_label ~ " " ~ m.state ~ " " ~ m.describe ~ " " ~ m.backup_text) }}
-        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "type": m.type, "backup": m.backup, "values": m.settings, "commands": m.commands, "account": m.account, "shares": m.shares_chosen} | tojson }}'>
-      <td><strong>{{ m.name }}</strong>{% if m.label %}<br><span class="muted">{{ m.label }}</span>{% endif %}</td>
+        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "role": m.role, "type": m.type, "backup": m.backup, "values": m.settings, "commands": m.commands, "account": m.account, "shares": m.shares_chosen} | tojson }}'>
+      <td><strong>{{ m.name }}</strong>{% if m.role %} <span class="badge" title="{{ 'It builds programs' if m.role == 'build' else 'It installs and tests what is built' }}">{{ m.role }}</span>{% endif %}{% if m.label %}<br><span class="muted">{{ m.label }}</span>{% endif %}</td>
       <td>{% if m.error %}<span class="error">{{ m.error }}</span>
         {% else %}<span class="status {{ 'success' if m.ready else ('running' if m.state in ('running', 'starting', 'stopping', 'paused') else '') }}">{{ m.state }}</span>
         {% if m.detail %}<br><span class="muted">{{ m.detail }}</span>{% endif %}{% if m.busy %}<br><span class="muted">a job is running on it</span>{% endif %}
@@ -196,6 +196,8 @@ them). Kept in <span class="mono">{{ shares_file }}</span>.</p>
         <span class="muted">letters, digits and . _ -</span></div>
       <label for="machine-label">Description</label>
       <div><input type="text" id="machine-label" maxlength="200"></div>
+      <label for="machine-role">Role</label>
+      <div><select id="machine-role"><option value="">any</option><option value="build">build: it builds programs</option><option value="test">test: it installs and tests what is built</option></select></div>
       <label for="machine-type">Type</label>
       <div><select id="machine-type">{% for t in vm_types %}<option value="{{ t.name }}" data-account="{{ t.default_user if t.uses_credentials else '' }}" data-uses-account="{{ 1 if t.uses_credentials else '' }}" {% if t.why %}disabled{% endif %}>{{ t.label }}{% if t.why %} ({{ t.why }}){% endif %}</option>{% endfor %}</select></div>
     </div>
@@ -392,6 +394,7 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
     document.getElementById("machine-title").textContent = original ? `Machine ${original}` : "New virtual machine";
     document.getElementById("machine-name").value = model.name || "";
     document.getElementById("machine-label").value = model.label || "";
+    document.getElementById("machine-role").value = model.role || "";
     if (model.type) typeSelect.value = model.type;
     if (!typeSelect.value || typeSelect.selectedOptions[0].disabled) {
       const usable = [...typeSelect.options].find((o) => !o.disabled);
@@ -452,7 +455,7 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
     const data = await post("save", {original, name: document.getElementById("machine-name").value.trim(),
       commands, guest_user: document.getElementById("machine-guest-user").value.trim(),
       guest_password: document.getElementById("machine-guest-password").value,
-      label: document.getElementById("machine-label").value, type: typeSelect.value, values,
+      label: document.getElementById("machine-label").value, role: document.getElementById("machine-role").value, type: typeSelect.value, values,
       backup_vm: document.getElementById("machine-backup-vm").value.trim(),
       backup_link: document.getElementById("machine-backup-link").value,
       ...(document.querySelector("[data-share]") ? {shares: [...document.querySelectorAll("[data-share]:checked")].map((b) => b.dataset.share)} : {})},

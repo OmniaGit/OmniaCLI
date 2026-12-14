@@ -103,13 +103,14 @@ or MCP; a command goes to the machine's backup on a linked OmniaCLI when
 the machine is busy or cannot take it.
 
 They are kept in `virtual_machines.yaml`, next to the servers file, one
-mapping per machine. The core reads `type`, `label`, `backup` and
-`commands`; the type reads the rest:
+mapping per machine. The core reads `type`, `label`, `role`, `backup`,
+`commands` and `shares`; the type reads the rest:
 
 ```yaml
 build-windows:
   type: vbox_linux
   label: The build VM
+  role: build                               # build or test (see Builds); none: either
   backup: {vm: build-windows-2}             # or {link: office, vm: build}
   vm: OdooPLM 2.12 Compile                  # VirtualBox VM, name or UUID
   shutdown: poweroff                        # acpi (default) or poweroff
@@ -413,6 +414,47 @@ have it yet (synced, no letter, every machine), and its row says
   sent and received, conflicts, files not synced).
 - Each side's access log records the sync (the master: the job; the other
   side: the space made, and the files sent and received).
+
+## Builds
+
+A build is a program built on a build machine and then installed on test
+machines. It is defined once, in `builds.yaml` next to the servers file,
+and run as one job whenever it is wanted:
+
+```yaml
+api:
+  label: api (OmniaConfigurator3)
+  build_on: [build-windows, office:build-windows]   # here, or <link>:<machine>
+  install_on: [test-sw, office:test-se]             # the machines that install it
+  script:                                           # the build, run on this host
+    program: /srv/api/Setup/release.py              # by its absolute path
+    args: [test]
+    cwd: /srv/api                                   # default: the program's folder
+    timeout: 14400                                  # seconds (default 4 hours)
+  output: /srv/share/Software/OmniaSolutions/api    # where its installers end up
+  actions:                                          # each optional
+    before_build: /usr/local/bin/notify start       # on this host: a command line
+    after_build: {program: /usr/local/bin/notify, args: [built], timeout: 60}
+    before_install: 'C:\tests\close.bat'          # in each installing machine,
+    after_install: {script: 'C:\tests\smoke.bat', timeout: 600}   # as a machine's command
+```
+
+- **A machine's role** says what it is for: `build` (it builds programs) or
+  `test` (it installs and tests what was built); a machine with no role
+  may be either. A build that names a machine of the other role, a
+  machine missing here or a link that does not exist is shown with the
+  problem. What a machine on a link is, only that OmniaCLI knows.
+- **`build_on`** lists the machines that may build it, in order: the
+  build takes the first free one, so two builds run side by side on two
+  machines.
+- **`install_on`** lists the machines that install what it built, each
+  once the build has ended well.
+- **The actions** run at four moments: `before_build` and `after_build`
+  on this host; `before_install` and `after_install` in each machine of
+  `install_on`, around its install.
+
+So far the definitions are read and checked: running a build is the next
+step.
 
 ## Not done yet
 

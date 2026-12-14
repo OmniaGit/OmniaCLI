@@ -17,6 +17,7 @@ reads its own (VmType.parse_options):
     build-windows:
       type: vbox_linux
       label: The build VM
+      role: build                              # or test (builds.py)
       backup: {vm: build-windows-2}            # or {link: office, vm: build}
       vm: OdooPLM 2.12 Compile                 # the type's own keys
 
@@ -45,7 +46,10 @@ from .jobs import JobFailed
 _logger = logging.getLogger(__name__)
 
 # the keys of a machine's mapping the core reads
-CORE_KEYS = ("type", "label", "backup", "commands", "shares")
+CORE_KEYS = ("type", "label", "role", "backup", "commands", "shares")
+# what a machine is for (builds.py): it builds, or it installs and tests a
+# build; no role, either
+ROLES = ("build", "test")
 MAX_NAME = 63
 # a command's name: what omniacli machine run and the page call it by
 COMMAND_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -156,6 +160,8 @@ class VirtualMachine:
     name: str
     type: str
     label: str = ""
+    # build, test or "" (builds.py)
+    role: str = ""
     backup: Backup | None = None
     # its commands, by name
     commands: dict[str, Command] = field(default_factory=dict)
@@ -178,6 +184,29 @@ class VirtualMachine:
 def check_name(name: str) -> None:
     if not SERVER_NAME.fullmatch(name or "") or len(name) > MAX_NAME:
         raise ConfigError("A machine's name is letters, digits and . _ - , at most 63")
+
+
+# a machine named by a build (builds.py): here, or on a linked OmniaCLI
+MachineRef = Backup
+
+
+def parse_machine_ref(value, where: str) -> MachineRef:
+    """A machine of this OmniaCLI ("build-windows"), or of a linked one:
+    "office:build-windows" or {vm: build-windows, link: office}."""
+    if isinstance(value, str):
+        link, _, vm = value.strip().rpartition(":")
+        value = {"vm": vm, **({"link": link} if link else {})}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: a machine is <machine>, <link>:<machine> or {{vm, link}}")
+    vm, link = str(value.get("vm") or "").strip(), str(value.get("link") or "").strip()
+    if not vm:
+        raise ConfigError(f"{where}: a machine with no name")
+    if not SERVER_NAME.fullmatch(vm) or (link and not SERVER_NAME.fullmatch(link)):
+        raise ConfigError(f"{where}: a machine's and a link's names are letters, digits and . _ -")
+    unknown = set(value) - {"vm", "link"}
+    if unknown:
+        raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
+    return MachineRef(vm=vm, link=link)
 
 
 def parse_backup(value, where: str) -> Backup | None:
@@ -207,6 +236,9 @@ def parse_machine(name: str, data, types: dict) -> VirtualMachine:
     if not type_name:
         raise ConfigError(f"{where}: no type")
     label = str(data.get("label") or "").strip()
+    role = str(data.get("role") or "").strip()
+    if role and role not in ROLES:
+        raise ConfigError(f"{where}: role is {' or '.join(ROLES)}")
     backup = parse_backup(data.get("backup"), where)
     if backup is not None and not backup.link and backup.vm == name:
         raise ConfigError(f"{where}: it cannot be its own backup")
@@ -214,7 +246,7 @@ def parse_machine(name: str, data, types: dict) -> VirtualMachine:
     shares = data.get("shares")
     if shares is not None and not (isinstance(shares, list) and all(isinstance(x, str) for x in shares)):
         raise ConfigError(f"{where}: shares is a list of share names")
-    vm = VirtualMachine(name=name, type=type_name, label=label, backup=backup, commands=commands,
+    vm = VirtualMachine(name=name, type=type_name, label=label, role=role, backup=backup, commands=commands,
                         shares=sorted(set(shares)) if shares is not None else None, data=dict(data))
     vm_type = types.get(type_name)
     if vm_type is None:
@@ -253,6 +285,8 @@ def to_dict(vm: VirtualMachine, vm_type=None) -> dict:
     out: dict = {"type": vm.type}
     if vm.label:
         out["label"] = vm.label
+    if vm.role:
+        out["role"] = vm.role
     if vm.backup is not None:
         out["backup"] = vm.backup.to_dict()
     if vm.commands:

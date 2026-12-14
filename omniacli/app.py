@@ -3915,7 +3915,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """A machine as its row shows it: its state read now."""
         vm_type = vm_types().get(vm.type)
         row = {"name": vm.name, "type": vm.type, "type_label": vm_type.label if vm_type else vm.type,
-               "label": vm.label, "backup": vm.backup.to_dict() if vm.backup else None,
+               "label": vm.label, "role": vm.role, "backup": vm.backup.to_dict() if vm.backup else None,
                "backup_text": str(vm.backup) if vm.backup else "", "error": vm.error,
                "describe": "", "state": "unknown", "detail": "", "ready": False,
                "can_poweroff": bool(vm_type and vm_type.can_poweroff), "busy": jobs.is_busy(vm.key),
@@ -4035,6 +4035,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         label = str(payload.get("label") or "").strip()[:200]
         if label:
             data["label"] = label
+        role = str(payload.get("role") or "").strip()
+        if role:
+            data["role"] = role
         if payload.get("commands"):
             data["commands"] = payload["commands"]
         if isinstance(payload.get("shares"), list):

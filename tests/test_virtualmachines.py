@@ -189,14 +189,16 @@ async def test_vbox_waits_fail_with_the_reason(fake_vbox, monkeypatch):
 async def test_machines_through_the_routes(client, fake_vbox):
     save = "/api/virtual-machines/save"
     resp = await client.post(save, headers=auth(), json={
-        "name": "build", "type": "vbox_linux", "label": "The build VM", "values": {"vm": "debian13"}})
+        "name": "build", "type": "vbox_linux", "label": "The build VM", "role": "build", "values": {"vm": "debian13"}})
     assert resp.status_code == 200, resp.text
+    assert yaml.safe_load(client.settings.virtual_machines_file.read_text())["build"]["role"] == "build"
     resp = await client.post(save, headers=auth(), json={
         "name": "build-2", "type": "vbox_linux", "values": {"vm": "old"}, "backup_vm": "build"})
     assert resp.status_code == 200, resp.text
     for body, message in [
         ({"name": "build", "type": "vbox_linux", "values": {"vm": "x"}}, "already exists"),
         ({"name": "x", "type": "nope", "values": {}}, "No type nope"),
+        ({"name": "x", "type": "vbox_linux", "role": "tester", "values": {"vm": "a"}}, "role is build or test"),
         ({"name": "x", "type": "vbox_linux", "values": {}}, "names no VirtualBox VM"),
         ({"name": "x", "type": "vbox_linux", "values": {"vm": "a"}, "backup_vm": "ghost"}, "no virtual machine"),
         ({"name": "x", "type": "vbox_linux", "values": {"vm": "a"}, "backup_vm": "b", "backup_link": "ghost"},
@@ -210,6 +212,7 @@ async def test_machines_through_the_routes(client, fake_vbox):
 
     listed = {m["name"]: m for m in (await client.get("/api/virtual-machines", headers=auth())).json()["machines"]}
     assert listed["build"]["state"] == "stopped" and listed["build"]["describe"] == "VirtualBox VM debian13"
+    assert listed["build"]["role"] == "build" and listed["build-2"]["role"] == ""
     assert listed["build-2"]["state"] == "running" and listed["build-2"]["backup"] == {"vm": "build"}, listed["build-2"]
 
     job = (await client.post("/api/virtual-machines/build/start", headers=auth())).json()["job"]
@@ -226,6 +229,7 @@ async def test_machines_through_the_routes(client, fake_vbox):
     page = await client.get("/vms", headers=auth())
     assert page.status_code == 200
     assert 'data-machine="build"' in page.text and "The build VM" in page.text
+    assert '<span class="badge" title="It builds programs">build</span>' in page.text
     # both VirtualBox VMs are machines already: no "Add as machine" on their rows
     assert "<button type=\"button\" data-add-machine>" not in page.text
 
