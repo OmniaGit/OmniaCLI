@@ -671,6 +671,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     app.state.disk_history, app.state.disk_recorder = disk_history, disk_recorder
     app.state.odoo_logins, app.state.logins_reader = odoo_logins, logins_reader
     app.state.access_log = access_log
+    app.state.link_clients = link_clients
     app.state.tunnels = tunnels
     app.state.ssh_tunnels = ssh_tunnels
     app.state.pullers, app.state.publications, app.state.consumers = pullers, publications, consumers
@@ -908,13 +909,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return []
 
         async def one(link: LinkTarget) -> list[dict]:
+            client = link_clients.client(link)
+            if why := link_clients.unreachable(link):
+                return [{"link": link.name, "error": why}]
             try:
-                resp = await link_clients.client(link).get(
+                resp = await client.get(
                     "/api/servers", headers=link_headers(link, me.name, me.role), timeout=LIST_TIMEOUT)
+                link_clients.answered(link)
                 if resp.status_code != 200:
                     return [{"link": link.name, "error": f"answered {resp.status_code}"}]
                 found = resp.json()
             except (httpx.HTTPError, ValueError) as exc:
+                link_clients.answered(link, exc)
                 return [{"link": link.name, "error": describe_error(exc)}]
             rows = []
             for srv in found:
@@ -3915,12 +3921,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         headers["accept-encoding"] = request.headers.get("accept-encoding", "identity")
         headers.update(link_headers(link, me.name, me.role))
         url = "/" + path + (f"?{request.url.query}" if request.url.query else "")
+        # a page's read of a link that could not be reached a moment ago: told
+        # at once, not after the connect timeout (the browser's few connections
+        # to this instance would wait behind it, and every click with them)
+        read = request.method in ("GET", "HEAD")
+        if read and (why := link_clients.unreachable(link)):
+            return link_failure(request, link, why)
         outgoing = client.build_request(request.method, url, headers=headers,
                                         content=await request.body() or None)
         try:
             resp = await client.send(outgoing, stream=True)
         except httpx.HTTPError as exc:
+            if read:
+                link_clients.answered(link, exc)
             return link_failure(request, link, describe_error(exc))
+        if read:
+            link_clients.answered(link)
         if resp.status_code == 401:
             await resp.aclose()
             return link_failure(request, link, "the other instance refused the token: ask for a new one")
@@ -4014,7 +4030,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             vms = virtualmachines.load(settings.virtual_machines_file, vm_types())
         except ConfigError as exc:
             vms, vm_error = {}, str(exc)
-        machines = list(await asyncio.gather(*(vm_row(vm) for vm in vms.values())))
+        with vbox.read_once():
+            # every VM of VirtualBox read once, all together; the rows of the
+            # machines then use what was read
+            if vbox.available():
+                try:
+                    found = await vbox.machines()
+                except vbox.VBoxError as exc:
+                    error = str(exc)
+            machines = list(await asyncio.gather(*(vm_row(vm) for vm in vms.values())))
         problems = virtualmachines.check_backups(vms, set(settings.link_targets))
         try:
             config = vmshares.load(settings.vm_shares_file)
@@ -4030,10 +4054,6 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 by_vbox.setdefault(vm.options["vm"], []).append(vm.name)
         rows = []
         if vbox.available():
-            try:
-                found = await vbox.machines()
-            except vbox.VBoxError as exc:
-                error = str(exc)
             known = vm_passwords()
             for m in found:
                 row = m.to_dict()
@@ -4067,7 +4087,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.get("/api/virtual-machines", dependencies=[Depends(admin)])
     async def vm_list():
         vms = virtual_machines()
-        return {"machines": list(await asyncio.gather(*(vm_row(vm) for vm in vms.values()))),
+        with vbox.read_once():
+            machines = list(await asyncio.gather(*(vm_row(vm) for vm in vms.values())))
+        return {"machines": machines,
                 "problems": virtualmachines.check_backups(vms, set(settings.link_targets))}
 
     @app.get("/api/virtual-machines/load", dependencies=[Depends(admin)])

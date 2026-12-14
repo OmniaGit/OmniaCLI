@@ -34,6 +34,8 @@ first, then the whole job against a real template, the link answering
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import datetime
 import json
 import os
@@ -243,9 +245,47 @@ async def set_extradata(vm: str, key: str, value: dict | None) -> None:
         await vbox("setextradata", vm, key, json.dumps(value, sort_keys=True))
 
 
+async def all_extradata(vm: str) -> dict[str, str]:
+    """Every mark of the VM, read at once."""
+    found = {}
+    for line in (await vbox("getextradata", vm, "enumerate")).splitlines():
+        key, sep, value = line.removeprefix("Key: ").partition(", Value: ")
+        if sep:
+            found[key] = value.strip()
+    return found
+
+
+# a page that shows many machines reads each once (read_once)
+_read_once: contextvars.ContextVar[dict | None] = contextvars.ContextVar("vbox_read_once", default=None)
+
+
+@contextlib.contextmanager
+def read_once():
+    """Within it, machine() reads a VM once: the page's other reads of it
+    (by name or by uuid) get the same answer. Only around building one
+    answer, never around an action, which must see the VM as it is now."""
+    token = _read_once.set({})
+    try:
+        yield
+    finally:
+        _read_once.reset(token)
+
+
+async def _read_machine(vm: str) -> Machine:
+    info, marks = await asyncio.gather(vbox("showvminfo", vm, "--machinereadable"), all_extradata(vm))
+    return machine_from_info(parse_machine_readable(info), marks.get(TEMPLATE_KEY), marks.get(VM_KEY))
+
+
 async def machine(vm: str) -> Machine:
-    info = parse_machine_readable(await vbox("showvminfo", vm, "--machinereadable"))
-    return machine_from_info(info, await extradata(vm, TEMPLATE_KEY), await extradata(vm, VM_KEY))
+    seen = _read_once.get()
+    if seen is None:
+        return await _read_machine(vm)
+    if vm not in seen:
+        seen[vm] = asyncio.ensure_future(_read_machine(vm))
+    found = await seen[vm]
+    for key in (found.name, found.uuid):
+        seen.setdefault(key, seen[vm])
+    return found
 
 
 async def start_vm(m: Machine) -> None:
@@ -261,13 +301,14 @@ async def stop_vm(m: Machine, how: str) -> None:
 
 async def machines() -> list[Machine]:
     """Every VM of this user; one that vanished meanwhile is left out."""
-    found = []
-    for name, uuid in parse_list(await vbox("list", "vms")):
+    async def one(uuid: str) -> Machine | None:
         try:
-            found.append(await machine(uuid))
+            return await machine(uuid)
         except VBoxError:
-            continue
-    return sorted(found, key=lambda m: m.name.lower())
+            return None
+
+    found = await asyncio.gather(*(one(uuid) for _, uuid in parse_list(await vbox("list", "vms"))))
+    return sorted((m for m in found if m is not None), key=lambda m: m.name.lower())
 
 
 async def disk_capacity_mb(path: str) -> tuple[int, str]:

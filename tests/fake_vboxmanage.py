@@ -31,7 +31,10 @@ state["calls"].append(sys.argv[1:])
 
 
 def save():
-    STATE.write_text(json.dumps(state, indent=1))
+    # whole or not at all: another call may be reading it at the same time
+    tmp = STATE.with_name(f"{STATE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, STATE)
 
 
 def find(ref: str) -> dict:
@@ -182,6 +185,9 @@ elif command == "sharedfolder":
         if not any(f["name"] == name for f in folders):
             fail(f"Could not find a shared folder named '{name}'")
         vm["shared_folders"] = [f for f in folders if f["name"] != name]
+elif command == "getextradata" and args[2] == "enumerate":
+    for key, value in find(args[1])["extradata"].items():
+        print(f"Key: {key}, Value: {value}")
 elif command == "getextradata":
     value = find(args[1])["extradata"].get(args[2])
     print("No value set!" if value is None else f"Value: {value}")

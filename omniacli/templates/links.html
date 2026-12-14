@@ -135,7 +135,7 @@ link through it; the URL is then <span class="mono">http://</span> as that serve
   for (const row of document.querySelectorAll("tr[data-ssh-for]")) {
     row.querySelector("[data-fetch]").onclick = async () => {
       const host = row.querySelector(".ssh-host").value.trim(), print = row.querySelector(".ssh-fingerprint");
-      print.textContent = "asking…";
+      OmniaLoading.show(print, "asking…");
       const data = await post("ssh/host-key", {host, port: Number(row.querySelector(".ssh-port").value) || 22});
       if (!data) { print.textContent = "not fetched"; return; }
       row.querySelector(".ssh-host-key").value = data.host_key;
@@ -162,7 +162,7 @@ link through it; the URL is then <span class="mono">http://</span> as that serve
       if (await post("delete", {name})) location.reload();
     };
     row.querySelector("[data-test]").onclick = async () => {
-      result.textContent = "Testing…"; result.className = "result muted";
+      result.className = "result"; OmniaLoading.show(result, "Testing…");
       const data = await post(encodeURIComponent(name) + "/test");
       if (!data) { result.textContent = ""; return; }
       result.className = "result " + (data.ok ? "ok" : "error");

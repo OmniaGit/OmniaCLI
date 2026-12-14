@@ -14,7 +14,7 @@ starts and stops, <strong>developer</strong> also pulls, updates and backs up, <
 these users. A user created here sees this workspace's servers only.</p>
 <div id="error" class="banner" hidden></div>
 <h2>Disk</h2>
-<div class="panel" style="margin-bottom: 16px"><div id="ws-disk"><span class="muted">Loading…</span></div></div>
+<div class="panel" style="margin-bottom: 16px"><div id="ws-disk"><span class="loading" role="status">Loading…</span></div></div>
 <h2>Instances</h2>
 <p class="muted">Each instance has a production and a test, made from a template, on the workspace's disk;
 a demo instance has its test only, whose database is made again from nothing at set times.
@@ -374,8 +374,7 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
     } catch (e) { OmniaDisk.message(box, "No answer.", true); return; }
     OmniaDisk.workspace(box, name, data);
   }
-  show();
-  setInterval(() => { if (!document.hidden) show(); }, 60000);
+  OmniaPoll.every(60000, show);
 })();
 </script>
 {{ repositories_script() }}

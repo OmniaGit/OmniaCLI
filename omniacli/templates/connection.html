@@ -37,7 +37,7 @@ A command waits on the relay until the producer takes it (10 minutes at most), a
   </section>
   <section class="panel">
     <h3 class="chart-title">Disks</h3>
-    <div id="disks"><span class="muted">Waiting for the first report…</span></div>
+    <div id="disks"><span class="loading" role="status">Waiting for the first report…</span></div>
     <h3 class="chart-title" style="margin-top: 16px">Commands sent from here</h3>
     <div class="scroll"><table id="sent"><tr><th>When</th><th>Command</th><th>By</th><th>Answer</th></tr></table></div>
   </section>
@@ -179,9 +179,8 @@ A command waits on the relay until the producer takes it (10 minutes at most), a
                      {unit: "%", minMax: 10, format: fmt, tip: (p) => `${p.cpu}%`});
   }
   $("range").onchange = charts;
-  refresh(); charts();
-  setInterval(refresh, 5000);
-  setInterval(charts, 30000);
+  OmniaPoll.every(5000, refresh, {always: true});
+  OmniaPoll.every(30000, charts, {always: true});
 })();
 </script>
 {% endblock %}

@@ -95,7 +95,7 @@ of the main configuration). Of the two, the higher version is used; the instance
       {% for key in limits %}<label>{{ key }}</label>
       <input type="number" min="0" step="any" class="limit mono" data-limit="{{ key }}" placeholder="no limit" aria-label="{{ key }}">{% endfor %}
       <label>Room on the real disk</label>
-      <div><div class="real-disk"></div><span class="space muted">reading the room of the disks…</span><br>
+      <div><div class="real-disk"></div><span class="space loading" role="status">reading the room of the disks…</span><br>
         <label><input type="checkbox" class="force-disk"> force: promise more than the disk has room for
         (the disk must still fit in what is free now)</label></div>
       <label>Servers, one per line</label>

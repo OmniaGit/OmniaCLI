@@ -265,7 +265,7 @@
     {% if can_act %}
     <details class="backups" style="margin-top: 12px" data-url="{{ prefix }}/api/servers/{{ server.name }}/{{ inst.role }}/backups{{ '?dumps=1' if inst.plugin.restores_sql }}">
       <summary>Backups</summary>
-      <div class="backup-list muted">Loading…</div>
+      <div class="backup-list"><span class="loading" role="status">Loading…</span></div>
     </details>
     {% endif %}
 
@@ -382,9 +382,8 @@
     const all = Object.values(series).flat();
     if (all.length) since = Math.max(...all.map((p) => p.t));
   }
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-  window.addEventListener("resize", () => { since = 0; for (const k in series) delete series[k]; refresh(); });
+  const poll = OmniaPoll.every(5000, refresh);
+  window.addEventListener("resize", () => { since = 0; for (const k in series) delete series[k]; poll(); });
 
   // the backup list loads when it is opened
   const sizeText = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GiB"

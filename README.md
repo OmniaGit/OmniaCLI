@@ -730,6 +730,11 @@ Users page, and a CA file when its certificate is from the customer's own CA.
 - the Dashboard lists its live servers as `<link> › <server>`, with their
   load, and the filter finds them by link name too. A link that does not
   answer is shown as an error above the list;
+- a link that cannot be reached (a VPN off, a tunnel closed) is remembered:
+  the pages' reads of it are told so at once, not after the 10 s connect
+  timeout each (they would hold the browser's few connections to OmniaCLI,
+  and every click behind them), and OmniaCLI tries it again by itself 15 s
+  after each failure; actions on it are always tried;
 - its pages open here under `/links/<link>/`, with a bar saying which
   instance you are on: every action runs there, recorded as
   `manual: link <its name for you> (<your user>)`;

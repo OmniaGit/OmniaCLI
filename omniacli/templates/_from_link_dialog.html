@@ -79,7 +79,7 @@
     : b >= 1048576 ? (b / 1048576).toFixed(1) + " MiB" : Math.max(1, Math.round(b / 1024)) + " KiB";
 
   async function load() {
-    list.innerHTML = '<span class="muted">Loading the backups there…</span>';
+    OmniaLoading.show(list, "Loading the backups there…");
     let files;
     try {
       const resp = await fetch(`{{ prefix }}/links/${target.link}/api/servers/${target.server}/${target.role}/backups`,

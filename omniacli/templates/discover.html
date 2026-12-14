@@ -113,7 +113,7 @@ Nothing on the machine is changed.</p>
 
   document.getElementById("search").addEventListener("click", async (ev) => {
     const button = ev.currentTarget;
-    errorBox.hidden = true; button.disabled = true; status.textContent = "Searching…";
+    errorBox.hidden = true; button.disabled = true; OmniaLoading.show(status, "Searching…");
     const resp = await fetch(`${prefix}/api/servers/discover`).catch(() => null);
     const data = resp ? await resp.json().catch(() => ({})) : {};
     button.disabled = false; status.textContent = "";

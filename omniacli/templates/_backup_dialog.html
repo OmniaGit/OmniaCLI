@@ -95,7 +95,7 @@
     // the rows from the estimate: ticked as the rule above says
     const entry = lists[key];
     const state = form.querySelector(`[data-checklist-state="${CSS.escape(key)}"]`);
-    if (estimate === null) { state.textContent = "· reading the database…"; state.className = "muted"; return; }
+    if (estimate === null) { state.className = ""; OmniaLoading.show(state, "reading the database…"); return; }
     if (estimate.error) { state.textContent = "· " + estimate.error; state.className = "error"; return; }
     entry.rows = (estimate.lists || {})[key] || [];
     entry.loaded = true;

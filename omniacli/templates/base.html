@@ -34,6 +34,43 @@ window.OmniaLogin = window.OmniaLogin || (function () {
   };
   return {expired, isExpired};
 })();
+// the pages' refreshes: every few seconds while the page is seen, never two
+// of the same at once (a slow answer is not asked again behind itself, and
+// the browser's few connections to OmniaCLI stay free for the clicks)
+window.OmniaPoll = window.OmniaPoll || (function () {
+  // fn, run at most once at a time: a call while it runs is skipped
+  function guard(fn) {
+    let busy = false;
+    return async function (...args) {
+      if (busy) return;
+      busy = true;
+      try { await fn(...args); } catch (e) { /* the next round tries again */ } finally { busy = false; }
+    };
+  }
+  // fn now (unless now: false) and every ms; hidden pages wait (unless always)
+  function every(ms, fn, opts) {
+    opts = opts || {};
+    const run = guard(fn);
+    if (opts.now !== false) run();
+    setInterval(() => { if (opts.always || !document.hidden) run(); }, ms);
+    return run;
+  }
+  return {guard, every};
+})();
+// what is still on its way: the same moving mark everywhere (.loading in
+// the style; the macro loading() of _icons.html draws it in a template)
+window.OmniaLoading = window.OmniaLoading || (function () {
+  function make(text) {
+    const el = document.createElement("span");
+    el.className = "loading";
+    el.setAttribute("role", "status");
+    el.textContent = text || "Loading…";
+    return el;
+  }
+  // el shows only the mark, until its data replaces it
+  function show(el, text) { if (el) el.replaceChildren(make(text)); }
+  return {make, show};
+})();
 </script>
 <style>
 /* light: the OmniaSolutions colours (www.omniasolutions.website), with
@@ -156,6 +193,13 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .status.success { color: var(--ok); } .status.failed, .status.interrupted, .status.stopped, .error { color: var(--err); }
 .status.running, .status.queued { color: var(--warn); }
 .muted { color: var(--muted); }
+/* data on its way (OmniaLoading, the macro loading()): a turning ring before the text */
+.loading { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.loading::before { content: ""; width: .9em; height: .9em; flex: none; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--muted) 30%, transparent); border-top-color: var(--accent);
+  animation: loading-turn .8s linear infinite; }
+@keyframes loading-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .loading::before { animation-duration: 2.4s; } }
 pre.console { background: var(--code-bg); color: var(--code-text); padding: 12px;
   border-radius: var(--r); overflow: auto; white-space: pre-wrap; word-break: break-all;
   margin: 0; font-size: 12.5px; line-height: 1.4; }

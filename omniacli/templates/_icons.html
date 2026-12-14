@@ -46,3 +46,9 @@
   <line class="ground" x1="2" y1="39" x2="42" y2="39"/>
 </svg>
 {%- endmacro %}
+
+{# loading(text): data on its way, a turning ring before text (.loading of
+   base.html; OmniaLoading draws the same from a script) #}
+{% macro loading(text="Loading…") -%}
+<span class="loading" role="status">{{ text }}</span>
+{%- endmacro %}

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import ssl
+import time
 
 import httpx
 
@@ -17,6 +18,12 @@ from .config import LinkTarget
 CONNECT_TIMEOUT = 10.0
 READ_TIMEOUT = 60.0
 LIST_TIMEOUT = 5.0
+# a link that could not be reached: the pages' reads of it are told at once
+# (LinkClients.unreachable), and OmniaCLI tries it again by itself this long
+# after each failure
+DOWN_RETRY = 15.0
+# the clock of those waits (a test moves it)
+_now = time.monotonic
 
 
 class LinkClients:
@@ -26,6 +33,47 @@ class LinkClients:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.transport = transport
         self._clients: dict[str, tuple[LinkTarget, str, httpx.AsyncClient]] = {}
+        # {link name: (retry after, monotonic; why; since, wall clock)}
+        self._down: dict[str, tuple[float, str, float]] = {}
+        self._probing: set[str] = set()
+
+    def unreachable(self, link: LinkTarget) -> str | None:
+        """Why the pages' reads of the link fail at once: it could not be
+        reached a moment ago. None: try it. Once its wait is over, OmniaCLI
+        tries it again by itself (probe), and the reads keep failing at once
+        until that finds it: no page waits for a link that is down."""
+        down = self._down.get(link.name)
+        if down is None:
+            return None
+        retry, why, since = down
+        if _now() >= retry and link.name not in self._probing:
+            self._probing.add(link.name)
+            asyncio.get_running_loop().create_task(self._probe(link))
+        return f"{why} (not reachable since {time.strftime('%H:%M:%S', time.localtime(since))}, tried again by itself)"
+
+    async def _probe(self, link: LinkTarget) -> None:
+        """Try a link that was down: any answer makes it reachable again."""
+        try:
+            await self.client(link).get("/favicon.ico", timeout=CONNECT_TIMEOUT)
+        except httpx.HTTPError as exc:
+            if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                self.answered(link, exc)
+            else:
+                self.answered(link)
+        else:
+            self.answered(link)
+        finally:
+            self._probing.discard(link.name)
+
+    def answered(self, link: LinkTarget, exc: BaseException | None = None) -> None:
+        """What a read of the link found: a connection that failed (exc a
+        connect error or its timeout) marks it unreachable, anything else
+        reachable."""
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            since = self._down.get(link.name, (0.0, "", time.time()))[2]
+            self._down[link.name] = (_now() + DOWN_RETRY, describe_error(exc), since)
+        else:
+            self._down.pop(link.name, None)
 
     def client(self, link: LinkTarget) -> httpx.AsyncClient:
         known = self._clients.get(link.name)
@@ -34,6 +82,8 @@ class LinkClients:
             return known[2]
         if known:
             asyncio.get_running_loop().create_task(known[2].aclose())
+        # changed (another address, a new tunnel port): tried at once
+        self._down.pop(link.name, None)
         verify: ssl.SSLContext | bool = True
         if link.ca_file:
             verify = ssl.create_default_context(cafile=link.ca_file)

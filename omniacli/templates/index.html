@@ -25,14 +25,14 @@
       <div class="tile"><div class="tile-label">Received</div><div class="tile-value" data-tile="rx">–</div></div>
       <div class="tile"><div class="tile-label">Sent</div><div class="tile-value" data-tile="tx">–</div></div>
     </div>
-    <p class="muted machine-state" style="margin: 6px 0 0"></p>
+    <p class="muted machine-state" style="margin: 6px 0 0"><span class="loading" role="status">Loading…</span></p>
     <h3 class="chart-title">CPU, % of all <span class="cores">?</span></h3>
     <div class="chart-box"><svg class="chart" data-chart="cpu" role="img" aria-label="CPU of this machine over the last hour"></svg><div class="chart-tip" hidden></div></div>
     <div class="chart-legend" data-legend="cpu"></div>
     <h3 class="chart-title">Network, per second <span class="muted" style="font-weight: 400"><span class="key s1"></span>received<span class="key s2"></span>sent</span></h3>
     <div class="chart-box"><svg class="chart" data-chart="net" role="img" aria-label="Network traffic of this machine over the last hour"></svg><div class="chart-tip" hidden></div></div>
     <h3 class="chart-title">Disks, free space</h3>
-    <div class="disk-list"><span class="muted">Loading…</span></div>
+    <div class="disk-list"><span class="loading" role="status">Loading…</span></div>
   </section>
 </div>
   </div>
@@ -132,7 +132,7 @@
     <h3 class="chart-title">Network, per second <span class="muted" style="font-weight: 400"><span class="key s1"></span>received<span class="key s2"></span>sent</span></h3>
     <div class="chart-box"><svg class="chart" data-chart="net" role="img" aria-label="Network traffic of workspace {{ name }} over the last hour"></svg><div class="chart-tip" hidden></div></div>
     <h3 class="chart-title">Disk</h3>
-    <div class="ws-disk"><span class="muted">Loading…</span></div>
+    <div class="ws-disk"><span class="loading" role="status">Loading…</span></div>
   </section>
   {% endfor %}
 </div>
@@ -213,8 +213,7 @@
       }
     } catch (e) { /* the next round tries again */ }
   }
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+  OmniaPoll.every(5000, refresh);
 })();
 </script>
 {% endif %}
@@ -243,9 +242,7 @@
       }
     } catch (e) { /* next round */ }
   }
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-  window.addEventListener("omniacli:servers", refresh);
+  window.addEventListener("omniacli:servers", OmniaPoll.every(5000, refresh));
 })();
 </script>
 <script>
@@ -410,8 +407,13 @@
   }
 
   const sources = () => [...new Set([""].concat([...document.querySelectorAll("#linked .machine-row")].map((r) => r.dataset.link)))];
-  const round = () => sources().forEach((link) => check(link));
-  setInterval(() => { if (!document.hidden) round(); }, 5000);
+  // each source on its own: a slow one does not hold the others
+  const checks = new Map();
+  const round = () => sources().forEach((link) => {
+    if (!checks.has(link)) checks.set(link, OmniaPoll.guard(() => check(link)));
+    checks.get(link)();
+  });
+  OmniaPoll.every(5000, round, {now: false});
   window.addEventListener("omniacli:servers", round);
 })();
 </script>
@@ -430,7 +432,7 @@
     let data;
     try {
       const resp = await fetch(`${base}/api/metrics?machine_only=1&since=${from}`);
-      if (!resp.ok) { state.textContent = "No answer: HTTP " + resp.status; return; }
+      if (!resp.ok) { state.textContent = (await resp.json().catch(() => ({}))).error || "No answer: HTTP " + resp.status; return; }
       data = await resp.json();
     } catch (e) { state.textContent = "No answer."; return; }
     if (!data.machine) { state.textContent = "Not available: that OmniaCLI is older."; return; }
@@ -467,10 +469,9 @@
     // the folded section's row: the last 15 minutes (_load.html)
     if (!link) OmniaLoad.machine(document.querySelector('.machine-top .machine-row'), points, data.cores);
   }
-  const refresh = () => panels.forEach((p) => show(p));
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-  window.addEventListener("resize", () => panels.forEach((p) => { series.set(p, []); since.set(p, 0); show(p); }));
+  // each panel on its own: a slow link does not hold the others
+  const polls = new Map(panels.map((p) => [p, OmniaPoll.every(5000, () => show(p))]));
+  window.addEventListener("resize", () => panels.forEach((p) => { series.set(p, []); since.set(p, 0); polls.get(p)(); }));
 })();
 </script>
 <script>
@@ -495,9 +496,7 @@
       list.appendChild(item);
     }
   }
-  const refresh = () => document.querySelectorAll(".machine-panel").forEach((p) => show(p));
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+  document.querySelectorAll(".machine-panel").forEach((p) => OmniaPoll.every(60000, () => show(p)));
 })();
 </script>
 <script>
@@ -576,9 +575,8 @@
     const box = panel.querySelector(".ws-disk");
     OmniaDisk.workspace(box, name, data);
   }
-  const refresh = () => { const disk = rounds++ % 12 === 0; panels.forEach((p) => show(p, disk)); };
-  refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+  const shows = new Map(panels.map((p) => [p, OmniaPoll.guard((disk) => show(p, disk))]));
+  OmniaPoll.every(5000, () => { const disk = rounds++ % 12 === 0; panels.forEach((p) => shows.get(p)(disk)); });
   window.addEventListener("resize", () => panels.forEach((p) => { series.set(p, []); since.set(p, 0); show(p, false); }));
 })();
 </script>

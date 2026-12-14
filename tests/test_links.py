@@ -275,3 +275,61 @@ async def test_an_error_a_browser_opens_is_a_page(mine):
     # a form's button with no fields: a page too
     resp = await mine.post("/servers/srv/test/pull", headers=as_user("viewer", post=True))
     assert resp.headers["content-type"].startswith("text/html") and resp.status_code >= 400
+
+
+async def test_an_unreachable_link_answers_the_pages_at_once(mine, monkeypatch):
+    """A link that could not be reached: the pages' reads of it are told at
+    once for a while (not after the connect timeout each), one read tries it
+    again when the wait is over, and actions are always tried."""
+    from omniacli import links as links_module
+    clock = [1000.0]
+    monkeypatch.setattr(links_module, "_now", lambda: clock[0])
+    tries = lambda: len([r for r in mine.network.requests if r.url.host == "down.test"])
+    headers = {"Authorization": basic("admin")}
+    resp = await mine.get("/links/down/api/metrics", headers=headers)
+    assert resp.status_code == 502 and "connection refused" in resp.json()["error"] and tries() == 1
+    for path in ("/links/down/api/metrics", "/links/down/api/jobs"):
+        resp = await mine.get(path, headers=headers)
+        assert resp.status_code == 502 and "not reachable since" in resp.json()["error"]
+    assert tries() == 1
+    # the Tunnels page's list of the links' servers too
+    assert (await mine.get("/tunnels", headers=as_user("admin"))).status_code == 200 and tries() == 1
+    # an action is tried all the same
+    resp = await mine.post("/links/down/api/anything", headers={**headers, "Origin": f"http://{HOST}"})
+    assert resp.status_code == 502 and tries() == 2
+    # the wait over: OmniaCLI tries it by itself, the reads are still told at once
+    clock[0] += links_module.DOWN_RETRY
+    resp = await mine.get("/links/down/api/metrics", headers=headers)
+    assert resp.status_code == 502 and "not reachable since" in resp.json()["error"]
+    for _ in range(50):
+        if tries() == 3:
+            break
+        await asyncio.sleep(0.01)
+    assert tries() == 3 and mine.network.requests[-1].url.path == "/favicon.ico"
+    await asyncio.sleep(0.05)
+    assert (await mine.get("/links/down/api/metrics", headers=headers)).status_code == 502 and tries() == 3
+    # it answers again: the next probe finds it, and the reads go through
+    clients = mine.app.state.link_clients
+    down = mine.app.state.settings.link_targets["down"]
+    real = mine.network.handle_async_request
+
+    async def up(request):
+        mine.network.requests.append(request)
+        if request.url.host == "down.test":
+            return httpx.Response(200, headers={"content-type": "application/json"}, stream=httpx.ByteStream(b"{}"))
+        return await real(request)
+    mine.network.handle_async_request = up
+    clock[0] += links_module.DOWN_RETRY
+    assert clients.unreachable(down) is not None
+    for _ in range(50):
+        if clients.unreachable(down) is None:
+            break
+        await asyncio.sleep(0.01)
+    assert clients.unreachable(down) is None
+    assert (await mine.get("/links/down/api/metrics", headers=headers)).status_code == 200
+    mine.network.handle_async_request = real
+    # reachable again (its address changed): tried at once, and remembered as reachable
+    mine.network.requests.clear()
+    ok = mine.app.state.settings.link_targets["cliente"]
+    assert (await mine.get("/links/cliente/api/servers", headers=headers)).status_code == 200
+    assert mine.app.state.link_clients.unreachable(ok) is None
