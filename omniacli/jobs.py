@@ -55,6 +55,11 @@ class Job:
     # server before or after (an instance created or removed): its users see
     # the job by it
     workspace: str = ""
+    # what kind of job it is (KINDS; "" a job of servers and instances)
+    kind: str = ""
+    # the virtual machines it ran on or used (a build: the one that built,
+    # those that installed)
+    machines: list[str] = field(default_factory=list)
 
     def log(self, text: str) -> None:
         stamp = datetime.datetime.now().strftime("%H:%M:%S")
@@ -63,8 +68,17 @@ class Job:
 
     @property
     def servers(self) -> list[str]:
-        """The servers of the instances (server/role) the job ran on."""
+        """The servers of the instances (server/role) the job ran on; none
+        for a job of machines, builds or shared spaces (its keys are theirs)."""
+        if self.kind in KINDS:
+            return []
         return list(dict.fromkeys(key.split("/", 1)[0] for key in self.instances))
+
+    @property
+    def on_machines(self) -> list[str]:
+        """The machines it ran on: machines, or for a job saved before they
+        were kept, the machine of its key vm/<name>."""
+        return self.machines or [key[3:] for key in self.instances if key.startswith("vm/")]
 
     @property
     def finished_flag(self) -> bool:
@@ -93,11 +107,20 @@ def duration_text(seconds: float) -> str:
     return f"{seconds} s"
 
 
-def filter_jobs(jobs: list[Job], server: str = "", query: str = "") -> list[Job]:
-    """The jobs of a server and containing every word of query (title,
-    started by, error, server/role), case insensitive."""
+# the kinds of job, and what the Jobs page calls them
+KINDS = {"build": "Build", "install": "Install", "machine": "Virtual machine", "share": "Shared space"}
+
+
+def filter_jobs(jobs: list[Job], server: str = "", query: str = "", machine: str = "",
+                kind: str = "") -> list[Job]:
+    """The jobs of a server, of a machine, of a kind, and containing every
+    word of query (title, started by, error, server/role), case insensitive."""
     if server:
         jobs = [j for j in jobs if server in j.servers]
+    if machine:
+        jobs = [j for j in jobs if machine in j.on_machines]
+    if kind:
+        jobs = [j for j in jobs if j.kind == kind]
     words = query.lower().split()
     if words:
         def text(job):
@@ -138,9 +161,10 @@ class JobManager:
         path = self.jobs_dir / f"{job.id}.json"
         tmp = path.with_suffix(".tmp")
         data = asdict(job)
-        if not data["workspace"]:
-            # the file as before: an older OmniaCLI still reads it
-            del data["workspace"]
+        for key in ("workspace", "kind", "machines"):
+            if not data[key]:
+                # the file as before: an older OmniaCLI still reads it
+                del data[key]
         tmp.write_text(json.dumps(data), encoding="utf-8")
         tmp.replace(path)
 
@@ -167,6 +191,8 @@ class JobManager:
         source: str,
         action: Callable[[Job], Awaitable[None]],
         workspace: str = "",
+        kind: str = "",
+        machines: list[str] | None = None,
     ) -> Job:
         job = Job(
             id=datetime.datetime.now().strftime("%Y%m%d-%H%M%S-")
@@ -175,6 +201,8 @@ class JobManager:
             instances=sorted(instances),
             source=source,
             workspace=workspace,
+            kind=kind,
+            machines=list(dict.fromkeys(machines or [])),
         )
         self.jobs[job.id] = job
         while len(self.jobs) > self.keep:

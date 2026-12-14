@@ -37,6 +37,7 @@ leaves the VM as it is.</p>
         {% if not m.error %}{{ power_buttons(m.state, m.can_poweroff) }}{% endif %}
         {% if not m.error and m.can_run %}{% for c in m.commands %}<button type="button" data-run="{{ c.name }}" title="{{ c.script }} {{ c.args }}">{{ c.label or c.name }}</button>{% endfor %}
         <button type="button" data-script title="Run a program or script of the machine once, by its path">Run script…</button>{% endif %}
+        <a class="button" href="{{ prefix }}/jobs?machine={{ m.name | urlencode }}" title="The jobs of this machine: its commands, the builds that used it, the installs on it">Jobs</a>
         <button type="button" data-edit>Change</button>
         <button type="button" data-delete title="Take it off OmniaCLI's list: the VM itself is not touched">Remove</button>
       </div><span class="result muted"></span></td>
@@ -493,6 +494,10 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
       if (await post(`${url}/delete`)) location.reload();
     };
   }
+  // ?change=<machine>: its form at once (the build wizard's "set its account")
+  const change = new URLSearchParams(location.search).get("change");
+  const changed = change && document.querySelector(`tr[data-machine="${CSS.escape(change)}"] [data-edit]`);
+  if (changed) changed.click();
 })();
 </script>
 {% if vbox %}

@@ -8,10 +8,55 @@
     <option value="">All servers</option>
     {% for name in servers %}<option value="{{ name }}" {% if name == server %}selected{% endif %}>{{ name }}</option>{% endfor %}
   </select>
+  {% if machines or machine %}<select name="machine" aria-label="Virtual machine" onchange="this.form.submit()">
+    <option value="">All machines</option>
+    {% for name in machines %}<option value="{{ name }}" {% if name == machine %}selected{% endif %}>{{ name }}</option>{% endfor %}
+    {% if machine and machine not in machines %}<option value="{{ machine }}" selected>{{ machine }}</option>{% endif %}
+  </select>{% endif %}
+  <select name="kind" aria-label="Kind" onchange="this.form.submit()">
+    <option value="">All kinds</option>
+    {% for key, label in kinds.items() %}<option value="{{ key }}" {% if key == kind %}selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
   <input type="search" name="q" value="{{ q }}" placeholder="Search title, user, error…" aria-label="Search">
   <button>Search</button>
-  {% if server or q %}<a class="button" href="{{ prefix }}/jobs">Clear</a>{% endif %}
+  {% if server or q or machine or kind %}<a class="button" href="{{ prefix }}/jobs">Clear</a>{% endif %}
 </form>
+{% if defined is not none %}
+{% from "_icons.html" import runner %}
+<h2>Defined jobs</h2>
+<p class="muted">Jobs kept to run again whenever wanted: a build builds a program on a free build machine, then the test machines install it. Kept in <span class="mono">{{ builds_file }}</span>.</p>
+<div class="actions"><button type="button" id="new-job">New job…</button></div>
+{% if defined_error %}<p class="error">{{ defined_error }}</p>{% endif %}
+<div class="panel"><div class="scroll">
+<table>
+  <tr><th>Job</th><th>Kind</th><th>Built on</th><th>Installed on</th><th>Last run</th><th></th></tr>
+  {% for b in defined %}
+  <tr data-build="{{ b.name }}" data-values='{{ b | tojson }}'>
+    <td><strong>{{ b.label or b.name }}</strong>{% if b.label %}<br><span class="muted mono">{{ b.name }}</span>{% endif %}
+      {% for problem in b.problems %}<br><span class="error">{{ problem }}</span>{% endfor %}</td>
+    <td>Build</td>
+    <td>{% for m in b.build_on %}<a href="{{ prefix }}/jobs?machine={{ m | urlencode }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td>
+    <td>{% for m in b.install_on or [] %}<a href="{{ prefix }}/jobs?machine={{ m | urlencode }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">—</span>{% endfor %}</td>
+    <td>{% if b.job %}<a href="{{ prefix }}/jobs/{{ b.job }}" class="status running">{{ runner("mini") }}running</a>
+      {% elif b.last %}<a href="{{ prefix }}/jobs/{{ b.last.id }}" class="status {{ b.last.status }}">{{ b.last.status }}</a> <span class="muted mono">{{ b.last.finished or "" }}</span>
+        {% if b.last.machine %}<br><span class="muted">built on {{ b.last.machine }}</span>{% endif %}
+        {% for m, r in b.last.installs.items() %}<br>{{ m }}: {% if r == "ok" %}<span class="status success">OK</span>{% else %}<span class="error">{{ r }}</span>{% endif %}{% endfor %}
+        {% if b.last.error and not b.last.installs %}<br><span class="error">{{ b.last.error }}</span>{% endif %}
+      {% else %}<span class="muted">never run</span>{% endif %}</td>
+    <td><div class="actions" style="margin: 0">
+      <button type="button" data-build-run {% if b.job %}disabled title="It is running"{% endif %}>Run</button>
+      <button type="button" data-build-edit>Change</button>
+      <button type="button" data-build-delete {% if b.job %}disabled title="It is running"{% endif %}>Delete</button>
+    </div><span class="error" data-build-error hidden></span></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6" class="muted">{% if machine or kind %}No job defined matches.{% else %}No job defined yet: <strong>New job…</strong> defines a build.{% endif %}</td></tr>
+  {% endfor %}
+</table>
+</div></div>
+{% include "_build_wizard.html" %}
+<h2>Runs</h2>
+{% endif %}
 <p class="muted">{{ total }} job{{ "" if total == 1 else "s" }}{% if total > jobs | length %}, the last {{ jobs | length }} shown{% endif %}.</p>
 <div class="panel">{% include "_jobs_table.html" %}</div>
 {% endblock %}

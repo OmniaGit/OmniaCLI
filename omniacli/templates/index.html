@@ -323,8 +323,12 @@
     const a = text("a", "", job.title); a.href = "{{ prefix }}/jobs/" + job.id;
     tr.insertCell().appendChild(a);
     const servers = tr.insertCell();
-    job.servers.forEach((name, i) => {
-      const link = text("a", "", name); link.href = "{{ prefix }}/jobs?server=" + encodeURIComponent(name);
+    // as _jobs_table.html: the servers, then the virtual machines
+    const where = [...job.servers.map((name) => [name, "server", name]),
+                   ...(job.machines || []).map((name) => [name, "machine", "the virtual machine " + name])];
+    where.forEach(([name, by, what], i) => {
+      const link = text("a", "", name); link.href = "{{ prefix }}/jobs?" + by + "=" + encodeURIComponent(name);
+      link.title = "Jobs of " + what;
       if (i) servers.appendChild(document.createTextNode(", "));
       servers.appendChild(link);
     });

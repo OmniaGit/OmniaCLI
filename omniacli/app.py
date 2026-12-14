@@ -97,7 +97,7 @@ from .config import (
 )
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
-from .jobs import QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
+from .jobs import KINDS, QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
                          VmHost, VmShare, VmState, restore_fetched)
 from .pullcrypto import new_key
@@ -1913,17 +1913,36 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return JSONResponse({"error": f"Cannot read {own_log_file}: {exc.strerror}"}, status_code=404)
 
     @app.get("/jobs")
-    async def job_list(request: Request, server: str = "", q: str = ""):
-        """Every job kept, filtered by server and by text (title, started
-        by, error, server)."""
+    async def job_list(request: Request, server: str = "", q: str = "", machine: str = "", kind: str = ""):
+        """Every job kept, filtered by server, machine, kind and by text
+        (title, started by, error, server)."""
         me = request.state.user
         found = visible_jobs(me, jobs.recent(len(jobs.jobs)))
         shown = visible_servers(me)
         names = sorted((set(settings.servers) if shown is None else shown) | {n for j in found for n in j.servers})
-        found = filter_jobs(found, server, q)
+        machines = sorted({m for j in found for m in j.on_machines}, key=str.lower)
+        found = filter_jobs(found, server, q, machine, kind)
+        # the jobs defined (builds): an admin's
+        defined, defined_error = None, ""
+        if me.role == "admin" and not me.scoped:
+            try:
+                defined = build_rows()
+            except HTTPException as exc:
+                defined, defined_error = [], str(exc.detail)
+            if machine:
+                defined = [b for b in defined
+                           if machine in b["build_on"] + b.get("install_on", [])]
+            if kind and kind != "build":
+                defined = []
+            try:
+                machines = sorted(set(machines) | set(virtual_machines()), key=str.lower)
+            except HTTPException:
+                pass
         return _TEMPLATES.TemplateResponse(
             request, "jobs.html",
-            {"jobs": found[:200], "total": len(found), "servers": names, "server": server, "q": q},
+            {"jobs": found[:200], "total": len(found), "servers": names, "server": server, "q": q,
+             "machines": machines, "machine": machine, "kinds": KINDS, "kind": kind,
+             "defined": defined, "defined_error": defined_error, "builds_file": settings.builds_file},
         )
 
     @app.get("/jobs/{job_id}")
@@ -1955,7 +1974,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         running = visible_jobs(me, [j for j in jobs.jobs.values() if j.status == "running"])
         return {
             "jobs": [{"id": j.id, "title": j.title, "status": j.status, "instances": j.instances,
-                      "servers": j.servers, "source": j.source, "created": j.created,
+                      "servers": j.servers, "kind": j.kind, "machines": j.on_machines, "source": j.source, "created": j.created,
                       "finished": j.finished, "duration": j.duration, "error": j.error} for j in found],
             "busy": sorted({key for j in running for key in j.instances}),
         }
@@ -3940,6 +3959,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except ConfigError as exc:
             raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
 
+    async def machine_account(vm: "virtualmachines.VirtualMachine", vm_type) -> str:
+        """The account its commands run as, "" when none is saved (or its
+        type uses none)."""
+        if not vm_type.uses_credentials:
+            return ""
+        try:
+            saved = vm_host.credentials(await vm_type.credentials_key(vm))
+        except JobFailed:
+            saved = None
+        return (saved or {}).get("user", "") if (saved or {}).get("password") else ""
+
     async def vm_row(vm: "virtualmachines.VirtualMachine") -> dict:
         """A machine as its row shows it: its state read now."""
         vm_type = vm_types().get(vm.type)
@@ -3963,12 +3993,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return row
         why = vm_type.available()
         row["describe"] = vm_type.describe(vm)
-        if vm_type.uses_credentials and not why:
-            try:
-                saved = vm_host.credentials(await vm_type.credentials_key(vm))
-            except JobFailed:
-                saved = None
-            row["account"] = (saved or {}).get("user", "") if (saved or {}).get("password") else ""
+        if not why:
+            row["account"] = await machine_account(vm, vm_type)
         if why:
             row.update(state="unknown", detail=why)
             return row
@@ -4545,7 +4571,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 + (" ..." if len(summary.errors) > 3 else ""))
         where = f" ({under})" if under else ""
         return jobs.submit(f"Sync the shared space {name}{where} with {link.name}",
-                           [f"share/{name}", f"link/{link.name}/share/{name}"], source, action)
+                           [f"share/{name}", f"link/{link.name}/share/{name}"], source, action, kind="share")
 
     @app.post("/api/vm-shares/{name}/sync")
     async def vm_share_sync(name: str, link: str = "", path: str = "", me: Principal = Depends(admin)):
@@ -4670,7 +4696,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     await now_type.shutdown(job, now_vm, vm_host)
                 started_for_commands.discard(key)
             jobs.submit(f"Shut down {name}: no command for {_VM_IDLE_SHUTDOWN // 60} minutes",
-                        keys, "idle machine", action)
+                        keys, "idle machine", action, kind="machine", machines=[name])
         idle_timers[key] = (asyncio.get_running_loop().create_task(later()), time.time() + _VM_IDLE_SHUTDOWN)
 
     class _VmHost(VmHost):
@@ -4893,7 +4919,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 async def on_backup(job):
                     await run_on_backup(job, vm, command, user, why, holds=not vm.backup.link)
 
-                return jobs.submit(f"{label} on {vm.backup} (backup of {name})", keys, source, on_backup)
+                return jobs.submit(f"{label} on {vm.backup} (backup of {name})", keys, source, on_backup,
+                                   kind="machine", machines=[name] + ([] if vm.backup.link else [vm.backup.vm]))
         if vm.error:
             raise virtualmachines.MachineRefused(f"{name}: {vm.error}")
         vm_type = vm_types()[vm.type]
@@ -4950,7 +4977,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     await getattr(vm_type, what)(job, vm)
         else:
             raise virtualmachines.MachineRefused(f"No action {what}", status.HTTP_404_NOT_FOUND)
-        step = jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, action)
+        step = jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, action, kind="machine",
+                           machines=[name])
         if build:
             build_steps.setdefault(build, []).append(step.id)
         return step
@@ -5037,6 +5065,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 else:
                     build_holding[vm.key] = job.id
                     cancel_idle(vm.key)
+                    # the machines it uses: this one, then those that install
+                    job.machines = list(dict.fromkeys([vm.name, *(r.vm for r in build.install_on if not r.link)]))
                     job.log(f"--- {vm.name} builds it")
                     return vm
             if not busy:
@@ -5129,7 +5159,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await install_on_machine(install_job, build, vm, vm_type, installers)
 
             started[label] = jobs.submit(f"Install {build.label or build.name} on {vm.name}",
-                                         machine_keys(vm, vm_type), f"build: {job.id}", install)
+                                         machine_keys(vm, vm_type), f"build: {job.id}", install,
+                                         kind="install", machines=[vm.name])
             job.log(f"--- {label}: the job {started[label].id}")
         try:
             while any(not j.finished_flag for j in started.values()):
@@ -5166,12 +5197,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def build_job(build: "builds.Build", source: str) -> Job:
         return jobs.submit(f"Build {build.label or build.name}", [build.key], source,
-                           lambda job: run_build(job, build))
+                           lambda job: run_build(job, build), kind="build")
 
-    @app.get("/api/builds", dependencies=[Depends(admin)])
-    async def builds_list():
-        """The builds defined, with what is wrong in the machines they name,
-        and the build job of each that runs now."""
+    def build_rows() -> list[dict]:
+        """The builds defined, as the Jobs page and omniacli build list show
+        them: their definition, what is wrong in the machines they name, the
+        build job of each that runs now and its last one."""
         defined = defined_builds()
         try:
             vms = virtual_machines()
@@ -5181,10 +5212,100 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         out = []
         for name, build in sorted(defined.items(), key=lambda kv: kv[0].lower()):
             running = jobs.running_on(build.key)
+            last = next((j for j in reversed(jobs.jobs.values())
+                         if j.kind == "build" and j.instances == [build.key]), None)
             out.append({"name": name, **builds.to_dict(build),
                         "problems": [p.split(": ", 1)[1] for p in problems if p.startswith(f"{name}: ")],
-                        "job": running.id if running else None})
-        return {"builds": out}
+                        "job": running.id if running else None,
+                        "last": {"id": last.id, "status": last.status, "finished": last.finished,
+                                 "error": last.error, "machine": (last.result or {}).get("machine", ""),
+                                 "installs": (last.result or {}).get("installs", {})} if last else None})
+        return out
+
+    @app.get("/api/builds", dependencies=[Depends(admin)])
+    async def builds_list():
+        """The builds defined (build_rows)."""
+        return {"builds": build_rows()}
+
+    @app.get("/api/builds/machines", dependencies=[Depends(admin)])
+    async def build_machines():
+        """The machines of this OmniaCLI a build may name, for the build
+        wizard: role, whether its commands can run (an account saved), and
+        the links whose machines it may name too."""
+        out = []
+        types = vm_types()
+        for vm in sorted(virtual_machines().values(), key=lambda v: v.name.lower()):
+            vm_type = types.get(vm.type) if not vm.error else None
+            why = vm.error or (f"no type {vm.type}" if vm_type is None else vm_type.available() or
+                               ("" if vm_type.can_run_commands else f"a machine of type {vm.type} runs no commands"))
+            account = await machine_account(vm, vm_type) if not why else ""
+            if not why and vm_type.uses_credentials and not account:
+                why = "no account saved: its commands cannot run"
+            out.append({"name": vm.name, "label": vm.label, "role": vm.role, "account": account, "why": why})
+        return {"machines": out, "links": sorted(settings.link_targets)}
+
+    builds_lock = asyncio.Lock()
+
+    @app.post("/api/builds/save", dependencies=[Depends(admin)])
+    async def build_save(payload: dict = Body(...)):
+        """Add a build, or change one (original: its name before). A machine
+        of this OmniaCLI it names that has no role gets the role it has
+        there (build_on: build, install_on: test)."""
+        original = str(payload.get("original") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        data = {k: payload[k] for k in builds.KEYS if payload.get(k) not in (None, "", [], {})}
+        try:
+            build = builds.parse_build(name, data)
+        except ConfigError as exc:
+            return refuse(str(exc))
+        async with builds_lock:
+            defined = defined_builds()
+            if original and original not in defined:
+                return refuse(f"No build {original}", status.HTTP_404_NOT_FOUND)
+            if name != original and name in defined:
+                return refuse(f"A build named {name} already exists")
+            if original and (jobs.running_on(f"build/{original}") or jobs.is_busy(f"build/{original}")):
+                return refuse(f"The build {original} is running: change it when it ends")
+            defined.pop(original, None)
+            defined[name] = build
+            try:
+                await asyncio.to_thread(builds.save, settings.builds_file, defined)
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.builds_file}: {exc}", 500)
+        async with vms_lock:
+            vms = virtual_machines()
+            roles = [(r.vm, "build") for r in build.build_on] + [(r.vm, "test") for r in build.install_on
+                                                               if not r.link]
+            given = []
+            for vm_name, role in roles:
+                vm = vms.get(vm_name)
+                if vm is not None and not vm.role and not vm.error and vm_name not in given:
+                    vm.role = role
+                    given.append(vm_name)
+            if given:
+                try:
+                    await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
+                except OSError as exc:
+                    return refuse(f"Saved, but the roles not written to {settings.virtual_machines_file}: {exc}",
+                                  500)
+        row = next(r for r in build_rows() if r["name"] == name)
+        return {"ok": True, "problems": row["problems"], "roles_given": given}
+
+    @app.post("/api/builds/{name}/delete", dependencies=[Depends(admin)])
+    async def build_delete(name: str):
+        """Take a build off the definitions (its jobs stay in the list)."""
+        async with builds_lock:
+            defined = defined_builds()
+            if name not in defined:
+                return refuse(f"No build {name}", status.HTTP_404_NOT_FOUND)
+            if jobs.is_busy(f"build/{name}"):
+                return refuse(f"The build {name} is running: delete it when it ends")
+            del defined[name]
+            try:
+                await asyncio.to_thread(builds.save, settings.builds_file, defined)
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.builds_file}: {exc}", 500)
+        return {"ok": True}
 
     @app.post("/api/builds/{name}/run")
     async def build_run(name: str, me: Principal = Depends(admin)):

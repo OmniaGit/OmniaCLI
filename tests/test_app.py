@@ -853,7 +853,8 @@ async def test_dashboard_follows_jobs(client, env):
     data = (await client.get("/api/jobs?limit=5", headers={"Authorization": AUTH})).json()
     job = data["jobs"][0]
     assert job["id"] == job_id and job["status"] == "success" and job["servers"] == ["srv"]
-    assert set(job) == {"id", "title", "status", "instances", "servers", "source", "created", "finished", "duration", "error"}
+    assert set(job) == {"id", "title", "status", "instances", "servers", "kind", "machines", "source", "created",
+                        "finished", "duration", "error"}
     assert data["busy"] == []
     page = (await client.get("/", headers={"Authorization": AUTH})).text
     # each job row names its servers, each server row its server: the
@@ -1061,7 +1062,7 @@ async def test_jobs_server_column_and_filter(client, env):
     await wait_job(client, other.id)
 
     page = (await get("/jobs")).text
-    assert "<th>Server</th>" in page and 'href="/jobs?server=srv"' in page and "3 jobs" in page
+    assert "<th>Server / machine</th>" in page and 'href="/jobs?server=srv"' in page and "3 jobs" in page
     assert '<option value="other"' in page  # a server only the jobs know
     page = (await get("/jobs?server=srv")).text
     assert "2 jobs" in page and other.id not in page and all(i in page for i in ids)

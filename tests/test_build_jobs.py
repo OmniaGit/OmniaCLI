@@ -125,6 +125,21 @@ async def test_a_build_takes_its_machine_and_lets_it_go(client, fake_vbox, tmp_p
     assert "closing what runs" in install_log and "one installed" in install_log and "smoke test passed" in install_log
     assert (tmp_path / "hooks").read_text().split() == ["before", "after"]
     assert data["result"]["machine"] == "builder"
+    # the jobs, by machine and by kind
+    listed = {j["id"]: j for j in (await client.get("/api/jobs", headers=auth())).json()["jobs"]}
+    assert listed[job]["kind"] == "build" and listed[job]["machines"] == ["builder", "tester"]
+    assert listed[job]["servers"] == []
+    assert listed[install_job["id"]]["kind"] == "install" and listed[install_job["id"]]["machines"] == ["tester"]
+    page = (await client.get("/jobs?machine=tester", headers=auth())).text
+    assert f'data-job="{job}"' in page and f'data-job="{install_job["id"]}"' in page
+    assert f'data-job="{step["id"]}"' not in page
+    page = (await client.get("/jobs?machine=builder&kind=machine", headers=auth())).text
+    assert f'data-job="{step["id"]}"' in page and f'data-job="{job}"' not in page
+    assert '<a href="/jobs?machine=builder" title="Jobs of the virtual machine builder">builder</a>' in page
+    vms_page = (await client.get("/vms", headers=auth())).text
+    assert 'href="/jobs?machine=builder"' in vms_page
+    saved = json.loads((client.settings.jobs_dir / f"{job}.json").read_text())
+    assert saved["kind"] == "build" and saved["machines"] == ["builder", "tester"]
     # its token is no more
     assert (await client.get("/api/virtual-machines", headers=token)).status_code == 401
 
@@ -238,3 +253,71 @@ async def test_an_install_that_fails_fails_the_build(client, fake_vbox, tmp_path
     # only what this build wrote: two.exe of the run before is not new
     data = await wait_job(client, (await client.post("/api/builds/empty/run", headers=auth())).json()["job"])
     assert data["status"] == "failed" and "wrote no installer (*.exe)" in data["error"], data
+
+
+async def test_builds_defined_from_the_jobs_page(client, fake_vbox, tmp_path):
+    data = fake_vbox()
+    data["vms"][0].update(guest_user="builder", root_password="s3cret")
+    data["vms"][1].update(booted=True)
+    fake_vbox(vms=data["vms"])
+    for body in ({"name": "builder", "type": "vbox_linux", "values": {"vm": "debian13"},
+                  "guest_user": "builder", "guest_password": "s3cret"},
+                 {"name": "tester", "type": "vbox_linux", "values": {"vm": "old"}}):
+        assert (await client.post(SAVE, headers=auth(), json=body)).status_code == 200
+    machines = (await client.get("/api/builds/machines", headers=auth())).json()
+    assert [(m["name"], m["role"], m["account"]) for m in machines["machines"]] == [
+        ("builder", "", "builder"), ("tester", "", "")]
+    assert machines["machines"][1]["why"] == "no account saved: its commands cannot run"
+    script = build_script(tmp_path)
+    wizard = {"original": "", "name": "api", "label": "The api", "build_on": ["builder"], "install_on": ["tester"],
+              "script": {"program": str(script), "args": "one 'a b'", "cwd": "", "timeout": 600},
+              "output": str(tmp_path / "out"),
+              "install": {"in_machine": "/mnt/out", "installers": "*.exe", "args": "/quiet", "timeout": 1200},
+              "actions": {"before_build": "/bin/true", "after_install": {"script": "/opt/after.sh", "args": "-v"}}}
+    resp = await client.post("/api/builds/save", headers=auth(), json=wizard)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"ok": True, "problems": [], "roles_given": ["builder", "tester"]}
+    stored = yaml.safe_load(client.settings.builds_file.read_text())["api"]
+    assert stored["script"] == {"program": str(script), "args": ["one", "a b"], "timeout": 600}
+    assert stored["install"] == {"in_machine": "/mnt/out", "installers": "*.exe", "args": ["/quiet"], "timeout": 1200}
+    assert stored["actions"]["after_install"] == {"script": "/opt/after.sh", "args": ["-v"]}
+    roles = yaml.safe_load(client.settings.virtual_machines_file.read_text())
+    assert roles["builder"]["role"] == "build" and roles["tester"]["role"] == "test"
+
+    for body, message in [({**wizard, "name": "a b"}, "a build's name"),
+                          ({**wizard, "build_on": []}, "build_on names no machine"),
+                          ({**wizard, "original": "ghost", "name": "x"}, "No build ghost"),
+                          ({**wizard, "name": "api"}, "already exists")]:
+        resp = await client.post("/api/builds/save", headers=auth(), json=body)
+        assert resp.status_code in (400, 404) and message in resp.json()["error"], (body, resp.text)
+    assert (await client.post("/api/builds/save", headers=auth("dev"), json=wizard)).status_code == 403
+
+    # renamed
+    resp = await client.post("/api/builds/save", headers=auth(), json={**wizard, "original": "api", "name": "api2"})
+    assert resp.status_code == 200 and resp.json()["roles_given"] == []
+    assert list(yaml.safe_load(client.settings.builds_file.read_text())) == ["api2"]
+
+    page = (await client.get("/jobs", headers=auth())).text
+    assert "<h2>Defined jobs</h2>" in page and 'data-build="api2"' in page and "never run" in page
+    # the machines to filter by: those defined too, before any job ran on them
+    assert '<select name="machine"' in page and '<option value="tester" >tester</option>' in page
+    assert 'id="build-dialog"' in page
+    assert 'data-build="api2"' in (await client.get("/jobs?machine=tester", headers=auth())).text
+    assert 'data-build="api2"' not in (await client.get("/jobs?kind=install", headers=auth())).text
+    # a developer sees the runs only
+    page = (await client.get("/jobs", headers=auth("dev"))).text
+    assert "Defined jobs" not in page and "build-dialog" not in page
+
+    # the last run, with each machine's install
+    (tmp_path / "one.go").write_text("0")
+    job = (await client.post("/api/builds/api2/run", headers=auth())).json()["job"]
+    data = await wait_job(client, job)
+    row = (await client.get("/api/builds", headers=auth())).json()["builds"][0]
+    assert row["last"]["id"] == job and row["last"]["status"] == data["status"]
+    assert row["last"]["machine"] == "builder" and list(row["last"]["installs"]) == ["tester"]
+    page = (await client.get("/jobs", headers=auth())).text
+    assert f'href="/jobs/{job}" class="status {data["status"]}"' in page and "built on builder" in page
+
+    assert (await client.post("/api/builds/ghost/delete", headers=auth())).status_code == 404
+    assert (await client.post("/api/builds/api2/delete", headers=auth())).status_code == 200
+    assert yaml.safe_load(client.settings.builds_file.read_text()) == {}

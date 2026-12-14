@@ -501,6 +501,18 @@ Running a build (`POST /api/builds/<name>/run`, or `omniacli build run
 
 Two builds of the same definition never run at once: the second waits.
 
+**On the Jobs page** (admins): *Defined jobs* lists the builds, each
+with the machines it builds and installs on, its last run (built on
+which machine, each install OK or not) and Run, Change, Delete. *New
+job…* opens the wizard: name, build machines, the build script, test
+machines, the installers and how they install, the actions, a summary;
+Save, or Save and run. A machine with no role gets the role it has in
+the build; one whose account is not saved is said so, with a link to
+its form. The runs below can be filtered by machine and by kind (build,
+install, virtual machine, shared space); each machine's row on the
+Virtual machines page links to its jobs. Every job keeps its kind and
+the machines it ran on.
+
 ## Not done yet
 
 - Start and shut down from the Dashboard's row: on the Virtual machines

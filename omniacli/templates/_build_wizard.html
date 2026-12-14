@@ -1,0 +1,334 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The wizard of a defined job of kind build (builds.py), and the buttons of
+   the defined jobs' rows (jobs.html): New job…, Run, Change, Delete. -#}
+<dialog id="build-dialog" style="min-width: 640px; max-width: 900px">
+  <form method="dialog" id="build-form">
+    <h2 id="build-title">New job</h2>
+    <p class="muted" id="build-step-name"></p>
+
+    <div data-step="1">
+      <div class="form-grid">
+        <label for="bw-kind">Kind</label>
+        <div><select id="bw-kind"><option value="build">Build: build a program, then install it on test machines</option></select></div>
+        <label for="bw-name">Name</label>
+        <div><input type="text" id="bw-name" class="mono" maxlength="64" placeholder="client-odooplm">
+          <span class="muted">letters, digits and . _ -</span></div>
+        <label for="bw-label">Description</label>
+        <div><input type="text" id="bw-label" maxlength="200" placeholder="OdooPLM client"></div>
+      </div>
+    </div>
+
+    <div data-step="2" hidden>
+      <p>The machines that may build it: the build takes the first one free, in this order. A machine with no role gets the role <strong>build</strong>.</p>
+      <div id="bw-build-machines"></div>
+      <div class="form-grid" data-links hidden>
+        <label for="bw-build-links">On linked OmniaCLIs</label>
+        <div><input type="text" id="bw-build-links" class="mono" placeholder="office:build-windows, ...">
+          <span class="muted">&lt;link&gt;:&lt;machine&gt;, separated by commas (they do not build yet)</span></div>
+      </div>
+    </div>
+
+    <div data-step="3" hidden>
+      <p>The build script runs on this OmniaCLI's computer. It gets <span class="mono">OMNIACLI_MACHINE</span> (the machine it took), <span class="mono">OMNIACLI_URL</span>, <span class="mono">OMNIACLI_TOKEN</span> (valid for this build only) and <span class="mono">OMNIACLI_BUILD</span>, and sends its steps there with <span class="mono">omniacli machine script … "$OMNIACLI_MACHINE"</span>.</p>
+      <div class="form-grid">
+        <label for="bw-program">Program</label>
+        <div><input type="text" id="bw-program" class="mono" placeholder="/home/me/project/Setup/build_from_host.sh">
+          <span class="muted">its absolute path</span></div>
+        <label for="bw-args">Arguments</label>
+        <div><input type="text" id="bw-args" class="mono" placeholder="--no-install F"></div>
+        <label for="bw-cwd">Runs in</label>
+        <div><input type="text" id="bw-cwd" class="mono" placeholder="the program's folder"></div>
+        <label for="bw-timeout">At most</label>
+        <div><input type="number" id="bw-timeout" min="1" max="1440" value="240"> minutes</div>
+      </div>
+    </div>
+
+    <div data-step="4" hidden>
+      <p>The machines that install what it built, each once the build ended well, all at once. A machine with no role gets the role <strong>test</strong>. None: the build only builds.</p>
+      <div id="bw-test-machines"></div>
+      <div class="form-grid" data-links hidden>
+        <label for="bw-test-links">On linked OmniaCLIs</label>
+        <div><input type="text" id="bw-test-links" class="mono" placeholder="office:test-sw, ...">
+          <span class="muted">&lt;link&gt;:&lt;machine&gt;, separated by commas (they do not install yet)</span></div>
+      </div>
+    </div>
+
+    <div data-step="5" hidden>
+      <p>The installers are the files the build wrote in its folder (new, or changed while it ran) whose name matches.</p>
+      <div class="form-grid">
+        <label for="bw-output">The build writes them in</label>
+        <div><input type="text" id="bw-output" class="mono" placeholder="/home/me/workspace_virtual_machine/share">
+          <span class="muted">a folder of this computer</span></div>
+        <label for="bw-installers">Their names</label>
+        <div><input type="text" id="bw-installers" class="mono" value="*.exe"></div>
+        <label for="bw-in-machine">The machines see it as</label>
+        <div><input type="text" id="bw-in-machine" class="mono" placeholder="\\VBoxSvr\share"></div>
+        <label>Install with</label>
+        <div><label><input type="radio" name="bw-mode" value="installer" checked> the installer itself, with these arguments</label><br>
+          <label><input type="radio" name="bw-mode" value="script"> a program of the machine</label></div>
+        <label for="bw-install-script" data-own>Program</label>
+        <div data-own><input type="text" id="bw-install-script" class="mono" placeholder="C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"></div>
+        <label for="bw-install-args">Arguments</label>
+        <div><input type="text" id="bw-install-args" class="mono" placeholder="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART">
+          <span class="muted"><span class="mono">{installer}</span>: the installer's path in the machine; <span class="mono">{machine}</span>: the machine's name</span></div>
+        <label for="bw-install-timeout">At most</label>
+        <div><input type="number" id="bw-install-timeout" min="1" max="1440" value="60"> minutes each</div>
+      </div>
+    </div>
+
+    <div data-step="6" hidden>
+      <p>Optional: programs at four moments.</p>
+      <div class="form-grid">
+        <label for="bw-before-build">Before the build</label>
+        <div><input type="text" id="bw-before-build" class="mono" placeholder="a command line of this computer"></div>
+        <label for="bw-after-build">After the build</label>
+        <div><input type="text" id="bw-after-build" class="mono" placeholder="a command line of this computer"></div>
+        <label for="bw-before-install" data-installs>Before each install</label>
+        <div data-installs><input type="text" id="bw-before-install" class="mono" placeholder="a program of the machine, its full path">
+          <input type="text" id="bw-before-install-args" class="mono" placeholder="its arguments"></div>
+        <label for="bw-after-install" data-installs>After each install</label>
+        <div data-installs><input type="text" id="bw-after-install" class="mono" placeholder="a program of the machine, e.g. a test">
+          <input type="text" id="bw-after-install-args" class="mono" placeholder="its arguments"></div>
+      </div>
+    </div>
+
+    <div data-step="7" hidden>
+      <p>What it will do:</p>
+      <ol id="bw-summary"></ol>
+      <p class="error" id="bw-warnings" hidden></p>
+    </div>
+
+    <p class="error" id="build-error" hidden></p>
+    <div class="actions">
+      <button type="button" id="bw-back">Back</button>
+      <button type="button" id="bw-next">Next</button>
+      <button type="button" id="bw-save" hidden>Save</button>
+      <button type="button" id="bw-save-run" hidden>Save and run</button>
+      <button type="button" id="bw-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(function () {
+  const prefix = "{{ prefix }}";
+  const dialog = document.getElementById("build-dialog"), errorBox = document.getElementById("build-error");
+  const $ = (id) => document.getElementById(id);
+  const STEPS = ["", "What", "Build machines", "The build", "Test machines", "The installers", "Actions", "Summary"];
+  let step = 1, original = "", machines = [], links = [], kept = {};
+
+  async function post(url, body) {
+    errorBox.hidden = true;
+    const resp = await fetch(prefix + url, {method: "POST", headers: {"Content-Type": "application/json"},
+                                            body: JSON.stringify(body || {})});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { errorBox.textContent = data.error || data.detail || ("Error " + resp.status); errorBox.hidden = false; return null; }
+    return data;
+  }
+  // a list of words as one line, as a shell splits it again (builds.parse_args)
+  const quote = (w) => /^[A-Za-z0-9_@%+=:,.\/\\{}-]+$/.test(w) ? w : "'" + w.replace(/'/g, "'\"'\"'") + "'";
+  const join = (words) => (words || []).map(quote).join(" ");
+  const refs = (box, text) => [...box.querySelectorAll("input:checked")].map((c) => c.value)
+    .concat(text.split(",").map((t) => t.trim()).filter(Boolean));
+
+  function machineList(box, chosen, role) {
+    box.replaceChildren();
+    if (!machines.length) { box.innerHTML = '<p class="muted">No virtual machine yet: add them on the <a href="' + prefix + '/vms">Virtual machines</a> page.</p>'; return; }
+    const order = [...chosen.filter((n) => machines.some((m) => m.name === n)),
+                   ...machines.map((m) => m.name).filter((n) => !chosen.includes(n))];
+    for (const name of order) {
+      const m = machines.find((x) => x.name === name);
+      const line = document.createElement("div");
+      const label = document.createElement("label"), box2 = document.createElement("input");
+      box2.type = "checkbox"; box2.value = m.name; box2.checked = chosen.includes(m.name);
+      label.append(box2, " ", Object.assign(document.createElement("strong"), {textContent: m.name}));
+      if (m.label) label.append(" ", Object.assign(document.createElement("span"), {className: "muted", textContent: m.label}));
+      if (m.role) label.append(" ", Object.assign(document.createElement("span"), {className: "badge", textContent: m.role}));
+      line.append(label);
+      if (m.role && m.role !== role) line.append(" ", Object.assign(document.createElement("span"), {className: "error", textContent: "a " + m.role + " machine"}));
+      if (m.why) {
+        line.append(" ", Object.assign(document.createElement("span"), {className: "error", textContent: m.why}));
+        if (m.why.startsWith("no account")) {
+          const a = Object.assign(document.createElement("a"), {textContent: "set its account", target: "_blank",
+            href: prefix + "/vms?change=" + encodeURIComponent(m.name)});
+          line.append(" (", a, ", then Back and Next to see it)");
+        }
+      } else if (m.account) {
+        line.append(" ", Object.assign(document.createElement("span"), {className: "muted", textContent: "commands as " + m.account}));
+      }
+      box.append(line);
+    }
+  }
+
+  async function loadMachines() {
+    const resp = await fetch(prefix + "/api/builds/machines");
+    const data = await resp.json().catch(() => ({}));
+    machines = data.machines || []; links = data.links || [];
+    for (const el of dialog.querySelectorAll("[data-links]")) el.hidden = !links.length;
+  }
+
+  const local = (list) => (list || []).filter((r) => !r.includes(":"));
+  const remote = (list) => (list || []).filter((r) => r.includes(":")).join(", ");
+  const minutes = (seconds, fallback) => Math.round((seconds || fallback) / 60);
+
+  async function open(values) {
+    values = values || {};
+    original = values.name || "";
+    kept = values.actions || {};
+    $("build-title").textContent = original ? "Change " + original : "New job";
+    $("bw-name").value = values.name || ""; $("bw-label").value = values.label || "";
+    await loadMachines();
+    machineList($("bw-build-machines"), local(values.build_on), "build");
+    machineList($("bw-test-machines"), local(values.install_on), "test");
+    $("bw-build-links").value = remote(values.build_on); $("bw-test-links").value = remote(values.install_on);
+    const script = values.script || {};
+    $("bw-program").value = script.program || ""; $("bw-args").value = join(script.args);
+    $("bw-cwd").value = script.cwd || ""; $("bw-timeout").value = minutes(script.timeout, 14400);
+    $("bw-output").value = values.output || "";
+    const inst = values.install || {};
+    $("bw-installers").value = inst.installers || "*.exe"; $("bw-in-machine").value = inst.in_machine || "";
+    const own = !!inst.script;
+    dialog.querySelector(`input[name="bw-mode"][value="${own ? "script" : "installer"}"]`).checked = true;
+    $("bw-install-script").value = inst.script || ""; $("bw-install-args").value = join(inst.args);
+    $("bw-install-timeout").value = minutes(inst.timeout, 3600);
+    const host = (a) => a ? join([a.program, ...(a.args || [])]) : "";
+    $("bw-before-build").value = host(kept.before_build); $("bw-after-build").value = host(kept.after_build);
+    for (const m of ["before_install", "after_install"]) {
+      const id = "bw-" + m.replace("_", "-");
+      $(id).value = (kept[m] || {}).script || ""; $(id + "-args").value = join((kept[m] || {}).args);
+    }
+    errorBox.hidden = true;
+    show(1);
+    dialog.showModal();
+  }
+
+  const installing = () => refs($("bw-test-machines"), $("bw-test-links").value).length > 0;
+
+  function show(n) {
+    step = n;
+    for (const el of dialog.querySelectorAll("[data-step]")) el.hidden = Number(el.dataset.step) !== n;
+    $("build-step-name").textContent = `Step ${n} of 7: ${STEPS[n]}`;
+    $("bw-back").disabled = n === 1;
+    $("bw-next").hidden = n === 7;
+    $("bw-save").hidden = $("bw-save-run").hidden = n !== 7;
+    const ownMode = dialog.querySelector('input[name="bw-mode"]:checked').value === "script";
+    for (const el of dialog.querySelectorAll("[data-own]")) el.hidden = !ownMode;
+    for (const el of dialog.querySelectorAll("[data-installs]")) el.hidden = !installing();
+    if (n === 7) summary();
+  }
+
+  function problem(text) { errorBox.textContent = text; errorBox.hidden = false; return false; }
+  function valid(n) {
+    errorBox.hidden = true;
+    if (n === 1 && !/^[A-Za-z0-9._-]{1,64}$/.test($("bw-name").value.trim())) return problem("A name: letters, digits and . _ -");
+    if (n === 2 && !refs($("bw-build-machines"), $("bw-build-links").value).length) return problem("Choose at least one machine that builds it");
+    if (n === 3 && !$("bw-program").value.trim().startsWith("/")) return problem("The program by its absolute path");
+    if (n === 5 && installing()) {
+      if (!$("bw-output").value.trim().startsWith("/")) return problem("The folder the build writes its installers in, by its absolute path");
+      if (!$("bw-in-machine").value.trim()) return problem("How the machines see that folder");
+    }
+    return true;
+  }
+
+  function hostAction(moment, text) {
+    // unchanged: as it was (its folder and time limit kept)
+    const was = kept[moment];
+    if (was && text === join([was.program, ...(was.args || [])])) return was;
+    return text || undefined;
+  }
+
+  function collect() {
+    const install_on = refs($("bw-test-machines"), $("bw-test-links").value);
+    const ownMode = dialog.querySelector('input[name="bw-mode"]:checked').value === "script";
+    const actions = {};
+    for (const m of ["before_build", "after_build"]) {
+      const v = hostAction(m, $("bw-" + m.replace("_", "-")).value.trim());
+      if (v) actions[m] = v;
+    }
+    if (install_on.length) for (const m of ["before_install", "after_install"]) {
+      const id = "bw-" + m.replace("_", "-"), script = $(id).value.trim();
+      if (script) actions[m] = {script, args: $(id + "-args").value.trim(), ...(kept[m] && kept[m].timeout ? {timeout: kept[m].timeout} : {})};
+    }
+    return {
+      original, name: $("bw-name").value.trim(), label: $("bw-label").value.trim(),
+      build_on: refs($("bw-build-machines"), $("bw-build-links").value), install_on,
+      script: {program: $("bw-program").value.trim(), args: $("bw-args").value.trim(), cwd: $("bw-cwd").value.trim(),
+               timeout: Number($("bw-timeout").value || 240) * 60},
+      output: install_on.length ? $("bw-output").value.trim() : "",
+      install: install_on.length ? {in_machine: $("bw-in-machine").value.trim(), installers: $("bw-installers").value.trim() || "*",
+        ...(ownMode ? {script: $("bw-install-script").value.trim()} : {}), args: $("bw-install-args").value.trim(),
+        timeout: Number($("bw-install-timeout").value || 60) * 60} : null,
+      actions,
+    };
+  }
+
+  function summary() {
+    const d = collect(), list = $("bw-summary"), warn = [];
+    const item = (text) => list.append(Object.assign(document.createElement("li"), {textContent: text}));
+    list.replaceChildren();
+    if (d.actions.before_build) item("On this computer: " + (typeof d.actions.before_build === "string" ? d.actions.before_build : d.actions.before_build.program));
+    item("Takes the first free of: " + d.build_on.join(", "));
+    item(`Runs ${d.script.program} ${d.script.args} on this computer (at most ${d.script.timeout / 60} minutes)`);
+    if (d.actions.after_build) item("On this computer: " + (typeof d.actions.after_build === "string" ? d.actions.after_build : d.actions.after_build.program));
+    if (d.install_on.length) {
+      item(`Takes the files ${d.install.installers} it wrote in ${d.output}`);
+      const how = d.install.script ? `${d.install.script} ${d.install.args}` : `the installer ${d.install.args}`;
+      item(`On ${d.install_on.join(", ")}, all at once: ` + [d.actions.before_install && d.actions.before_install.script,
+        how.replace("{installer}", d.install.in_machine + "\\<installer>"), d.actions.after_install && d.actions.after_install.script]
+        .filter(Boolean).join(", then "));
+    } else item("Installs it nowhere");
+    for (const name of [...d.build_on, ...d.install_on]) {
+      const m = machines.find((x) => x.name === name);
+      if (m && m.why) warn.push(`${name}: ${m.why}`);
+    }
+    $("bw-warnings").textContent = warn.join("; ");
+    $("bw-warnings").hidden = !warn.length;
+  }
+
+  $("bw-next").onclick = () => {
+    if (!valid(step)) return;
+    let n = step + 1;
+    if (n === 5 && !installing()) n = 6;
+    show(n);
+  };
+  $("bw-back").onclick = () => { let n = step - 1; if (n === 5 && !installing()) n = 4; show(Math.max(n, 1)); };
+  $("bw-cancel").onclick = () => dialog.close();
+  for (const radio of dialog.querySelectorAll('input[name="bw-mode"]')) radio.onchange = () => show(step);
+  async function save(andRun) {
+    const d = collect();
+    const saved = await post("/api/builds/save", d);
+    if (!saved) return;
+    if (andRun) {
+      const run = await post("/api/builds/" + encodeURIComponent(d.name) + "/run");
+      if (run) location.href = prefix + "/jobs/" + run.job;
+      return;
+    }
+    location.reload();
+  }
+  $("bw-save").onclick = () => save(false);
+  $("bw-save-run").onclick = () => save(true);
+
+  const newJob = document.getElementById("new-job");
+  if (newJob) newJob.onclick = () => open(null);
+  for (const row of document.querySelectorAll("tr[data-build]")) {
+    const name = row.dataset.build, url = prefix + "/api/builds/" + encodeURIComponent(name);
+    const rowError = row.querySelector("[data-build-error]");
+    async function rowPost(path) {
+      rowError.hidden = true;
+      const resp = await fetch(url + path, {method: "POST"});
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) { rowError.textContent = data.error || data.detail || ("Error " + resp.status); rowError.hidden = false; return null; }
+      return data;
+    }
+    row.querySelector("[data-build-edit]").onclick = () => open(JSON.parse(row.dataset.values));
+    row.querySelector("[data-build-run]").onclick = async (ev) => {
+      ev.target.disabled = true;
+      const data = await rowPost("/run");
+      if (data) location.href = prefix + "/jobs/" + data.job; else ev.target.disabled = false;
+    };
+    row.querySelector("[data-build-delete]").onclick = async () => {
+      if (!confirm(`Delete the job ${name}? Its runs stay in the list.`)) return;
+      if (await rowPost("/delete")) location.reload();
+    };
+  }
+})();
+</script>
