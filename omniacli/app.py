@@ -95,6 +95,7 @@ from .config import (
     server_text,
     server_to_dict,
 )
+from . import vmcopy
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
 from .jobs import KINDS, QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
@@ -317,7 +318,7 @@ _AUDIT_MAX_BODY = 64 * 1024
 # polled, or they change nothing: an access log full of them would hide the rest
 # (a file a sync sends is logged by its route, with its path)
 _NOT_AUDITED = re.compile(r"/logout|/api/pullers/[^/]+/producer|/api/servers/(check|branches)"
-                          r"|/api/vm-shares/[^/]+/sync/put")
+                          r"|/api/vm-shares/[^/]+/sync/put|/api/vm-copies/[^/]+/block")
 
 
 async def _audit_target(request: Request) -> str:
@@ -4052,6 +4053,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except ConfigError as exc:
             shares, shares_folder = [], ""
             problems = [*problems, str(exc)]
+        try:
+            storages = await storage_rows()
+        except HTTPException as exc:
+            storages, problems = [], [*problems, str(exc.detail)]
         backup_links = sorted({vm.backup.link for vm in vms.values() if vm.backup and vm.backup.link})
         by_vbox = {}
         for vm in vms.values():
@@ -4077,6 +4082,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "machines": machines, "vm_error": vm_error, "vm_problems": problems, "vm_types": types,
             "links": sorted(settings.link_targets), "machines_file": settings.virtual_machines_file,
             "shares": shares, "shares_folder": shares_folder, "shares_file": settings.vm_shares_file,
+            "storages": storages, "storages_file": settings.vm_storages_file,
             "backup_links": backup_links, "letters": vmshares.LETTERS})
 
     # --- virtual machines (virtualmachines.py, docs/vms.md) ----------------
@@ -5614,6 +5620,283 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         let_go(vm.key, holder)
         _logger.info("%s let go by %s", name, holder)
         return {"ok": True, "held": True}
+
+    # --- a VM copied to a linked OmniaCLI (vmcopy.py) -----------------------
+
+    def vm_storages() -> dict[str, Path]:
+        try:
+            return vmcopy.load_storages(settings.vm_storages_file)
+        except ConfigError as exc:
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
+
+    def a_storage(name: str) -> Path:
+        folder = vm_storages().get(name)
+        if folder is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No storage {name or '(none)'} for virtual machines")
+        return folder
+
+    async def storage_rows() -> list[dict]:
+        return [await asyncio.to_thread(vmcopy.storage_row, n, f) for n, f in sorted(vm_storages().items())]
+
+    @app.get("/api/vm-storages", dependencies=[Depends(admin)])
+    async def vm_storages_list():
+        """Where copied VMs can be kept here, and what this computer has."""
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
+        return {"storages": await storage_rows(), "vbox": vbox.available(),
+                "memory_mb": memory, "cpus": os.cpu_count() or 1}
+
+    @app.post("/api/vm-storages/save", dependencies=[Depends(admin)])
+    async def vm_storage_save(payload: dict = Body(...)):
+        """A storage added: a folder OmniaCLI can write."""
+        name, folder = str(payload.get("name") or "").strip(), str(payload.get("folder") or "").strip()
+        async with vms_lock:
+            storages = vm_storages()
+            if name in storages:
+                return refuse(f"A storage named {name} already exists")
+            try:
+                storages = vmcopy.parse_storages({**{n: str(f) for n, f in storages.items()}, name: folder})
+            except ConfigError as exc:
+                return refuse(str(exc))
+            problem = vmcopy.storage_problem(storages[name])
+            if problem:
+                return refuse(f"{folder}: {problem}")
+            try:
+                await asyncio.to_thread(vmcopy.save_storages, settings.vm_storages_file, storages)
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.vm_storages_file}: {exc}", 500)
+        return {"ok": True}
+
+    @app.post("/api/vm-storages/{name}/delete", dependencies=[Depends(admin)])
+    async def vm_storage_delete(name: str):
+        """The storage taken off the list: its folder and VMs stay."""
+        async with vms_lock:
+            a_storage(name)
+            storages = vm_storages()
+            del storages[name]
+            try:
+                await asyncio.to_thread(vmcopy.save_storages, settings.vm_storages_file, storages)
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.vm_storages_file}: {exc}", 500)
+        return {"ok": True}
+
+    @app.post("/api/vm-storages/{name}/incoming/{key}/delete", dependencies=[Depends(admin)])
+    async def vm_incoming_delete(name: str, key: str):
+        """What came of a copy that was not finished, deleted."""
+        if jobs.is_busy(f"vm-copy/{key}"):
+            return refuse("A job is making that VM")
+        try:
+            await asyncio.to_thread(vmcopy.discard, a_storage(name), key)
+        except (vmcopy.CopyRefused, OSError) as exc:
+            return refuse(str(exc))
+        return {"ok": True}
+
+    async def copy_problem(name: str, vm: str, uuid: str, type_name: str) -> str:
+        """Why a VM cannot be taken here, "" when it can."""
+        if not vbox.available():
+            return "VirtualBox is not installed here"
+        if type_name not in ("vbox_linux", "vbox_windows") or type_name not in vm_types():
+            return f"no type {type_name or '(none)'} of VirtualBox machine here"
+        if name in virtual_machines():
+            return f"a virtual machine named {name} already exists"
+        for other, other_uuid in vbox.parse_list(await vbox.vbox("list", "vms")):
+            if other == vm or other_uuid == uuid:
+                return f"VirtualBox has the VM {other} already ({other_uuid})"
+        return ""
+
+    # what the receiving side does
+
+    @app.post("/api/vm-copies/{key}/begin", dependencies=[Depends(admin)])
+    async def vm_copy_begin(key: str, payload: dict = Body(...)):
+        """A VM is about to come: what is here of it already."""
+        storage = a_storage(str(payload.get("storage") or ""))
+        vm = str(payload.get("vm") or "")
+        if jobs.is_busy(f"vm-copy/{key}"):
+            return refuse("A job is making that VM: wait for its end")
+        try:
+            problem = await copy_problem(str(payload.get("name") or ""), vm, str(payload.get("uuid") or ""),
+                                         str(payload.get("type") or ""))
+            if problem:
+                return refuse(problem)
+            here, there = (await vbox.vbox("--version")).strip(), str(payload.get("vbox") or "")
+            if vmcopy.version_of(here) < vmcopy.version_of(there):
+                return refuse(f"VirtualBox is {here} here and {there} there: an older one cannot open the VM")
+            if not isinstance(payload.get("files"), list):
+                return refuse("No files")
+            if (storage / vm).exists():
+                return refuse(f"{storage / vm} exists already")
+            have = await asyncio.to_thread(vmcopy.begin, storage, key, vm, payload["files"])
+        except (vmcopy.CopyRefused, vbox.VBoxError, OSError, TypeError, ValueError, AttributeError) as exc:
+            return refuse(str(exc))
+        return {"have": have}
+
+    @app.post("/api/vm-copies/{key}/block", dependencies=[Depends(admin)])
+    async def vm_copy_block(request: Request, key: str, storage: str, path: str, offset: int):
+        """A part of a file (the raw body), written at its end; 409 with the
+        file's size when offset is not it."""
+        folder = a_storage(storage)
+        if jobs.is_busy(f"vm-copy/{key}"):
+            return refuse("A job is making that VM")
+        data = bytearray()
+        try:
+            async for chunk in request.stream():
+                data += chunk
+                if len(data) > vmcopy.BLOCK:
+                    return refuse(f"more than {vmcopy.BLOCK} bytes at once", 413)
+        except ClientDisconnect:
+            return refuse(f"{path}: the transfer was interrupted")
+        try:
+            size = await asyncio.to_thread(vmcopy.append, folder, key, path, offset, bytes(data))
+        except vmcopy.OffsetMismatch as exc:
+            return JSONResponse({"error": str(exc), "size": exc.size}, status_code=status.HTTP_409_CONFLICT)
+        except vmcopy.CopyRefused as exc:
+            return refuse(str(exc))
+        except OSError as exc:
+            return refuse(f"{path}: {exc.strerror or exc}", 500)
+        return {"size": size}
+
+    @app.post("/api/vm-copies/{key}/finish")
+    async def vm_copy_finish(key: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """Everything came: a job checks it, gives the VM to VirtualBox and
+        adds its machine, with its account."""
+        storage = a_storage(str(payload.get("storage") or ""))
+        machine = payload.get("machine")
+        sums = payload.get("sums")
+        if not isinstance(machine, dict) or not isinstance(sums, dict):
+            return refuse("No machine, or no sums")
+        name, vm, uuid = str(machine.get("name") or ""), str(payload.get("vm") or ""), str(payload.get("uuid") or "")
+        try:
+            memory_mb, cpus = int(payload["memory_mb"]), int(payload["cpus"])
+        except (KeyError, TypeError, ValueError):
+            return refuse("No memory or CPUs")
+
+        async def action(job):
+            try:
+                problem = await copy_problem(name, vm, uuid, str(machine.get("type") or ""))
+                if problem:
+                    raise JobFailed(problem)
+                job.log("--- checking what came (sha256)")
+                await asyncio.to_thread(vmcopy.verify, storage, key, {str(k): str(v) for k, v in sums.items()})
+                config = await asyncio.to_thread(vmcopy.settle, storage, key, vm)
+                registered = False
+                try:
+                    job.log(f"--- {config}: given to VirtualBox")
+                    await vmcopy.register(job, config, uuid, memory_mb, cpus)
+                    registered = True
+                    saved = await vm_save(machine)
+                    if isinstance(saved, JSONResponse):
+                        raise JobFailed(f"the machine {name}: {json.loads(saved.body).get('error')}")
+                except BaseException:
+                    if registered:
+                        await vbox.vbox("unregistervm", uuid)
+                    await asyncio.to_thread(vmcopy.unsettle, storage, key, vm)
+                    raise
+                await asyncio.to_thread(vmcopy.forget, storage, key)
+            except (vmcopy.CopyRefused, vbox.VBoxError, OSError) as exc:
+                raise JobFailed(str(exc)) from None
+            except HTTPException as exc:
+                raise JobFailed(str(exc.detail)) from None
+            job.log(f"--- {name} is a virtual machine of this OmniaCLI, stopped")
+        step = jobs.submit(f"Receive the VM {name} from {me.name}", [f"vm-copy/{key}", f"vm/{name}"], str(me), action,
+                           kind="machine", machines=[name])
+        return {"job": step.id}
+
+    # what the sending side does
+
+    @app.get("/api/vm-copies/targets")
+    async def vm_copy_targets(link: str, me: Principal = Depends(admin)):
+        """The storages of a linked OmniaCLI, for the Copy to... form."""
+        target = settings.link_targets.get(link)
+        if target is None:
+            return refuse(f"No link {link}", status.HTTP_404_NOT_FOUND)
+        try:
+            resp = await link_clients.client(target).get("/api/vm-storages",
+                                                         headers=link_headers(target, me.name, "admin"))
+        except httpx.HTTPError as exc:
+            return refuse(f"{link} does not answer: {describe_error(exc)}", status.HTTP_502_BAD_GATEWAY)
+        if resp.status_code == 404:
+            return refuse(f"The OmniaCLI of {link} is older and takes no VM: update it", 502)
+        if resp.status_code != 200:
+            return refuse(str(linkcopy.refused(target, resp, "its storages", needs="admin")), 502)
+        return resp.json()
+
+    @app.post("/api/virtual-machines/{name}/copy")
+    async def vm_copy(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """The machine's VM copied to a linked OmniaCLI: a job."""
+        vm = a_machine(name)
+        if vm.error:
+            return refuse(vm.error)
+        if vm.type not in ("vbox_linux", "vbox_windows"):
+            return refuse(f"{name} is no VirtualBox VM: it cannot be copied")
+        vm_type = vm_types()[vm.type]
+        link = settings.link_targets.get(str(payload.get("link") or ""))
+        if link is None:
+            return refuse(f"No link {payload.get('link') or '(none)'}")
+        storage, new_name = str(payload.get("storage") or ""), str(payload.get("name") or "").strip() or name
+        if not storage:
+            return refuse("No storage chosen")
+        expire_holds()
+        if vm.key in build_holding:
+            return refuse(f"{name} is taken by the build {build_holding[vm.key]}")
+        try:
+            before = await vbox.machine(vm.options["vm"])
+            memory_mb = int(payload.get("memory_mb") or before.memory_mb)
+            cpus = int(payload.get("cpus") or before.cpus)
+        except vbox.VBoxError as exc:
+            return refuse(str(exc))
+        except (TypeError, ValueError):
+            return refuse("Memory and CPUs are numbers")
+        if not 256 <= memory_mb <= 1 << 20 or not 1 <= cpus <= 256:
+            return refuse("Memory from 256 MB, CPUs from 1")
+        if before.state not in ("poweroff", "aborted"):
+            return refuse(f"{name} is {before.state}: shut it down first, a copy needs it stopped")
+
+        async def action(job):
+            key = vmcopy.copy_key(before.uuid)
+            headers = link_headers(link, me.name, "admin")
+            sender = vmcopy.Sender(job, link_clients.client(link), link, headers, storage, key)
+            try:
+                info = await vmcopy.details(before.uuid)
+                if info.get("VMState") not in ("poweroff", "aborted"):
+                    raise JobFailed(f"{name} is {info.get('VMState')}: a copy needs it stopped")
+                files = await asyncio.to_thread(vmcopy.vm_files, info)
+                folder = Path(info["CfgFile"]).parent
+                version = (await vbox.vbox("--version")).strip()
+            except (vmcopy.CopyRefused, vbox.VBoxError, OSError) as exc:
+                raise JobFailed(f"{name}: {exc}") from None
+            job.log(f"--- {folder}: {len(files)} files, {sum(f.size for f in files) / 2**30:.1f} GiB, "
+                    f"to {link.name} ({storage})")
+            resp = await sender.post(f"/api/vm-copies/{key}/begin", "the list of its files", json={
+                "storage": storage, "vm": before.name, "uuid": before.uuid, "name": new_name, "type": vm.type,
+                "vbox": version,
+                "files": [{"path": f.path, "size": f.size, "mtime_ns": f.mtime_ns} for f in files]})
+            if resp.status_code != 200:
+                raise linkcopy.refused(link, resp, f"the VM {new_name}", needs="admin")
+            try:
+                sums = await sender.send(folder, files, resp.json()["have"])
+            except (vmcopy.CopyRefused, OSError) as exc:
+                raise JobFailed(f"{name}: {exc}") from None
+            own = virtualmachines.to_dict(vm, vm_type)
+            machine = {"name": new_name, "type": vm.type, "label": vm.label, "role": vm.role,
+                       "values": {**{k: v for k, v in own.items() if k not in virtualmachines.CORE_KEYS},
+                                  "vm": before.name},
+                       "commands": own.get("commands") or {}}
+            account = vm_passwords().get(before.uuid)
+            if account:
+                machine.update(guest_user=account.get("user", ""), guest_password=account["password"])
+            resp = await sender.post(f"/api/vm-copies/{key}/finish", "its end", json={
+                "storage": storage, "vm": before.name, "uuid": before.uuid, "memory_mb": memory_mb, "cpus": cpus,
+                "sums": sums, "machine": machine})
+            if resp.status_code != 200:
+                raise linkcopy.refused(link, resp, f"the VM {new_name}", needs="admin")
+            data = await linkcopy.follow_job(job, link_clients.client(link), link, headers, resp.json()["job"],
+                                             f"the VM {new_name}", stop_there=True)
+            if data["status"] != "success":
+                raise JobFailed(f"on {link.name}: {data['status']}: {data.get('error') or 'no reason given'}")
+            job.log(f"--- {new_name} is on {link.name}, stopped. {name} stays here as it was")
+        step = jobs.submit(f"Copy {name} to {link.name}",
+                           [*machine_keys(vm, vm_type), f"link/{link.name}/vm/{new_name}"], f"manual: {me}", action,
+                           kind="machine", machines=[name])
+        return {"job": step.id}
 
     @app.post("/api/virtual-machines/{name}/script")
     async def vm_script(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):

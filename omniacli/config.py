@@ -426,6 +426,8 @@ class Settings:
     builds_file: Path | None = None
     # the shared spaces of the virtual machines (vmshares.py)
     vm_shares_file: Path | None = None
+    # the folders the VMs copied here are kept in (vmcopy.py)
+    vm_storages_file: Path | None = None
     workspaces: dict[str, Workspace] = field(default_factory=dict)
     # {name: folder}; storage_error: why there are none usable (a list of before)
     storage_roots: dict[str, str] = field(default_factory=dict)
@@ -1917,6 +1919,7 @@ def parse_settings(data: dict, base_dir: Path = Path(".")) -> Settings:
         virtual_machines_file=servers_file.parent / "virtual_machines.yaml",
         builds_file=servers_file.parent / "builds.yaml",
         vm_shares_file=servers_file.parent / "vm_shares.yaml",
+        vm_storages_file=servers_file.parent / "vm_storages.yaml",
         storage_roots=storage_roots,
         storage_error=storage_error,
         machine=parse_machine(data.get("machine"), os.environ.get("OMNIACLI_USER")),

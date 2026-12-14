@@ -306,6 +306,46 @@ build-windows:
   `get_job` follows it after.
 - Admins only, as the rest of the page.
 
+### A VM copied to a linked OmniaCLI
+
+**Copy to…** on the row of a VirtualBox machine copies its VM to the
+OmniaCLI of a link (admins only; the link's token an admin's there), as a
+job of the machine. The VM stays here as it was.
+
+On the other OmniaCLI, once: **Disks for virtual machines** on its Virtual
+machines page, a name and a folder its user can write (a whole disk mounted
+there, say). They are kept in `vm_storages.yaml` next to the machines' file:
+
+```yaml
+disk1: /srv/omniacli/vms-1
+disk2: /srv/omniacli/vms-2
+```
+
+Each VM gets a folder of its own there, `<folder>/<VM name>`. Then, here:
+the link, the disk, the name there, the memory and the CPUs.
+
+- The VM must be **stopped** (powered off, not saved), its disks and
+  snapshots in its own folder; VirtualBox there as new as here or newer,
+  and 5 GiB left free on the disk after the copy.
+- The folder is sent as it is, but its logs (*verified*: VirtualBox 7.0.26
+  to 7.1.18, a VM with a snapshot, the network dropped in between). When the network drops the
+  copy waits for it up to 15 minutes; a copy that stopped, **started
+  again, goes on from where it was**. What came of it is on the disk's row
+  until then (**Discard** deletes it), in `<folder>/.incoming`.
+- At the end every file is checked there (sha256), the VM is registered in
+  VirtualBox, and its machine added with its type, label, role, commands,
+  settings and account. Its backup and its choice of shared spaces are not
+  copied.
+- What only this computer has is taken off the copy, each told in the log:
+  VirtualBox folders whose path does not exist there, discs in its drives,
+  and network adapters bridged on an interface that is not there, which
+  become NAT.
+
+A Linux 6.12 or later keeps the CPU's virtualization for KVM from its start,
+and VirtualBox 7.1 then starts no VM (*verified*, Debian 13, VirtualBox
+7.1.18: `VERR_VMX_IN_VMX_ROOT_MODE`). `options kvm enable_virt_at_load=0` in
+a file of `/etc/modprobe.d` leaves it to KVM only while a VM of KVM runs.
+
 ### Shared spaces
 
 Folders OmniaCLI makes and attaches to its machines, to pass scripts and

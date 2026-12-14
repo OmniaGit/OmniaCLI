@@ -38,6 +38,8 @@ leaves the VM as it is.</p>
         {% if not m.error and m.can_run %}{% for c in m.commands %}<button type="button" data-run="{{ c.name }}" title="{{ c.script }} {{ c.args }}">{{ c.label or c.name }}</button>{% endfor %}
         <button type="button" data-script title="Run a program or script of the machine once, by its path">Run script…</button>{% endif %}
         <a class="button" href="{{ prefix }}/jobs?machine={{ m.name | urlencode }}" title="The jobs of this machine: its commands, the builds that used it, the installs on it">Jobs</a>
+        {% if links and not m.error and m.type in ("vbox_linux", "vbox_windows") %}{% set v = (vms | selectattr("name", "equalto", m.settings.vm) | list + vms | selectattr("uuid", "equalto", m.settings.vm) | list) | first %}
+        <button type="button" data-copy data-memory="{{ v.memory_mb if v else '' }}" data-cpus="{{ v.cpus if v else '' }}" title="Copy the VM to a linked OmniaCLI: it must be stopped, and it stays here too">Copy to…</button>{% endif %}
         <button type="button" data-edit>Change</button>
         <button type="button" data-delete title="Take it off OmniaCLI's list: the VM itself is not touched">Remove</button>
       </div><span class="result muted"></span></td>
@@ -49,6 +51,66 @@ leaves the VM as it is.</p>
   </div>
   <div class="actions"><button type="button" id="machine-add">Add a machine</button></div>
 </div>
+
+{% if vbox %}
+<h2 style="margin-top: 24px">Disks for virtual machines</h2>
+<p class="muted">Where this OmniaCLI keeps the VMs that linked OmniaCLIs copy to it (<strong>Copy to…</strong> on a
+machine's row there): each VM in a folder of its own. Kept in <span class="mono">{{ storages_file }}</span>.</p>
+<div class="panel">
+  <div class="scroll">
+  <table id="storages">
+    <thead><tr><th>Name</th><th>Folder</th><th>Free</th><th>VMs</th><th></th></tr></thead>
+    {% for s in storages %}
+    <tr data-storage="{{ s.name }}">
+      <td><strong>{{ s.name }}</strong></td>
+      <td class="mono">{{ s.folder }}</td>
+      <td>{% if s.problem %}<span class="error">{{ s.problem }}</span>{% else %}{{ (s.free / 2**30) | int }} of {{ (s.total / 2**30) | int }} GB{% endif %}</td>
+      <td>{{ s.vms | join(", ") if s.vms else "—" }}{% for c in s.incoming %}<br><span class="muted">{{ c.vm }}: copy not finished, {{ "%.1f" | format(c.have / 2**30) }} of {{ "%.1f" | format(c.size / 2**30) }} GB</span>
+        <button type="button" data-discard="{{ c.key }}" data-vm="{{ c.vm }}" title="Delete what came of it">Discard</button>{% endfor %}</td>
+      <td><div class="actions" style="margin: 0"><button type="button" data-storage-delete title="Take it off the list: its folder and VMs stay">Remove</button></div></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="muted">No disk yet: no VM can be copied here.</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+  <div class="form-grid" style="margin-top: 8px">
+    <label for="storage-name">Name</label>
+    <div><input type="text" id="storage-name" class="mono" maxlength="32" placeholder="disk1"> <span class="muted">lower case letters, digits and -</span></div>
+    <label for="storage-folder">Folder</label>
+    <div><input type="text" id="storage-folder" class="mono" size="40" placeholder="/srv/omniacli/vms-1"> <span class="muted">it exists, and OmniaCLI's user can write there</span></div>
+  </div>
+  <p class="error" id="storage-error" hidden></p>
+  <div class="actions"><button type="button" id="storage-add">Add a disk</button></div>
+</div>
+<script>
+// the disks for virtual machines: added, taken off, an unfinished copy discarded
+(function () {
+  const box = document.getElementById("storage-error");
+  async function post(url, body) {
+    box.hidden = true;
+    const resp = await fetch("{{ prefix }}/api/vm-storages/" + url, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok) { location.reload(); return; }
+    box.textContent = data.error || data.detail || ("Error " + resp.status);
+    box.hidden = false;
+  }
+  document.getElementById("storage-add").onclick = () => post("save", {
+    name: document.getElementById("storage-name").value.trim(),
+    folder: document.getElementById("storage-folder").value.trim()});
+  for (const row of document.querySelectorAll("tr[data-storage]")) {
+    const url = encodeURIComponent(row.dataset.storage);
+    row.querySelector("[data-storage-delete]").onclick = () => {
+      if (confirm(`Take the disk ${row.dataset.storage} off the list? Its folder and its VMs stay.`)) post(url + "/delete");
+    };
+    for (const button of row.querySelectorAll("[data-discard]")) button.onclick = () => {
+      if (confirm(`Delete what came of the copy of ${button.dataset.vm}?`)) post(`${url}/incoming/${button.dataset.discard}/delete`);
+    };
+  }
+})();
+</script>
+{% endif %}
 
 <h2 style="margin-top: 24px">Shared spaces</h2>
 <p class="muted">Folders OmniaCLI makes and attaches to its machines: a Windows guest sees each on its drive letter, and
@@ -249,6 +311,30 @@ them). Kept in <span class="mono">{{ shares_file }}</span>.</p>
   </form>
 </dialog>
 
+<dialog id="copy-dialog">
+  <form method="dialog" id="copy-form">
+    <h2 id="copy-title">Copy to…</h2>
+    <p class="muted">The VM, stopped, is copied as it is with its machine, commands and account. If the network drops, the copy waits and goes on; if it stops, the same copy started again goes on from where it was.</p>
+    <div class="form-grid">
+      <label for="copy-link">To</label>
+      <div><select id="copy-link">{% for l in links %}<option value="{{ l }}">{{ l }}</option>{% endfor %}</select></div>
+      <label for="copy-storage">Disk there</label>
+      <div><select id="copy-storage" required></select></div>
+      <label for="copy-name">Name there</label>
+      <div><input type="text" id="copy-name" class="mono" maxlength="63" required></div>
+      <label for="copy-memory">Memory (MB)</label>
+      <div><input type="number" id="copy-memory" min="256" max="1048576" required> <span class="muted" id="copy-host"></span></div>
+      <label for="copy-cpus">CPUs</label>
+      <div><input type="number" id="copy-cpus" min="1" max="256" required></div>
+    </div>
+    <p class="error" id="copy-error"></p>
+    <div class="actions">
+      <button type="submit" value="copy" id="copy-start">Copy</button>
+      <button type="button" id="copy-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="script-dialog">
   <form method="dialog" id="script-form">
     <h2 id="script-title">Run a script</h2>
@@ -431,6 +517,42 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
       timeout: Number(document.getElementById("script-timeout").value) || 3600}, document.getElementById("script-error"));
     if (data) location.href = "{{ prefix }}/jobs/" + data.job;
   });
+  // Copy to...: the disks of the link chosen are asked to it
+  const copyDialog = document.getElementById("copy-dialog"), copyError = document.getElementById("copy-error");
+  const copyLink = document.getElementById("copy-link"), copyStorage = document.getElementById("copy-storage");
+  const copyHost = document.getElementById("copy-host"), copyStart = document.getElementById("copy-start");
+  let copyOf = "";
+  async function copyTargets() {
+    const link = copyLink.value;
+    copyError.textContent = copyHost.textContent = "";
+    copyStart.disabled = true;
+    copyStorage.replaceChildren(new Option("asking " + link + "…", ""));
+    const resp = await fetch("{{ prefix }}/api/vm-copies/targets?link=" + encodeURIComponent(link)).catch(() => null);
+    const data = resp ? await resp.json().catch(() => ({})) : {};
+    if (link !== copyLink.value) return;
+    copyStorage.replaceChildren();
+    if (!resp || !resp.ok) { copyError.textContent = data.error || data.detail || "No answer"; return; }
+    for (const s of data.storages) {
+      const option = new Option(`${s.name} · ${s.problem || Math.floor(s.free / 2 ** 30) + " GB free"}`, s.name);
+      option.disabled = Boolean(s.problem);
+      copyStorage.add(option);
+    }
+    copyHost.textContent = `${link} has ${data.memory_mb} MB and ${data.cpus} CPUs`;
+    const usable = data.storages.some((s) => !s.problem);
+    if (!data.vbox) copyError.textContent = "VirtualBox is not installed on " + link;
+    else if (!usable) copyError.textContent = `${link} has no disk for virtual machines: add one on its Virtual machines page`;
+    copyStart.disabled = !data.vbox || !usable;
+  }
+  copyLink.onchange = copyTargets;
+  document.getElementById("copy-cancel").onclick = () => copyDialog.close();
+  document.getElementById("copy-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = await post(`${encodeURIComponent(copyOf)}/copy`, {link: copyLink.value, storage: copyStorage.value,
+      name: document.getElementById("copy-name").value.trim(),
+      memory_mb: Number(document.getElementById("copy-memory").value),
+      cpus: Number(document.getElementById("copy-cpus").value)}, copyError);
+    if (data) location.href = "{{ prefix }}/jobs/" + data.job;
+  });
   document.getElementById("machine-add").onclick = () => open({});
   for (const button of document.querySelectorAll("[data-add-machine]")) {
     button.onclick = () => {
@@ -482,6 +604,16 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
         if (data) location.href = "{{ prefix }}/jobs/" + data.job; else button.disabled = false;
       };
     }
+    const copyButton = row.querySelector("[data-copy]");
+    if (copyButton) copyButton.onclick = () => {
+      copyOf = name;
+      document.getElementById("copy-title").textContent = `Copy ${name} to…`;
+      document.getElementById("copy-name").value = name;
+      document.getElementById("copy-memory").value = copyButton.dataset.memory;
+      document.getElementById("copy-cpus").value = copyButton.dataset.cpus;
+      copyDialog.showModal();
+      copyTargets();
+    };
     const scriptButton = row.querySelector("[data-script]");
     if (scriptButton) scriptButton.onclick = () => {
       scriptOf = name;

@@ -44,6 +44,7 @@ case "$1" in
             /var/lib/omniacli/vm_passwords.yaml /var/lib/omniacli/vm_passwords.yaml.tmp \
             /var/lib/omniacli/virtual_machines.yaml /var/lib/omniacli/virtual_machines.yaml.tmp \
             /var/lib/omniacli/vm_shares.yaml /var/lib/omniacli/vm_shares.yaml.tmp \
+            /var/lib/omniacli/vm_storages.yaml /var/lib/omniacli/vm_storages.yaml.tmp \
             /var/lib/omniacli/groups.yaml /var/lib/omniacli/groups.yaml.tmp \
             /var/lib/omniacli/options.yaml /var/lib/omniacli/options.yaml.tmp \
             /var/lib/omniacli/pullers.yaml /var/lib/omniacli/pullers.yaml.tmp \

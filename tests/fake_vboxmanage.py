@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import uuid
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 STATE = Path(os.environ["FAKE_VBOX_STATE"])
@@ -60,12 +61,14 @@ def info(vm: dict) -> str:
              # UTC, as VirtualBox 7.0.26 writes it; a test sets "since" to make a VM just started
              f'VMStateChangeTime="{vm.get("since", "2020-01-01T00:00:00.000000000")}"',
              f'"SATA-0-0"="{vm["disk"]}"', '"SATA-ImageUUID-0-0"="5be00c4c-0e8d-45d9-aae4-bbe03d8dafc5"',
-             '"SATA-1-0"="/isos/debian.iso"', '"SATA-IsEjected-1-0"="off"', '"IDE-1-0"="emptydrive"']
+             '"SATA-1-0"="' + vm.get("dvd", "/isos/debian.iso") + '"', '"SATA-IsEjected-1-0"="off"', '"IDE-1-0"="emptydrive"']
     for n in range(1, 9):
         nic = vm["nics"].get(str(n))
         lines.append(f'nic{n}="{nic[0] if nic else "none"}"')
         if nic:
             lines.append(f'macaddress{n}="{nic[1]}"')
+            if nic[0] in ("bridged", "hostonly") and len(nic) > 2:
+                lines.append(f'{"bridge" if nic[0] == "bridged" else "hostonly"}adapter{n}="{nic[2]}"')
     if vm["state"] == "running" and vm.get("booted"):
         # as VirtualBox 7.0.26 shows it for a running VM with Guest Additions
         lines.append(f'GuestAdditionsRunLevel={vm.get("guest_level", 2)}')
@@ -220,8 +223,29 @@ elif command == "clonevm":
     state["disks"][clone["disk"]] = dict(state["disks"][source["disk"]])
     state["vms"].append(clone)
     print(f'0%...100%\nMachine has been successfully cloned as "{name}"')
+elif command == "--version":
+    print(state.get("version", "7.0.26r168464"))
+elif command == "list" and args[1] in ("bridgedifs", "hostonlyifs"):
+    for name in state.get(args[1], []):
+        print(f"Name:            {name}\nGUID:            x\nVBoxNetworkName: HostInterfaceNetworking-{name}\n")
+elif command == "registervm":
+    # the test's .vbox carries the VM's state
+    if state.get("register_fails"):
+        fail("fake: the settings file cannot be read")
+    vm = json.loads(ElementTree.parse(args[1]).getroot().get("fake"))
+    folder = str(Path(args[1]).parent)
+    vm.update(folder=folder, disk=f"{folder}/{Path(vm['disk']).name}")
+    state["vms"].append(vm)
+elif command == "unregistervm":
+    state["vms"].remove(find(args[1]))
+elif command == "storageattach":
+    vm = find(args[1])
+    vm["dvd"] = option(args, "--medium")
 elif command == "modifyvm":
     vm = find(args[1])
+    for n in vm["nics"]:
+        if option(args, f"--nic{n}"):
+            vm["nics"][n][0] = option(args, f"--nic{n}")
     vm["cpus"] = int(option(args, "--cpus", vm["cpus"]))
     vm["memory"] = int(option(args, "--memory", vm["memory"]))
 elif command == "startvm":
