@@ -425,7 +425,8 @@ and run as one job whenever it is wanted:
 api:
   label: api (OmniaConfigurator3)
   build_on: [build-windows, office:build-windows]   # here, or <link>:<machine>
-  install_on: [test-sw, office:test-se]             # the machines that install it
+  sync: [share/_build/api, share/Software]          # shared spaces a linked machine gets
+  install_on: [test-sw]                             # the machines that install it (here)
   script:                                           # the build, run on this host
     program: /srv/api/Setup/release.py              # by its absolute path
     args: [test]
@@ -473,8 +474,8 @@ Running a build (`POST /api/builds/<name>/run`, or `omniacli build run
 2. **A build machine is taken**: the first machine of `build_on` that no
    job uses and no other build holds. While all are busy the build
    waits, saying for what; when none could ever build it (missing, its
-   type not usable here) the job fails. Machines on a link do not build
-   yet.
+   type not usable here) the job fails. A machine on a link is asked
+   there (below).
 3. **The machine is held** until the build ends: a job that is not one
    of the build's steps is refused on it, another build does not take
    it, and it is not shut down for being idle between two steps.
@@ -501,6 +502,37 @@ Running a build (`POST /api/builds/<name>/run`, or `omniacli build run
 
 Two builds of the same definition never run at once: the second waits.
 
+**A build machine of a linked OmniaCLI** (`<link>:<machine>` in
+`build_on`): two OmniaCLI, each with its own build VMs, build side by
+side; the build script and the sources stay on this host.
+
+- **Taken there**: this OmniaCLI asks the other to hold the machine for
+  the build (`POST /api/virtual-machines/<machine>/hold`, the link's
+  token with the admin role there). Held, only the build's steps run on
+  it there (another job is refused, its backups and other builds do not
+  take it, its row shows it busy) until this OmniaCLI lets it go at the
+  end (`.../release`). If this OmniaCLI stops or loses the link first,
+  the hold ends there by itself 30 minutes after the last step. Busy
+  there, or the link down, counts as busy: the build waits, or takes the
+  next machine of `build_on`.
+- **The script's steps**: `OMNIACLI_MACHINE` is `<link>:<machine>`; the
+  script sends its steps here as always (`omniacli machine script ...
+  "$OMNIACLI_MACHINE"`), and each step is a job here that sends the
+  shared spaces of **`sync`** there (each whole, or a folder of it:
+  `<space>/<folder>`, only that folder's files), runs the program there
+  as a job of the held machine, follows its log line by line, and brings
+  the spaces back, failed or not. Stopping it stops it there. Only
+  programs given by their path (`script`) go there; a named command does
+  not.
+- **The files**: the build's folders must be in shared spaces of scope
+  `linked`, synced with that link (the build's row says what is
+  missing), and the machine there must see the space at the same path as
+  the machines here (the same letter or folder), as its steps name it.
+  A file deleted on one side is not deleted on the other (see Shared
+  spaces).
+- The installers come back with the spaces, so the machines of
+  `install_on` here install them as after a build here.
+
 **On the Jobs page** (admins): *Defined jobs* lists the builds, each
 with the machines it builds and installs on, its last run (built on
 which machine, each install OK or not) and Run, Change, Delete. *New
@@ -517,6 +549,8 @@ the machines it ran on.
 
 - Start and shut down from the Dashboard's row: on the Virtual machines
   page only.
+- Installing a build on a machine of a linked OmniaCLI (`install_on` with
+  `<link>:<machine>`): reported not run.
 - A host-only address that changes after the VM was made is not followed:
   change the link's SSH server on the Links page.
 - Deleting a VM.

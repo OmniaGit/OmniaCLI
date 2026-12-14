@@ -8,7 +8,11 @@ says:
 
 - build_on: the machines that may build it, on this OmniaCLI or on a
   linked one; the build takes the first free one;
-- install_on: the machines that install what it built, here or linked;
+- sync: the shared spaces (vmshares.py) its files are in, each whole or a
+  folder of it (<space>/<folder>): synced with the link before and after
+  each step of the script on a machine of a linked OmniaCLI;
+- install_on: the machines that install what it built, here or linked (a
+  linked one's do not install yet: its install is reported not run);
 - script: the build itself, a program run on this OmniaCLI's host (the
   product's build script, which sends its steps to the build machine);
 - output: the folder, on this host, its installers end up in;
@@ -22,6 +26,7 @@ They are kept in their own file (builds.yaml, next to the servers):
     api:
       label: api (OmniaConfigurator3)
       build_on: [build-windows, office:build-windows]
+      sync: [share/_build/api, share/Software/OmniaSolutions/api]
       install_on: [W11-IV25-SW25, office:test-sw]
       script:
         program: /media/OneTDisk/workspace/OmniaConfigurator3/Setup/release.py
@@ -51,7 +56,9 @@ from .virtualmachines import (MAX_COMMAND_TIMEOUT, Command, MachineRef, VirtualM
                               parse_command, parse_machine_ref)
 
 BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
-KEYS = ("label", "build_on", "install_on", "script", "output", "install", "actions")
+KEYS = ("label", "build_on", "sync", "install_on", "script", "output", "install", "actions")
+# a space of sync: its name (vmshares.SHARE_NAME), then a folder of it
+SYNC_ENTRY = re.compile(r"([a-z0-9][a-z0-9_-]{0,31})(/.*)?")
 # the moments of the actions: on this host, then in each installing machine
 HOST_ACTIONS = ("before_build", "after_build")
 MACHINE_ACTIONS = ("before_install", "after_install")
@@ -164,6 +171,8 @@ class Build:
     host_actions: dict[str, HostProgram] = field(default_factory=dict)
     # machine actions by moment (MACHINE_ACTIONS)
     machine_actions: dict[str, Command] = field(default_factory=dict)
+    # the shared spaces synced around a step on a linked machine: (space, folder or "")
+    sync: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def key(self) -> str:
@@ -222,6 +231,27 @@ def _refs(value, where: str, what: str, needed: bool) -> list[MachineRef]:
     return refs
 
 
+def parse_sync(value, where: str) -> list[tuple[str, str]]:
+    """<space> or <space>/<folder>: (space, folder)."""
+    if value in (None, "", []):
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        raise ConfigError(f"{where}: sync is a list of shared spaces (<space> or <space>/<folder>)")
+    found = []
+    for entry in value:
+        match = SYNC_ENTRY.fullmatch(str(entry).strip().strip("/"))
+        if match is None:
+            raise ConfigError(f"{where}: sync {entry!r}: a shared space's name, then a folder of it")
+        folder = (match.group(2) or "").strip("/")
+        if any(part in ("", ".", "..") for part in folder.split("/")) and folder:
+            raise ConfigError(f"{where}: sync {entry!r}: a folder inside the space")
+        if (match.group(1), folder) not in found:
+            found.append((match.group(1), folder))
+    return found
+
+
 def parse_build(name: str, data) -> Build:
     where = f"build {name}"
     if not BUILD_NAME.fullmatch(name or ""):
@@ -262,7 +292,8 @@ def parse_build(name: str, data) -> Build:
     return Build(name=name, label=str(data.get("label") or "").strip()[:200],
                  build_on=_refs(data.get("build_on"), where, "build_on", needed=True),
                  install_on=install_on, script=script, output=output, install=install,
-                 host_actions=host_actions, machine_actions=machine_actions)
+                 host_actions=host_actions, machine_actions=machine_actions,
+                 sync=parse_sync(data.get("sync"), where))
 
 
 def check_machines(builds: dict[str, Build], vms: dict[str, VirtualMachine], links: set[str]) -> list[str]:
@@ -288,6 +319,8 @@ def to_dict(build: Build) -> dict:
     if build.label:
         out["label"] = build.label
     out["build_on"] = [str_ref(r) for r in build.build_on]
+    if build.sync:
+        out["sync"] = [f"{space}/{folder}" if folder else space for space, folder in build.sync]
     if build.install_on:
         out["install_on"] = [str_ref(r) for r in build.install_on]
     out["script"] = build.script.to_dict(DEFAULT_BUILD_TIMEOUT)

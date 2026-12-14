@@ -305,12 +305,14 @@ _AUDIT_FIELDS = ("name", "role", "host", "server", "kind", "path")
 _VM_IDLE_SHUTDOWN = 600
 # seconds a build waits before it looks again for a free build machine
 _BUILD_WAIT = 15
+# a machine held for a linked OmniaCLI's build: let go when no step of it ran for this long
+_HOLD_LEASE = 30 * 60
 # seconds between two looks of a build at its install jobs
 _INSTALL_POLL = 1.0
 # what a build's token reaches (its script's steps): the machines' list,
 # a command or a program of one, the jobs it follows and stops
 _BUILD_TOKEN_PATHS = re.compile(
-    r"/api/virtual-machines(/[A-Za-z0-9._-]+/(script|run/[a-z0-9_-]+))?|/api/jobs/[A-Za-z0-9-]+|/jobs/[A-Za-z0-9-]+/stop")
+    r"/api/virtual-machines(/[A-Za-z0-9._:-]+/(script|run/[a-z0-9_-]+))?|/api/jobs/[A-Za-z0-9-]+|/jobs/[A-Za-z0-9-]+/stop")
 _AUDIT_MAX_BODY = 64 * 1024
 # polled, or they change nothing: an access log full of them would hide the rest
 # (a file a sync sends is logged by its route, with its path)
@@ -3988,12 +3990,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     async def vm_row(vm: "virtualmachines.VirtualMachine") -> dict:
         """A machine as its row shows it: its state read now."""
+        expire_holds()
         vm_type = vm_types().get(vm.type)
         row = {"name": vm.name, "type": vm.type, "type_label": vm_type.label if vm_type else vm.type,
                "label": vm.label, "role": vm.role, "backup": vm.backup.to_dict() if vm.backup else None,
                "backup_text": str(vm.backup) if vm.backup else "", "error": vm.error,
                "describe": "", "state": "unknown", "detail": "", "ready": False,
-               "can_poweroff": bool(vm_type and vm_type.can_poweroff), "busy": jobs.is_busy(vm.key),
+               "can_poweroff": bool(vm_type and vm_type.can_poweroff),
+               # a job of it runs, or a build holds it
+               "busy": jobs.is_busy(vm.key) or vm.key in build_holding,
                # started for a command: shut down then if no other command comes
                "idle_until": datetime.datetime.fromtimestamp(idle_timers[vm.key][1]).isoformat(timespec="seconds")
                if vm.key in idle_timers else "",
@@ -4667,6 +4672,47 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     build_holding: dict[str, str] = {}
     # the jobs a build's script started on its machine: build job id -> job ids
     build_steps: dict[str, list[str]] = {}
+    # a machine held for a build of a linked OmniaCLI (hold route): when a
+    # step of it last ran; the hold ends by itself _HOLD_LEASE seconds after
+    # (that OmniaCLI stopped, or lost the link, before letting it go)
+    hold_seen: dict[str, float] = {}
+    # the builds of this OmniaCLI that took a machine of a linked one:
+    # build job id -> (the machine, the build, who started it)
+    remote_holds: dict[str, tuple["virtualmachines.MachineRef", "builds.Build", str]] = {}
+
+    def expire_holds() -> None:
+        """The holds of linked builds whose lease ran out, let go; a hold
+        with a step running or waiting keeps its lease."""
+        now = time.monotonic()
+        for key, seen in list(hold_seen.items()):
+            holder = build_holding.get(key)
+            if holder is None:
+                hold_seen.pop(key, None)
+                continue
+            if any(jobs.jobs[i].status in (QUEUED, RUNNING) for i in build_steps.get(holder, []) if i in jobs.jobs):
+                hold_seen[key] = now
+            elif now - seen >= _HOLD_LEASE:
+                _logger.warning("the hold of %s by %s ended: no step for %d s", key, holder, _HOLD_LEASE)
+                let_go(key, holder)
+
+    def let_go(key: str, holder: str) -> None:
+        """A machine held by holder free again: its steps still running
+        stopped, its shut down when idle counted from now when OmniaCLI
+        started it for commands."""
+        if build_holding.get(key) == holder:
+            build_holding.pop(key, None)
+        hold_seen.pop(key, None)
+        for step_id in build_steps.pop(holder, []):
+            jobs.stop(step_id, f"the end of the hold of {holder}")
+        vm = next((v for v in virtual_machines_or_none().values() if v.key == key), None)
+        if vm is not None and key in started_for_commands:
+            shut_down_when_idle(vm)
+
+    def virtual_machines_or_none() -> dict:
+        try:
+            return virtual_machines()
+        except HTTPException:
+            return {}
     idle_timers: dict[str, tuple[asyncio.Task, float]] = {}
 
     def cancel_idle(key: str) -> None:
@@ -4677,6 +4723,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def machine_wanted(keys: list[str], but: Job | None = None) -> bool:
         """A job runs on the machine (its keys: its VM's too, another
         machine may use it), or waits for it."""
+        expire_holds()
         return any(k in build_holding for k in keys) or any(
             j is not but and j.status in (QUEUED, RUNNING) and set(keys) & set(j.instances)
             for j in jobs.jobs.values())
@@ -4892,12 +4939,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         tells there. build: the id of the build job asking, for a step of
         its script: only on the machine it took, which no other job may
         use until it ends."""
+        if ":" in name:
+            return remote_build_step(name, what, source, payload or {}, build)
         try:
             vm = virtual_machines().get(name)
         except HTTPException as exc:
             raise virtualmachines.MachineRefused(str(exc.detail), exc.status_code) from None
         if vm is None:
             raise virtualmachines.MachineRefused(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
+        expire_holds()
         holder = build_holding.get(vm.key, "")
         if build and holder != build:
             raise virtualmachines.MachineRefused(f"The build job {build} did not take {name}: "
@@ -5003,12 +5053,83 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                            machines=[name])
         if build:
             build_steps.setdefault(build, []).append(step.id)
+            if vm.key in hold_seen:
+                hold_seen[vm.key] = time.monotonic()
         return step
+
+    def remote_build_step(name: str, what: str, source: str, payload: dict, build: str) -> Job:
+        """A step of a build of this OmniaCLI on the machine of a linked one
+        it took (<link>:<machine>): the shared spaces of its sync sent there,
+        the step run there as a job of the machine's hold, its log followed
+        here, the spaces brought back (failed or not: its log is wanted too)."""
+        held = remote_holds.get(build) if build else None
+        if held is None or builds.str_ref(held[0]) != name:
+            raise virtualmachines.MachineRefused(
+                f"{name}: a machine of a linked OmniaCLI takes only the steps of the build that took it"
+                if build or held else f"No virtual machine {name}", status.HTTP_404_NOT_FOUND if not build else 400)
+        if what != "script":
+            raise virtualmachines.MachineRefused(f"{name}: a build's step on a linked machine is a program "
+                                                 "(omniacli machine script)")
+        ref, build_def, user = held
+        link = settings.link_targets.get(ref.link)
+        if link is None:
+            raise virtualmachines.MachineRefused(f"{name}: there is no link {ref.link}")
+        label = str(payload.get("label") or "").strip() or f"Run {payload.get('script')}"
+        body = {k: payload[k] for k in ("script", "args", "timeout", "label") if k in payload}
+
+        async def action(job):
+            for space, folder in build_def.sync:
+                await sync_build_space(job, space, folder, link, user, "before")
+            client, headers = link_clients.client(link), link_headers(link, user, "admin")
+            what_there = f"the step on {ref.vm}"
+            try:
+                resp = await client.post(f"/api/virtual-machines/{quote(ref.vm, safe='')}/script",
+                                         json={**body, "hold": build}, headers=headers)
+            except httpx.HTTPError as exc:
+                raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
+            if resp.status_code != 200:
+                raise linkcopy.refused(link, resp, what_there, needs="admin")
+            remote_id = str(resp.json()["job"])
+            job.result = {**(job.result or {}), "remote": {"link": link.name, "vm": ref.vm, "job": remote_id}}
+            data = await linkcopy.follow_job(job, client, link, headers, remote_id, what_there, stop_there=True)
+            not_back = []
+            for space, folder in build_def.sync:
+                try:
+                    await sync_build_space(job, space, folder, link, user, "after")
+                except JobFailed as exc:
+                    job.log(f"FAILED: the shared space {space} after the step: {exc}")
+                    not_back.append(space)
+            if data["status"] != "success":
+                raise JobFailed(f"on {name}: {data['status']}: {data.get('error') or 'no reason given'}")
+            if not_back:
+                raise JobFailed(f"ran on {name}, but the shared space {', '.join(not_back)} could not be "
+                                "synced after it: Sync now on its row")
+
+        step = jobs.submit(f"{label} on {name}", [f"link/{ref.link}/vm/{ref.vm}"], source, action,
+                           kind="machine", machines=[name])
+        build_steps.setdefault(build, []).append(step.id)
+        return step
+
+    async def sync_build_space(job: Job, space: str, folder: str, link: LinkTarget, user: str, when: str) -> None:
+        """A space of a build's sync (its folder, "" all of it) synced with the
+        link around a step: a file not synced is a warning, a link that does not
+        answer stops the step (before: it is not sent)."""
+        where = f"{space}/{folder}" if folder else space
+        job.log(f"--- the shared space {where}: synced with {link.name} {when} the step")
+        summary = await sync_share(job, space, link, user, folder)
+        job.log(f"--- the shared space {where}: {summary.text()}")
+        if summary.errors:
+            job.log(f"WARNING: {len(summary.errors)} files of {where} not synced: {'; '.join(summary.errors[:5])}"
+                    + (" ..." if len(summary.errors) > 5 else ""))
 
     async def machine_route(name: str, what: str, me: Principal, payload: dict | None = None,
                             backup: bool = True):
         build = me.name.removeprefix("build ") if me.kind == "build" else ""
         source = f"build: {build}" if build else f"manual: {me}"
+        hold = str((payload or {}).get("hold") or "")
+        if hold and me.kind == "link":
+            # a step of a linked OmniaCLI's build, on the machine it holds here
+            build, source = link_holder(me, hold), f"build of {me}: {hold}"
         try:
             return {"job": (await machine_job(name, what, source, payload, me.name, backup, build)).id}
         except virtualmachines.MachineRefused as exc:
@@ -5059,23 +5180,81 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         cwd = Path(program.cwd) if program.cwd else Path(program.program).parent
         await ops.run(job, [program.program, *program.args], cwd=cwd, timeout=program.timeout, env=env)
 
-    async def take_build_machine(job: Job, build: "builds.Build") -> "virtualmachines.VirtualMachine":
+    def build_user(job: Job) -> str:
+        """Who started the build, as its link requests tell the other side."""
+        return job.source.removeprefix("manual: ") if job.source.startswith("manual: ") else "build"
+
+    async def take_remote_machine(job: Job, build: "builds.Build", ref) -> tuple[str, bool]:
+        """A machine of a linked OmniaCLI held for the build (its hold
+        route): ("", False) taken; else why not, and whether it is only busy
+        (a link that does not answer counts as busy: it may come back)."""
+        link = settings.link_targets.get(ref.link)
+        if link is None:
+            return f"there is no link {ref.link}", False
+        if why := link_clients.unreachable(link):
+            return f"{link.name} does not answer: {why}", True
+        client, headers = link_clients.client(link), link_headers(link, build_user(job), "admin")
+        try:
+            resp = await client.post(f"/api/virtual-machines/{quote(ref.vm, safe='')}/hold",
+                                     json={"hold": job.id}, headers=headers)
+        except httpx.HTTPError as exc:
+            link_clients.answered(link, exc)
+            return f"{link.name} does not answer: {describe_error(exc)}", True
+        link_clients.answered(link)
+        if resp.status_code == 409:
+            return str(resp.json().get("error") or "busy"), True
+        if resp.status_code != 200:
+            return str(linkcopy.refused(link, resp, f"the machine {ref.vm}", needs="admin")), False
+        remote_holds[job.id] = (ref, build, build_user(job))
+        job.machines = list(dict.fromkeys([builds.str_ref(ref), *(r.vm for r in build.install_on if not r.link)]))
+        job.log(f"--- {builds.str_ref(ref)} builds it")
+        return "", False
+
+    async def release_remote_machine(job: Job) -> None:
+        """The linked machine the build took let go (a link that does not
+        answer: the hold ends there by itself, _HOLD_LEASE after its last step)."""
+        held = remote_holds.pop(job.id, None)
+        if held is None:
+            return
+        ref, _, user = held
+        for step_id in build_steps.pop(job.id, []):
+            if jobs.stop(step_id, f"the build job {job.id}"):
+                job.log(f"--- the job {step_id} of the build was still running on {builds.str_ref(ref)}: stopped")
+        link = settings.link_targets.get(ref.link)
+        if link is None:
+            return
+        try:
+            resp = await link_clients.client(link).post(
+                f"/api/virtual-machines/{quote(ref.vm, safe='')}/release", json={"hold": job.id},
+                headers=link_headers(link, user, "admin"))
+            if resp.status_code != 200:
+                job.log(f"WARNING: {builds.str_ref(ref)} not let go ({resp.status_code}): "
+                        f"it is free again {_HOLD_LEASE // 60} minutes after the last step")
+        except httpx.HTTPError as exc:
+            job.log(f"WARNING: {builds.str_ref(ref)} not let go ({describe_error(exc)}): "
+                    f"it is free again {_HOLD_LEASE // 60} minutes after the last step")
+
+    async def take_build_machine(job: Job, build: "builds.Build") -> "virtualmachines.VirtualMachine | None":
         """The first machine of build_on that is free, held for the build
-        (build_holding) until it ends: while all are busy, waiting; when
-        none could ever build, the job fails."""
+        (build_holding here, the hold route on a linked OmniaCLI) until it
+        ends: while all are busy, waiting; when none could ever build, the
+        job fails. None: a machine of a linked OmniaCLI (remote_holds)."""
         said = ""
         while True:
             vms, types = virtual_machines(), vm_types()
+            expire_holds()
             reasons, busy = [], False
             for ref in build.build_on:
                 if ref.link:
-                    reasons.append(f"{ref}: a machine of a linked OmniaCLI does not build yet")
+                    why, was_busy = await take_remote_machine(job, build, ref)
+                    if not why:
+                        return None
+                    reasons.append(f"{ref}: {why}")
+                    busy = busy or was_busy
                     continue
                 vm = vms.get(ref.vm)
                 vm_type = types.get(vm.type) if vm is not None and not vm.error else None
-                why = ("no such machine" if vm is None else vm.error or
-                       (f"no type {vm.type}" if vm_type is None else vm_type.available() or
-                        ("" if vm_type.can_run_commands else f"a machine of type {vm.type} runs no commands")))
+                why = machine_unusable(vm, types)
                 if why:
                     reasons.append(f"{ref.vm}: {why}")
                 elif vm.key in build_holding:
@@ -5121,14 +5300,20 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         env.pop("OMNIACLI_TOKEN_FILE", None)
         if "before_build" in build.host_actions:
             await run_host_program(job, build.host_actions["before_build"], "before_build", env)
+        for problem in sync_problems(build):
+            job.log(f"WARNING: {problem}")
         vm = await take_build_machine(job, build)
+        name = vm.name if vm is not None else builds.str_ref(remote_holds[job.id][0])
         build_tokens[token] = job.id
-        job.result = {**(job.result or {}), "machine": vm.name}
+        job.result = {**(job.result or {}), "machine": name}
         try:
-            await run_host_program(job, build.script, f"the build on {vm.name}", {**env, "OMNIACLI_MACHINE": vm.name})
+            await run_host_program(job, build.script, f"the build on {name}", {**env, "OMNIACLI_MACHINE": name})
         finally:
             build_tokens.pop(token, None)
-            release_build_machine(job, vm)
+            if vm is not None:
+                release_build_machine(job, vm)
+            else:
+                await release_remote_machine(job)
         if "after_build" in build.host_actions:
             await run_host_program(job, build.host_actions["after_build"], "after_build", env)
         if build.install_on:
@@ -5221,6 +5406,32 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return jobs.submit(f"Build {build.label or build.name}", [build.key], source,
                            lambda job: run_build(job, build), kind="build")
 
+    def sync_problems(build: "builds.Build") -> list[str]:
+        """What keeps the build's files from reaching its machines on links:
+        a space of sync missing, not synced (scope linked), or not with that link."""
+        links = sorted({r.link for r in build.build_on if r.link})
+        if not links:
+            return []
+        if not build.sync:
+            return [f"build_on names machines of {', '.join(links)}, but sync names no shared space: "
+                    "its files do not reach them"]
+        try:
+            config = vmshares.load(settings.vm_shares_file)
+        except ConfigError as exc:
+            return [f"sync: {exc}"]
+        out = []
+        for space, _ in build.sync:
+            share = config.shares.get(space)
+            if share is None:
+                out.append(f"sync: no shared space {space}")
+            elif share.scope != "linked":
+                out.append(f"sync: the shared space {space} is not synced with links (scope local)")
+            else:
+                missing = [lk for lk in links if lk not in share.links]
+                if missing:
+                    out.append(f"sync: the shared space {space} is not synced with {', '.join(missing)}")
+        return out
+
     def build_rows() -> list[dict]:
         """The builds defined, as the Jobs page and omniacli build list show
         them: their definition, what is wrong in the machines they name, the
@@ -5231,6 +5442,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except HTTPException:
             vms = {}
         problems = builds.check_machines(defined, vms, set(settings.link_targets))
+        problems += [f"{name}: {p}" for name, build in defined.items() for p in sync_problems(build)]
         out = []
         for name, build in sorted(defined.items(), key=lambda kv: kv[0].lower()):
             running = jobs.running_on(build.key)
@@ -5345,6 +5557,63 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         of its backup on a linked OmniaCLI (backup=0: not, as a linked
         OmniaCLI asks it)."""
         return await machine_route(name, "run", me, {"command": command}, backup)
+
+    def link_holder(me: Principal, hold: str) -> str:
+        """The holder of a machine held for a linked OmniaCLI's build: its
+        link and the build's id there (two links never share a hold)."""
+        return f"link {me.name}/{hold}"
+
+    def machine_unusable(vm: "virtualmachines.VirtualMachine | None", types: dict) -> str:
+        """Why the machine cannot run a build's steps, "" when it can."""
+        vm_type = types.get(vm.type) if vm is not None and not vm.error else None
+        return ("no such machine" if vm is None else vm.error or
+                (f"no type {vm.type}" if vm_type is None else vm_type.available() or
+                 ("" if vm_type.can_run_commands else f"a machine of type {vm.type} runs no commands")))
+
+    @app.post("/api/virtual-machines/{name}/hold")
+    async def vm_hold(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """A build of a linked OmniaCLI takes the machine: only its steps
+        (script with hold) run on it until it lets it go (release), or until
+        no step of it ran for _HOLD_LEASE seconds. 409 when it is busy or
+        held by another."""
+        hold = str(payload.get("hold") or "").strip()
+        if me.kind != "link" or not hold:
+            return refuse("Only a linked OmniaCLI's build holds a machine, naming its build (hold)")
+        expire_holds()
+        vms, types = virtual_machines(), vm_types()
+        vm = vms.get(name)
+        why = machine_unusable(vm, types)
+        if why:
+            return refuse(f"{name}: {why}", status.HTTP_404_NOT_FOUND if vm is None else 400)
+        holder = link_holder(me, hold)
+        if build_holding.get(vm.key) == holder:
+            return {"ok": True}
+        if vm.key in build_holding:
+            return refuse(f"{name} is taken by the build {build_holding[vm.key]}", status.HTTP_409_CONFLICT)
+        if machine_wanted(machine_keys(vm, types[vm.type])):
+            return refuse(f"{name} is busy", status.HTTP_409_CONFLICT)
+        build_holding[vm.key] = holder
+        hold_seen[vm.key] = time.monotonic()
+        cancel_idle(vm.key)
+        _logger.info("%s held for %s", name, holder)
+        return {"ok": True}
+
+    @app.post("/api/virtual-machines/{name}/release")
+    async def vm_release(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """The linked OmniaCLI's build lets the machine go (its steps still
+        running stopped): free for every job again."""
+        hold = str(payload.get("hold") or "").strip()
+        if me.kind != "link" or not hold:
+            return refuse("Only a linked OmniaCLI's build lets a machine go, naming its build (hold)")
+        vm = virtual_machines().get(name)
+        if vm is None:
+            return refuse(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
+        holder = link_holder(me, hold)
+        if build_holding.get(vm.key) != holder:
+            return {"ok": True, "held": False}
+        let_go(vm.key, holder)
+        _logger.info("%s let go by %s", name, holder)
+        return {"ok": True, "held": True}
 
     @app.post("/api/virtual-machines/{name}/script")
     async def vm_script(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):

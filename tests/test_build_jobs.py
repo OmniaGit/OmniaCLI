@@ -158,11 +158,13 @@ async def test_a_build_that_no_machine_can_build_fails(client, fake_vbox, tmp_pa
     listed = (await client.get("/api/builds", headers=auth())).json()["builds"]
     assert listed[0]["problems"] == ["build_on ghost: no machine of this OmniaCLI",
                                      "build_on builder on office: no link office",
-                                     "install_on builder: a build machine"]
+                                     "install_on builder: a build machine",
+                                     "build_on names machines of office, but sync names no shared space: "
+                                     "its files do not reach them"]
     data = await wait_job(client, (await client.post("/api/builds/api/run", headers=auth())).json()["job"])
     assert data["status"] == "failed"
     assert data["error"] == ("no machine of build_on can build it: ghost: no such machine; "
-                             "builder on office: a machine of a linked OmniaCLI does not build yet")
+                             "builder on office: there is no link office")
     assert (await client.post("/api/builds/nope/run", headers=auth())).status_code == 404
     assert (await client.post("/api/builds/api/run", headers=auth("dev"))).status_code == 403
 

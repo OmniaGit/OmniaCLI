@@ -1337,3 +1337,114 @@ async def test_a_windows_machine_is_shut_down_from_inside(client, fake_vbox):
         "w", {"type": "vbox_windows", "vm": "x", "shutdown": "nope"}, TYPES).error
     assert "shutdown is acpi or poweroff" in virtualmachines.parse_machine(
         "l", {"type": "vbox_linux", "vm": "x", "shutdown": "guest"}, TYPES).error
+
+
+async def test_a_build_takes_a_machine_of_a_linked_omniacli(linked, tmp_path, monkeypatch):
+    """build_on names a machine there: the build holds it (no other job
+    there may use it, the hold is let go at the end), each step of its
+    script goes there with the spaces of sync sent before and brought back
+    after, its log followed here."""
+    import asyncio
+    from .test_build_jobs import build_script, env_of, wait_for
+    here, there = linked
+    for client in (here, there):
+        assert (await _post_json(client, "/api/vm-shares/save",
+                                 {"folder": str(tmp_path / f"{client.base_url.host}-spaces")})).status_code == 200
+    assert (await _post_json(here, "/api/vm-shares/save",
+                             {"name": "work", "scope": "linked", "links": ["office"]})).status_code == 200
+    work_here, work_there = tmp_path / "omniacli.test-spaces" / "work", tmp_path / "there.test-spaces" / "work"
+    (work_here / "api").mkdir()
+    (work_here / "api" / "step.bat").write_text("echo build\n")
+    (work_here / "elsewhere.txt").write_text("not this build's\n")
+    seen = {}
+    original = VBoxLinux.run_command
+
+    async def run_command(self, job, vm, host, script, args, timeout):
+        if script == "/root/step.sh":
+            seen["there"] = (work_there / "api" / "step.bat").read_text()
+            (work_there / "api" / "setup.exe").write_text("made there\n")
+            job.log("compiled there")
+            return
+        return await original(self, job, vm, host, script, args, timeout)
+    monkeypatch.setattr(VBoxLinux, "run_command", run_command)
+
+    script = build_script(tmp_path)
+    here.settings.builds_file.write_text(yaml.safe_dump({"api": {
+        "build_on": ["office:build2"], "sync": ["work/api"], "script": {"program": str(script), "args": ["one"]}}}))
+    row = (await here.get("/api/builds", headers=auth())).json()["builds"][0]
+    assert row["problems"] == [] and row["sync"] == ["work/api"]
+    job = (await _post(here, "/api/builds/api/run")).json()["job"]
+    await wait_for(tmp_path / "one.env", "the build script")
+    env = env_of(tmp_path, "one")
+    assert env["OMNIACLI_MACHINE"] == "office:build2"
+    token = {"Authorization": f"Bearer {env['OMNIACLI_TOKEN']}"}
+
+    # held there: a job of another there is refused, a hold of another link too
+    resp = await _post_json(there, "/api/virtual-machines/build2/run/build", {})
+    assert resp.status_code == 400 and "taken by the build job link office/" in resp.json()["error"], resp.text
+    rows = {m["name"]: m for m in (await there.get("/api/virtual-machines", headers=auth())).json()["machines"]}
+    assert rows["build2"]["busy"]
+
+    # a step: there, with the spaces around it
+    resp = await here.post("/api/virtual-machines/office%3Abuild2/script", headers=token,
+                           json={"script": "/root/step.sh", "label": "api compile"})
+    assert resp.status_code == 200, resp.text
+    step = await _job(here, resp.json()["job"])
+    assert step["status"] == "success", (step["error"], step["lines"])
+    log = "\n".join(step["lines"])
+    assert seen["there"] == "echo build\n" and (work_here / "api" / "setup.exe").read_text() == "made there\n"
+    assert not (work_there / "elsewhere.txt").exists()
+    assert "the shared space work/api: synced with office before the step" in log and "compiled there" in log
+    assert log.index("before the step") < log.index("compiled there") < log.index("after the step")
+    assert step["title"] == "api compile on office:build2" and step["machines"] == ["office:build2"]
+    # another machine's name, or a step of no build: refused
+    resp = await here.post("/api/virtual-machines/office%3Aother/script", headers=token, json={"script": "/x"})
+    assert resp.status_code == 400 and "takes only the steps of the build that took it" in resp.json()["error"]
+
+    (tmp_path / "one.go").write_text("0")
+    data = await _job(here, job)
+    assert data["status"] == "success", (data["error"], data["lines"])
+    assert data["result"]["machine"] == "office:build2" and data["machines"] == ["office:build2"]
+    # let go there: its jobs run again
+    resp = await _post(there, "/api/virtual-machines/build2/run/build")
+    assert (await _job(there, resp.json()["job"]))["status"] == "success"
+
+
+async def test_a_linked_build_machine_busy_or_unreachable(linked, tmp_path, monkeypatch):
+    """The machine there busy: the build waits; held too long without a
+    step: the hold ends there by itself; refused by the hold route to all
+    but a link."""
+    import asyncio
+    from omniacli import app as app_module
+    from .test_build_jobs import build_script, wait_for
+    here, there = linked
+    monkeypatch.setattr(app_module, "_BUILD_WAIT", 0.1)
+    # busy there: a slow command
+    slow = (await _post(there, "/api/virtual-machines/build2/run/slow")).json()["job"]
+    await _job(there, slow, until=("running",))
+    script = build_script(tmp_path)
+    here.settings.builds_file.write_text(yaml.safe_dump({"api": {
+        "build_on": ["office:build2"], "script": {"program": str(script), "args": ["one"]}}}))
+    row = (await here.get("/api/builds", headers=auth())).json()["builds"][0]
+    assert row["problems"] == ["build_on names machines of office, but sync names no shared space: "
+                               "its files do not reach them"]
+    job = (await _post(here, "/api/builds/api/run")).json()["job"]
+    for _ in range(100):
+        lines = (await here.get(f"/api/jobs/{job}", headers=auth())).json()["lines"]
+        if any("waiting for a free build machine" in line for line in lines):
+            break
+        await asyncio.sleep(0.05)
+    assert any("build2 on office: build2 is busy" in line for line in lines), lines
+    assert (await _post(there, f"/jobs/{slow}/stop"))
+    await wait_for(tmp_path / "one.env", "the build script")
+    # a user of there cannot hold: only a link
+    resp = await _post_json(there, "/api/virtual-machines/build2/hold", {"hold": "x"})
+    assert resp.status_code == 400 and "Only a linked OmniaCLI" in resp.json()["error"]
+    # no step for the lease: let go there by itself
+    monkeypatch.setattr(app_module, "_HOLD_LEASE", 0)
+    rows = {m["name"]: m for m in (await there.get("/api/virtual-machines", headers=auth())).json()["machines"]}
+    assert not rows["build2"]["busy"]
+    (tmp_path / "one.go").write_text("0")
+    data = await _job(here, job)
+    assert data["status"] == "success"
+    assert not any("not let go" in line for line in data["lines"]), data["lines"]

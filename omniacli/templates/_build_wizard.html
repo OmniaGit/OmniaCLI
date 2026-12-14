@@ -24,7 +24,10 @@
       <div class="form-grid" data-links hidden>
         <label for="bw-build-links">On linked OmniaCLIs</label>
         <div><input type="text" id="bw-build-links" class="mono" placeholder="office:build-windows, ...">
-          <span class="muted">&lt;link&gt;:&lt;machine&gt;, separated by commas (they do not build yet)</span></div>
+          <span class="muted">&lt;link&gt;:&lt;machine&gt;, separated by commas, taken after those above</span></div>
+        <label for="bw-sync">Shared spaces they get</label>
+        <div><input type="text" id="bw-sync" class="mono" placeholder="share/_build/api, share/Software">
+          <span class="muted">the build's files, in shared spaces synced with those links (&lt;space&gt; or &lt;space&gt;/&lt;folder&gt;, separated by commas): sent there before each step, brought back after it</span></div>
       </div>
     </div>
 
@@ -180,6 +183,7 @@
     machineList($("bw-build-machines"), local(values.build_on), "build");
     machineList($("bw-test-machines"), local(values.install_on), "test");
     $("bw-build-links").value = remote(values.build_on); $("bw-test-links").value = remote(values.install_on);
+    $("bw-sync").value = (values.sync || []).join(", ");
     const script = values.script || {};
     $("bw-program").value = script.program || ""; $("bw-args").value = join(script.args);
     $("bw-cwd").value = script.cwd || ""; $("bw-timeout").value = minutes(script.timeout, 14400);
@@ -221,6 +225,7 @@
     errorBox.hidden = true;
     if (n === 1 && !/^[A-Za-z0-9._-]{1,64}$/.test($("bw-name").value.trim())) return problem("A name: letters, digits and . _ -");
     if (n === 2 && !refs($("bw-build-machines"), $("bw-build-links").value).length) return problem("Choose at least one machine that builds it");
+    if (n === 2 && $("bw-build-links").value.trim() && !$("bw-sync").value.trim()) return problem("The shared spaces the linked machines get: their steps need the build's files");
     if (n === 3 && !$("bw-program").value.trim().startsWith("/")) return problem("The program by its absolute path");
     if (n === 5 && installing()) {
       if (!$("bw-output").value.trim().startsWith("/")) return problem("The folder the build writes its installers in, by its absolute path");
@@ -251,6 +256,7 @@
     return {
       original, name: $("bw-name").value.trim(), label: $("bw-label").value.trim(),
       build_on: refs($("bw-build-machines"), $("bw-build-links").value), install_on,
+      sync: $("bw-sync").value.split(",").map((t) => t.trim()).filter(Boolean),
       script: {program: $("bw-program").value.trim(), args: $("bw-args").value.trim(), cwd: $("bw-cwd").value.trim(),
                timeout: Number($("bw-timeout").value || 240) * 60},
       output: install_on.length ? $("bw-output").value.trim() : "",
@@ -267,6 +273,9 @@
     list.replaceChildren();
     if (d.actions.before_build) item("On this computer: " + (typeof d.actions.before_build === "string" ? d.actions.before_build : d.actions.before_build.program));
     item("Takes the first free of: " + d.build_on.join(", "));
+    if (d.build_on.some((r) => r.includes(":")))
+      item(d.sync.length ? "On a linked machine, each step gets " + d.sync.join(", ") + " before it and brings it back after"
+                         : "On a linked machine, its steps get no file: no shared space to sync");
     item(`Runs ${d.script.program} ${d.script.args} on this computer (at most ${d.script.timeout / 60} minutes)`);
     if (d.actions.after_build) item("On this computer: " + (typeof d.actions.after_build === "string" ? d.actions.after_build : d.actions.after_build.program));
     if (d.install_on.length) {

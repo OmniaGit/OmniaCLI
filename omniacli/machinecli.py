@@ -36,6 +36,7 @@ import signal
 import sys
 from pathlib import Path
 from typing import TextIO
+from urllib.parse import quote
 
 import httpx
 
@@ -95,7 +96,7 @@ async def submit(client: httpx.AsyncClient, machine: str, what: str, command: st
                  script: dict | None = None) -> str:
     """Start the job; its id. what "script": script is {script, args,
     timeout, label}."""
-    path = f"/api/virtual-machines/{machine}/" + (f"run/{command}" if what == "run" else what)
+    path = f"/api/virtual-machines/{quote(machine, safe='')}/" + (f"run/{command}" if what == "run" else what)
     resp = await _request(client, "POST", path, **({"json": script} if what == "script" else {}))
     if resp.status_code != 200:
         raise Refused(_error_of(resp))
