@@ -294,3 +294,28 @@ def test_list_sections():
     assert [i["name"] for i in found[1]["items"]] == ["solo"]
     # no groups: one section with no name
     assert listgroups.sections(items, [], lambda i: i["name"]) == [{"name": "", "items": items, "groups": [], "count": 4}]
+
+
+def test_the_users_file_keeps_its_owner_when_root_writes_it(tmp_path, monkeypatch):
+    """omniacli new-link-token --save run by root: the users file stays
+    OmniaCLI's user's, or OmniaCLI cannot read it any more."""
+    import os
+
+    from omniacli.config import load_access, save_access
+
+    path = tmp_path / "users.yaml"
+    path.write_text("users: {}\n")
+    st = path.stat()
+    chowned = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", lambda p, uid, gid: chowned.append((str(p), uid, gid)))
+    save_access(path, load_access(path))
+    if (st.st_uid, st.st_gid) == (0, 0):
+        assert chowned == []
+    else:
+        assert chowned == [(str(path) + ".tmp", st.st_uid, st.st_gid)]
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    # a new file, written by root, is root's
+    chowned.clear()
+    save_access(tmp_path / "new.yaml", load_access(path))
+    assert chowned == []

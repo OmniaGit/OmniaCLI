@@ -1026,7 +1026,9 @@ def _user_record(access: Access, name: str, password: str) -> dict:
 
 
 def save_access(path: Path, access: Access) -> None:
-    """Write the users file atomically, readable by its owner only."""
+    """Write the users file atomically, readable by its owner only; its
+    owner and group kept (root writing it from the command line, while
+    OmniaCLI runs as its own user, must not take it away from it)."""
     data = {
         "users": {n: _user_record(access, n, h) for n, h in access.users.items()},
         "links": {n: {"token": link.token, "role": link.role, **({"user": link.user} if link.user else {})}
@@ -1040,6 +1042,12 @@ def save_access(path: Path, access: Access) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(text)
+    try:
+        was = path.stat()
+    except FileNotFoundError:
+        was = None
+    if was is not None and os.geteuid() == 0 and (was.st_uid, was.st_gid) != (0, 0):
+        os.chown(tmp, was.st_uid, was.st_gid)
     os.replace(tmp, path)
 
 
