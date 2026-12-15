@@ -438,6 +438,15 @@
       const data = await rowPost("/run");
       if (data) location.href = prefix + "/jobs/" + data.job; else ev.target.disabled = false;
     };
+    for (const button of row.querySelectorAll("[data-build-sources]")) button.onclick = async (ev) => {
+      ev.target.disabled = true;
+      const resp = await fetch(url + "/sources", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                  body: JSON.stringify({test: button.dataset.buildSources === "test"})});
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok) { location.href = prefix + "/jobs/" + data.job; return; }
+      rowError.textContent = data.error || data.detail || ("Error " + resp.status); rowError.hidden = false;
+      ev.target.disabled = false;
+    };
     row.querySelector("[data-build-delete]").onclick = async () => {
       if (!confirm(`Delete the job ${name}? Its runs stay in the list.`)) return;
       if (await rowPost("/delete")) location.reload();

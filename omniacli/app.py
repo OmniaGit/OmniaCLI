@@ -40,7 +40,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
-from . import (backupchoices, builds, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
+from . import (backupchoices, builds, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
                sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, sharefiles, sharesync,
                workspacehelper, workspaceops)
 from .accesslog import AccessLog
@@ -1951,7 +1951,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             request, "jobs.html",
             {"jobs": found[:200], "total": len(found), "servers": names, "server": server, "q": q,
              "machines": machines, "machine": machine, "kinds": KINDS, "kind": kind,
-             "defined": defined, "defined_error": defined_error, "builds_file": settings.builds_file},
+             "defined": defined, "defined_error": defined_error, "builds_file": settings.builds_file,
+             "builds_credentials": builds_credentials() if defined is not None else []},
         )
 
     @app.get("/jobs/{job_id}")
@@ -2738,7 +2739,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         scopes = ([{"kind": "server", "name": n, "workspace": settings.workspace_of(n),
                     "credentials": credential_rows(found, f"server:{n}")} for n in sorted(settings.servers)]
                   + [{"kind": "workspace", "name": n, "workspace": None,
-                      "credentials": credential_rows(found, f"workspace:{n}")} for n in sorted(settings.workspaces)])
+                      "credentials": credential_rows(found, f"workspace:{n}")} for n in sorted(settings.workspaces)]
+                  + [{"kind": "builds", "name": gitcredentials.BUILDS_SCOPE.split(":", 1)[1], "workspace": None,
+                      "credentials": credential_rows(found, gitcredentials.BUILDS_SCOPE)}])
         return _TEMPLATES.TemplateResponse(
             request, "credentials.html",
             {"scopes": scopes, "error": error, "credentials_file": settings.credentials_file})
@@ -2750,7 +2753,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except gitcredentials.CredentialError as exc:
             return refuse(str(exc))
         name = scope.split(":", 1)[1]
-        if name not in (settings.servers if scope.startswith("server:") else settings.workspaces):
+        if scope != gitcredentials.BUILDS_SCOPE and \
+                name not in (settings.servers if scope.startswith("server:") else settings.workspaces):
             return refuse(f"No {scope.split(':', 1)[0]} {name}", status.HTTP_404_NOT_FOUND)
         return await change_credentials(scope, payload, delete=False)
 
@@ -5549,6 +5553,40 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             except OSError as exc:
                 return refuse(f"Cannot write {settings.builds_file}: {exc}", 500)
         return {"ok": True}
+
+    def builds_credentials() -> list[dict]:
+        """The builds' git credentials (gitcredentials.BUILDS_SCOPE), as the pages show them."""
+        try:
+            return credential_rows(gitcredentials.load(settings.credentials_file), gitcredentials.BUILDS_SCOPE)
+        except gitcredentials.CredentialError:
+            return []
+
+    async def build_sources(job: Job, build: "builds.Build", test: bool) -> dict:
+        """The recipe's repositories fetched and exported (buildsources.py)."""
+        try:
+            options = await asyncio.to_thread(gitcredentials.builds_options, settings.credentials_file)
+        except gitcredentials.CredentialError as exc:
+            raise JobFailed(f"the builds' git credentials: {exc}") from None
+        found = await buildsources.prepare(job, build.recipe, build.name, settings.builds_dir, options, test)
+        job.result = {**(job.result or {}), "test": test, "sources": found}
+        return found
+
+    @app.post("/api/builds/{name}/sources")
+    async def build_sources_run(name: str, payload: dict = Body(default={}), me: Principal = Depends(admin)):
+        """A recipe's sources made ready, as a job: its repositories fetched,
+        each one's commit chosen (test: the newest of its branches) and
+        exported to the build's sources folder."""
+        if me.kind == "build":
+            return refuse("A build cannot start a build")
+        build = defined_builds().get(name)
+        if build is None:
+            return refuse(f"No build {name}", status.HTTP_404_NOT_FOUND)
+        if build.recipe is None:
+            return refuse(f"The build {name} is made by a script: its sources are the script's business")
+        test = bool(payload.get("test"))
+        job = jobs.submit(f"Sources of {build.label or build.name} ({'test' if test else 'production'})",
+                          [build.key], f"manual: {me}", lambda job: build_sources(job, build, test), kind="build")
+        return {"job": job.id}
 
     @app.post("/api/builds/{name}/run")
     async def build_run(name: str, me: Principal = Depends(admin)):

@@ -1,5 +1,6 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {% extends "base.html" %}
+{% from "_credentials.html" import credentials_table, credentials_script %}
 {% block title %}Jobs · OmniaCLI{% endblock %}
 {% block content %}
 <h1>Jobs</h1>
@@ -45,6 +46,10 @@
       {% else %}<span class="muted">never run</span>{% endif %}</td>
     <td><div class="actions" style="margin: 0">
       <button type="button" data-build-run {% if b.job %}disabled title="It is running"{% elif b.steps %}disabled title="OmniaCLI does not run recipes yet"{% endif %}>Run</button>
+      {% if b.steps %}<button type="button" data-build-sources="test" {% if b.job %}disabled title="It is running"{% endif %}
+        title="Fetch its repositories and export the newest commit of each one's branches">Sources: test</button>
+      <button type="button" data-build-sources="production" {% if b.job %}disabled title="It is running"{% endif %}
+        title="Fetch its repositories and export each one's branch">Sources: production</button>{% endif %}
       <button type="button" data-build-edit>Change</button>
       <button type="button" data-build-delete {% if b.job %}disabled title="It is running"{% endif %}>Delete</button>
     </div><span class="error" data-build-error hidden></span></td>
@@ -55,6 +60,12 @@
 </table>
 </div></div>
 {% include "_build_wizard.html" %}
+<h3>Git credentials of the builds</h3>
+<p class="muted">One per host, for the repositories of every recipe of this OmniaCLI; a host without one is reached as OmniaCLI's user. The tokens are never shown again.</p>
+<div class="panel" style="margin-bottom: 12px">
+  {{ credentials_table(builds_credentials, prefix ~ "/api/credentials/", {"kind": "builds", "name": "omniacli"}, "the builds") }}
+</div>
+{{ credentials_script() }}
 <h2>Runs</h2>
 {% endif %}
 <p class="muted">{{ total }} job{{ "" if total == 1 else "s" }}{% if total > jobs | length %}, the last {{ jobs | length }} shown{% endif %}.</p>

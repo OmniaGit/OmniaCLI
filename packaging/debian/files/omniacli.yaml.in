@@ -32,6 +32,9 @@ auth:
 # required: where the backups and the jobs' logs go
 backup_dir: /var/lib/omniacli/backups
 jobs_dir: /var/lib/omniacli/jobs
+# the builds' clones of their repositories and each build's sources and
+# output (they may be large: put them on a disk with room):
+# builds_dir: /var/lib/omniacli/builds
 servers_file: /var/lib/omniacli/servers.yaml
 
 # the files the web interface writes; by default next to servers_file

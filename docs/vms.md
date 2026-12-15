@@ -609,9 +609,25 @@ api-tray:
   `venv`) become their paths in the machine.
 - `install_on` and `install` work as for a script; the installers are
   the results.
-- **Not run yet**: a recipe is defined, checked and kept; Run refuses it
-  until OmniaCLI runs recipes (the sources from the repositories, the
-  virtualenv, the services, the steps, the check before it starts).
+- **The sources** (*Sources: test* / *Sources: production* on the
+  recipe's row, `POST /api/builds/<name>/sources` with `{"test": true}`,
+  a job): OmniaCLI keeps one clone of each repository
+  (`git clone --mirror`, in `<builds_dir>/git/<host>/<path>.git`, shared
+  by every recipe that names it), fetches it, takes a commit and exports
+  its files with `git archive` to `<builds_dir>/work/<build>/sources/<repository>`,
+  with no git history, made again from nothing each time. A production
+  build takes `branch`; a test build the newest commit of `branch` and
+  `dev_branches` (a development branch missing is skipped and said). The
+  commit of each repository is in the job's log and result. `git archive`
+  does not take submodules. `builds_dir` is set in the main
+  configuration (default: next to `jobs_dir`): the clones may be large.
+- **The builds' git credentials**: one group for the whole OmniaCLI, one
+  user and token per host, shared by every recipe: on the Jobs page under
+  the defined jobs, and on the Git credentials page. A host without one is
+  reached as OmniaCLI's user; git never asks for a password.
+- **Not run yet**: Run refuses a recipe until OmniaCLI runs the rest (the
+  virtualenv, the services, the steps in the machine, the check before it
+  starts).
 
 **On the Jobs page** (admins): *Defined jobs* lists the builds, each
 with the machines it builds and installs on, its last run (built on

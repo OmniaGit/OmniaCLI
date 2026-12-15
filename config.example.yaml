@@ -20,6 +20,10 @@ auth:
 backup_dir: /var/backups/omniacli
 # one JSON file per job (log and result), the last 500 are kept
 jobs_dir: /var/lib/omniacli/jobs
+# the builds' clones of their repositories and each build's sources and
+# output (they may be large: put them on a disk with room); by default
+# next to jobs_dir:
+# builds_dir: /var/lib/omniacli/builds
 
 # The servers are kept in their own file, edited from the web interface
 # (Configuration page). A relative path is relative to this file.
