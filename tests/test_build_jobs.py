@@ -484,9 +484,15 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
             "kind": "builds", "name": "omniacli", "host": "git.example.com", "username": "me", "token": "t1"})
         assert resp.status_code == 200
 
+        # a machine here with the name of the one there gets no role from it
+        resp = await here.post(SAVE, headers=h, json={
+            "name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
+            "guest_user": "uomnia", "guest_password": "s3cret"})
+        assert resp.status_code == 200, resp.text
         # saved here: sent there, kept by the link; the credential waits for Send
         resp = await here.post("/api/builds/save", headers=h, json=recipe)
         assert resp.status_code == 200, resp.text
+        assert resp.json()["roles_given"] == []
         assert resp.json()["sent"] == ["--- the recipe api-tray sent to office (changed there)"]
         kept = yaml.safe_load(there_settings.builds_file.read_text())["api-tray"]
         assert kept["kept_by"] == "office" and kept["build_on"] == ["builder"] and "publish" not in kept

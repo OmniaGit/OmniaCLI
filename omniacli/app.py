@@ -5784,8 +5784,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"Cannot write {settings.builds_file}: {exc}", 500)
         async with vms_lock:
             vms = virtual_machines()
-            roles = [(r.vm, "build") for r in build.build_on] + [(r.vm, "test") for r in build.install_on
-                                                               if not r.link]
+            roles = [(r.vm, "build") for r in build.build_on if not r.link] + \
+                [(r.vm, "test") for r in build.install_on if not r.link]
             given = []
             for vm_name, role in roles:
                 vm = vms.get(vm_name)
