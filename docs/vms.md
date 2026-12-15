@@ -618,8 +618,13 @@ api-tray:
   with no git history, made again from nothing each time. A production
   build takes `branch`; a test build the newest commit of `branch` and
   `dev_branches` (a development branch missing is skipped and said). The
-  commit of each repository is in the job's log and result. `git archive`
-  does not take submodules. `builds_dir` is set in the main
+  commit of each repository is in the job's log and result. **Submodules**
+  are exported too, each from a clone of its own at the commit the
+  repository points to (as `git submodule update`), and those inside
+  them: a relative url is taken from the repository's, an ssh one
+  (`git@host:path`) is reached over https with the builds' credential of
+  that host; a submodule commit never pushed fails the job, saying which.
+  `builds_dir` is set in the main
   configuration (default: next to `jobs_dir`): the clones may be large.
 - **The builds' git credentials**: one group for the whole OmniaCLI, one
   user and token per host, shared by every recipe: on the Jobs page under

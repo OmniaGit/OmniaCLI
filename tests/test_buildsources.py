@@ -161,3 +161,83 @@ async def test_sources_from_the_jobs_page(client, tmp_path, monkeypatch):
     assert resp.status_code == 400 and "made by a script" in resp.json()["error"]
     assert (await client.post("/api/builds/nope/sources", headers=auth(), json={})).status_code == 404
     assert (await client.post("/api/builds/api-tray/sources", headers=auth("dev"), json={})).status_code == 403
+
+
+def gitlink(repo, path, sha, url):
+    """A submodule at path pointing at sha, as git submodule add leaves it."""
+    modules = repo / ".gitmodules"
+    old = modules.read_text() if modules.exists() else ""
+    modules.write_text(old + f'[submodule "{path}"]\n\tpath = {path}\n\turl = {url}\n')
+    sh("git", "add", ".gitmodules", cwd=repo)
+    sh("git", "update-index", "--add", "--cacheinfo", f"160000,{sha},{path}", cwd=repo)
+    sh("git", "commit", "-q", "-m", f"submodule {path}", cwd=repo)
+
+
+def bare_with(base, name, files):
+    bare = base / f"{name}.git"
+    sh("git", "init", "-q", "--bare", "-b", "main", str(bare))
+    seed = base / f"{name}_seed"
+    sh("git", "clone", "-q", str(bare), str(seed))
+    sh("git", "checkout", "-q", "-b", "main", cwd=seed)
+    sha = ""
+    for file, text in files.items():
+        sha = commit(seed, file, text, f"add {file}")
+    return bare, seed, sha
+
+
+async def test_submodules_are_exported_at_their_commits(tmp_path, monkeypatch):
+    base = remotes(tmp_path, monkeypatch)
+    # inner, inside lib, inside api: a relative url, an ssh one, a nested one
+    _, inner_seed, inner_sha = bare_with(base, "inner", {"inner.txt": "inner\n"})
+    sh("git", "push", "-q", "origin", "HEAD:main", cwd=inner_seed)
+    _, lib_seed, lib_first = bare_with(base, "lib", {"lib.py": "v1\n"})
+    gitlink(lib_seed, "deps/inner", inner_sha, "git@git.example.com:inner.git")
+    lib_sha = sh("git", "rev-parse", "HEAD", cwd=lib_seed)
+    commit(lib_seed, "lib.py", "v2 not pointed at\n", "later")
+    sh("git", "push", "-q", "origin", "HEAD:main", cwd=lib_seed)
+    api_seed = base / "api_seed"
+    sh("git", "checkout", "-q", "2026", cwd=api_seed)
+    gitlink(api_seed, "vendor/lib", lib_sha, "../lib.git")
+    sh("git", "push", "-q", "origin", "HEAD:2026", cwd=api_seed)
+
+    builds_dir = tmp_path / "builds"
+    build = recipe()
+    job = a_job()
+    found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), test=False)
+    api = builds_dir / "work" / "api-tray" / "sources" / "api"
+    # the commit api points at, not lib's newest; inner inside it
+    assert (api / "vendor" / "lib" / "lib.py").read_text() == "v1\n"
+    assert (api / "vendor" / "lib" / "deps" / "inner" / "inner.txt").read_text() == "inner\n"
+    assert not (api / "vendor" / "lib" / ".git").exists()
+    assert found["api"]["submodules"] == {
+        "vendor/lib": {"url": "https://git.example.com/lib.git", "commit": lib_sha},
+        "vendor/lib/deps/inner": {"url": "https://git.example.com/inner.git", "commit": inner_sha}}
+    assert "submodules" not in found["tools"]
+    assert any("api/vendor/lib/deps/inner: submodule https://git.example.com/inner.git" in line
+               for line in job.lines)
+    assert lib_first != lib_sha
+
+    # a submodule commit never pushed fails, saying which
+    commit(lib_seed, "lib.py", "local only\n", "not pushed")
+    gitlink(api_seed, "vendor/other", sh("git", "rev-parse", "HEAD", cwd=lib_seed), "../lib.git")
+    sh("git", "push", "-q", "origin", "HEAD:2026", cwd=api_seed)
+    try:
+        await buildsources.prepare(a_job(), build.recipe, build.name, builds_dir, (), test=False)
+        raise AssertionError("not failed")
+    except buildsources.JobFailed as exc:
+        assert "api/vendor/other: the commit" in str(exc) and "never pushed" in str(exc)
+
+
+def test_submodule_urls():
+    url = buildsources.submodule_url
+    parent = "https://git.example.com/group/api.git"
+    assert url(parent, "../tools.git") == "https://git.example.com/group/tools.git"
+    assert url(parent, "git@bitbucket.org:team/x.git") == "https://bitbucket.org/team/x.git"
+    assert url(parent, "ssh://git@github.com:22/team/x.git") == "https://github.com/team/x.git"
+    assert url(parent, "https://me@github.com/team/x") == "https://github.com/team/x"
+    for bad in ("http://h/x.git", "file:///etc/x", "/srv/x.git"):
+        try:
+            url(parent, bad)
+            raise AssertionError(f"{bad} not refused")
+        except buildsources.JobFailed:
+            pass
