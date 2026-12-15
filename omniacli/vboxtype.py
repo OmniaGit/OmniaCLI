@@ -278,7 +278,7 @@ class VBoxLinux(VmType):
         return (await self._machine(vm)).uuid
 
     async def run_command(self, job: Job, vm: VirtualMachine, host: VmHost, script: str, args: list[str],
-                          timeout: float) -> None:
+                          timeout: float, env: dict[str, str] | None = None) -> None:
         """Through the Guest Additions (guestcontrol run), as the account
         saved for the VM; the password in a file of host.private_dir, never
         on a command line. A Linux guest: script is a program or a script
@@ -291,7 +291,7 @@ class VBoxLinux(VmType):
         folder = Path(tempfile.mkdtemp(prefix="cmd-", dir=host.private_dir))
         try:
             guest = vbox.Guest(m.uuid, account["password"], folder, user=account.get("user") or vbox.GUEST_USER)
-            code = await guest.run(job, script, *args, timeout=timeout, check=False)
+            code = await guest.run(job, script, *args, timeout=timeout, check=False, env=env)
             exit_code = vbox.guest_exit(code)
             if exit_code is None:
                 raise JobFailed(f"{vm.name}: VirtualBox could not run {script} (VBoxManage exit {code}): see its log")

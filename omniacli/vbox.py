@@ -463,9 +463,12 @@ class Guest:
             cmd += ["--", *args]
         return await capture(cmd, timeout=timeout)
 
-    async def run(self, job: Job, exe: str, *args: str, timeout: float = CALL_TIMEOUT, check: bool = True) -> int:
-        """check False: its exit code, as VBoxManage gives it (guest_exit)."""
-        cmd = [VBOXMANAGE, "guestcontrol", self.vm, "run", *self._auth(), "--exe", exe]
+    async def run(self, job: Job, exe: str, *args: str, timeout: float = CALL_TIMEOUT, check: bool = True,
+                  env: dict[str, str] | None = None) -> int:
+        """check False: its exit code, as VBoxManage gives it (guest_exit).
+        env: variables added to the program's environment (--putenv)."""
+        cmd = [VBOXMANAGE, "guestcontrol", self.vm, "run", *self._auth(),
+               *[f"--putenv={k}={v}" for k, v in sorted((env or {}).items())], "--exe", exe]
         if args:
             cmd += ["--", *args]
         return await run(job, cmd, timeout=timeout, check=check)

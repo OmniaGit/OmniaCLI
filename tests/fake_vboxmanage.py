@@ -89,6 +89,9 @@ def guest_run(vm: dict, args: list):
     if script is not None:
         # a program of the guest: its output, then 32 + its exit code when it fails, as VirtualBox 7.0.26 does
         vm.setdefault("ran", []).append([exe, *rest])
+        envs = [a.split("=", 1)[1] for a in args[:args.index("--exe")] if a.startswith("--putenv=")]
+        if envs:
+            vm.setdefault("envs", []).append([exe, *envs])
         print(script.get("output", ""), flush=True)
         if script.get("creates_last_arg") and rest:
             # a program that writes the file its last argument names, on a

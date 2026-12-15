@@ -379,6 +379,7 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         "repositories": {"api": {"url": "https://git.example.com/api.git", "branch": "2026",
                                  "dev_branches": ["dev_2026"]}},
         "venv": {"python": "C:\\Python312\\python.exe", "requirements": ["api/README"]},
+        "env": {"API_VENV": "{venv}", "API_OUT": "{work}\\tray"},
         "steps": [{"script": "C:\\tools\\make.exe", "label": "compile",
                    "args": ["{sources}\\api\\README", "{python}", "{output}\\app-setup.exe"]}],
         "results": "*.exe", "publish": str(publish),
@@ -403,6 +404,8 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
          "--disable-pip-version-check", "-r", "W:\\api-tray\\sources\\api\\README"],
         ["C:\\tools\\make.exe", "W:\\api-tray\\sources\\api\\README",
          "C:\\omniacli\\venvs\\api-tray\\Scripts\\python.exe", "W:\\api-tray\\output\\app-setup.exe"]]
+    assert vm["envs"] == [["C:\\tools\\make.exe", "API_OUT=W:\\api-tray\\work\\tray",
+                           "API_VENV=C:\\omniacli\\venvs\\api-tray"]]
     assert (builds_vm / "api-tray" / "sources" / "api" / "sub" / "new.py").is_file()
     assert any("--- step 1: compile" in line for line in data["lines"])
 

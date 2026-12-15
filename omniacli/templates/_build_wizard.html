@@ -53,9 +53,12 @@
         <label for="bw-services">Services</label>
         <div><input type="text" id="bw-services" class="mono" placeholder="plm-build">
           <span class="muted">servers of the OmniaCLI that runs it, running while it builds, separated by commas</span></div>
+        <label for="bw-env">Environment</label>
+        <div><textarea id="bw-env" class="mono" rows="3" placeholder="API_VENV={venv}"></textarea>
+          <span class="muted">one NAME=value per line, for every step; the same <span class="mono">{places}</span></span></div>
         <label for="bw-steps">Steps</label>
         <div><textarea id="bw-steps" class="mono" rows="4" placeholder="C:\Windows\System32\cmd.exe /c {sources}\api\Setup\build_tray.bat"></textarea>
-          <span class="muted">one program of the machine per line, with its arguments, run in order; <span class="mono">{sources}</span>, <span class="mono">{work}</span>, <span class="mono">{output}</span>, <span class="mono">{tools}</span>, <span class="mono">{python}</span> are their paths in the machine</span></div>
+          <span class="muted">one program of the machine per line, with its arguments, run in order; <span class="mono">{sources}</span>, <span class="mono">{work}</span>, <span class="mono">{output}</span>, <span class="mono">{tools}</span>, <span class="mono">{venv}</span>, <span class="mono">{python}</span> are their paths in the machine</span></div>
         <label for="bw-steps-timeout">At most</label>
         <div><input type="number" id="bw-steps-timeout" min="1" max="1440" value="240"> minutes each</div>
         <label for="bw-results">Results</label>
@@ -236,6 +239,7 @@
     $("bw-venv-python").value = (values.venv || {}).python || "";
     $("bw-requirements").value = ((values.venv || {}).requirements || []).join(", ");
     $("bw-tools").value = (values.tools || []).join(", "); $("bw-services").value = (values.services || []).join(", ");
+    $("bw-env").value = Object.entries(values.env || {}).map(([k, v]) => `${k}=${v}`).join("\n");
     keptSteps = values.steps || [];
     $("bw-steps").value = keptSteps.map((st) => join([st.script, ...(st.args || [])])).join("\n");
     $("bw-steps-timeout").value = $("bw-steps-timeout").dataset.opened =
@@ -351,6 +355,8 @@
       return {...common, repositories: repositories() || {},
         venv: python ? {python, requirements: list($("bw-requirements").value)} : null,
         tools: list($("bw-tools").value), services: list($("bw-services").value), steps: steps(),
+        env: Object.fromEntries($("bw-env").value.split("\n").map((l) => l.trim()).filter(Boolean)
+          .map((l) => [l.split("=")[0].trim(), l.slice(l.indexOf("=") + 1)])),
         results: $("bw-results").value.trim() || "*", publish: $("bw-publish").value.trim()};
     }
     return {...common,

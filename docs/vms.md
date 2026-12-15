@@ -595,6 +595,8 @@ api-tray:
     requirements: [api/requirements_client.txt]   # files of the sources
   tools: [vc_runtime/14.44]           # folders of the tools folder (not in git)
   services: [plm-build]               # servers running while it builds
+  env:                                # variables of every step's environment
+    API_VENV: '{venv}'                # the same {places} as the steps
   steps:                              # run in the machine, in order
     - script: 'C:\Windows\System32\cmd.exe'
       args: ['/c', '{sources}\api\Setup\build_tray.bat']
@@ -605,8 +607,9 @@ api-tray:
 ```
 
 - In a step's program and arguments `{sources}`, `{work}`, `{output}`,
-  `{tools}` and `{python}` (the virtualenv's interpreter, only with
-  `venv`) become their paths in the machine.
+  `{tools}`, `{venv}` (the virtualenv's folder) and `{python}` (its
+  interpreter; both only with `venv`) become their paths in the machine,
+  in `env` too (passed with `guestcontrol run --putenv`).
 - **Built by a linked OmniaCLI** (`<link>:<machine>` in `build_on`):
   - **The recipe goes there by itself**: when it is saved here and before
     each run, as one of that OmniaCLI's builds, for its machine, *kept by*

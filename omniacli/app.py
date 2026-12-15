@@ -5172,7 +5172,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except virtualmachines.MachineRefused as exc:
             return refuse(str(exc), exc.code)
 
-    async def run_in_machine(job, vm, vm_type, script: str, args: list[str], timeout: float) -> None:
+    async def run_in_machine(job, vm, vm_type, script: str, args: list[str], timeout: float,
+                             env: dict[str, str] | None = None) -> None:
         """A command in the machine: started first when it is stopped. A
         machine started so is shut down when no other command came for
         _VM_IDLE_SHUTDOWN seconds after this one (shut_down_when_idle); one
@@ -5196,7 +5197,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             except JobFailed as exc:
                 raise virtualmachines.StartFailed(str(exc)) from None
             job.log(f"--- {script} {shlex.join(args)}".rstrip())
-            await vm_type.run_command(job, vm, vm_host, script, args, timeout)
+            if env:
+                job.log("    with " + " ".join(f"{k}={v}" for k, v in sorted(env.items())))
+            await vm_type.run_command(job, vm, vm_host, script, args, timeout, **({"env": env} if env else {}))
         finally:
             if vm.key in started_for_commands:
                 job.log(f"--- {vm.name} stays running: shut down at "
@@ -5442,7 +5445,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         for n, step in enumerate(recipe.steps, 1):
             job.log(f"--- step {n}" + (f": {step.label}" if step.label else ""))
             await run_in_machine(job, vm, vm_type, builds.fill(step.script, where),
-                                 [builds.fill(a, where) for a in step.args], step.timeout)
+                                 [builds.fill(a, where) for a in step.args], step.timeout,
+                                 {k: builds.fill(v, where) for k, v in recipe.env.items()})
 
     async def build_recipe_there(job: Job, build: "builds.Build", ref, test: bool) -> None:
         """The recipe built by the linked OmniaCLI of ref on its machine: the

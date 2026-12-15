@@ -814,11 +814,11 @@ class VmType(ABC):
         return type(self).poweroff is not VmType.poweroff
 
     async def run_command(self, job: Job, vm: VirtualMachine, host: VmHost, script: str, args: list[str],
-                          timeout: float) -> None:
+                          timeout: float, env: dict[str, str] | None = None) -> None:
         """Run script (its full path in the machine) with args in the
         running machine, its output into the job; JobFailed when it cannot
-        run or exits with an error. can_run_commands says whether the type
-        can."""
+        run or exits with an error. env: variables added to its environment.
+        can_run_commands says whether the type can."""
         raise JobFailed(f"A machine of type {self.name} runs no commands")
 
     @property

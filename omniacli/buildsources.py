@@ -96,7 +96,8 @@ def places(build: str, letter: str) -> dict[str, str]:
     """{sources}, {work}, {output}, {tools} and {python} in a Windows build machine."""
     root = f"{letter}:\\{build}"
     return {"sources": f"{root}\\sources", "work": f"{root}\\work", "output": f"{root}\\output",
-            "tools": f"{letter}:\\tools", "python": f"{venv_dir(build)}\\Scripts\\python.exe"}
+            "tools": f"{letter}:\\tools", "venv": venv_dir(build),
+            "python": f"{venv_dir(build)}\\Scripts\\python.exe"}
 
 
 def in_machine(path: str) -> str:

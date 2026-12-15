@@ -39,8 +39,10 @@ A build is made in one of two ways:
   - services: servers of this OmniaCLI that must run while it builds
     (an Odoo the program connects to);
   - steps: the programs run in the machine, in order, each a path there
-    with its arguments; {sources}, {work}, {output}, {tools} and
+    with its arguments; {sources}, {work}, {output}, {tools}, {venv} and
     {python} (the recipe's virtualenv) become their paths in the machine;
+  - env: variables added to the environment of every step, with the same
+    {places} in their values;
   - results: which files of {output} it made (*.exe);
   - publish: the folder of this host its results are copied to at the end.
 
@@ -103,12 +105,13 @@ from .virtualmachines import (MAX_COMMAND_TIMEOUT, Command, MachineRef, VirtualM
 BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # the keys of a build made by a script, and of one made by a recipe
 SCRIPT_KEYS = ("script", "sync", "output")
-RECIPE_KEYS = ("repositories", "venv", "tools", "services", "steps", "results", "publish")
+RECIPE_KEYS = ("repositories", "venv", "tools", "services", "env", "steps", "results", "publish")
 KEYS = ("label", "build_on", "install_on", "install", "actions", "kept_by", *SCRIPT_KEYS, *RECIPE_KEYS)
 # what of a recipe goes to a linked OmniaCLI that builds it (linked_recipe)
-LINKED_KEYS = ("label", "repositories", "venv", "tools", "services", "steps", "results")
+LINKED_KEYS = ("label", "repositories", "venv", "tools", "services", "env", "steps", "results")
 # what a step's script and arguments may name: its paths in the machine
-PLACES = ("sources", "work", "output", "tools", "python")
+PLACES = ("sources", "work", "output", "tools", "venv", "python")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 PLACE = re.compile(r"\{([a-z_]+)\}")
 STEP_NAME = "step"
 # a space of sync: its name (vmshares.SHARE_NAME), then a folder of it
@@ -260,6 +263,8 @@ class Recipe:
     results: str = "*"
     # the folder of this host its results are copied to ("": none)
     publish: str = ""
+    # variables added to the environment of every step, {place}s filled
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -420,8 +425,8 @@ def check_places(text: str, where: str, python: bool) -> None:
     for place in PLACE.findall(text):
         if place not in PLACES:
             raise ConfigError(f"{where}: no place {{{place}}} (they are {', '.join('{' + p + '}' for p in PLACES)})")
-        if place == "python" and not python:
-            raise ConfigError(f"{where}: {{python}} with no venv")
+        if place in ("python", "venv") and not python:
+            raise ConfigError(f"{where}: {{{place}}} with no venv")
 
 
 def parse_recipe(data: dict, where: str) -> Recipe:
@@ -458,6 +463,14 @@ def parse_recipe(data: dict, where: str) -> Recipe:
         for text in (step.script, *step.args):
             check_places(text, f"{where}, step {n}", venv is not None)
         steps.append(step)
+    env = data.get("env") or {}
+    if not isinstance(env, dict):
+        raise ConfigError(f"{where}: env is a mapping of variables")
+    for key, value in env.items():
+        if not ENV_NAME.fullmatch(str(key)) or not isinstance(value, (str, int, float)):
+            raise ConfigError(f"{where}: env {key!r}: a variable's name, and its value")
+        check_places(str(value), f"{where}, env {key}", venv is not None)
+    env = {str(k): str(v) for k, v in env.items()}
     tools = [_relative(t, f"{where}, tools") for t in _names(data.get("tools"), where, "tools")]
     services = _names(data.get("services"), where, "services")
     for service in services:
@@ -470,7 +483,7 @@ def parse_recipe(data: dict, where: str) -> Recipe:
     if publish and not os.path.isabs(publish):
         raise ConfigError(f"{where}: publish is an absolute path")
     return Recipe(repositories=repositories, steps=steps, venv=venv, tools=list(dict.fromkeys(tools)),
-                  services=list(dict.fromkeys(services)), results=results, publish=publish)
+                  services=list(dict.fromkeys(services)), results=results, publish=publish, env=env)
 
 
 def parse_build(name: str, data) -> Build:
@@ -574,6 +587,8 @@ def to_dict(build: Build) -> dict:
             out["tools"] = list(recipe.tools)
         if recipe.services:
             out["services"] = list(recipe.services)
+        if recipe.env:
+            out["env"] = dict(recipe.env)
         out["steps"] = [step.to_dict() for step in recipe.steps]
         if recipe.results != "*":
             out["results"] = recipe.results
