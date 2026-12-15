@@ -15,6 +15,9 @@
           <span class="muted">letters, digits and . _ -</span></div>
         <label for="bw-label">Description</label>
         <div><input type="text" id="bw-label" maxlength="200" placeholder="OdooPLM client"></div>
+        <label>Made by</label>
+        <div><label><input type="radio" name="bw-made" value="recipe" checked> a recipe: its repositories, virtualenv, tools, services and steps, run by any OmniaCLI</label><br>
+          <label><input type="radio" name="bw-made" value="script"> a build script of this computer, that sends its steps to the machine</label></div>
       </div>
     </div>
 
@@ -25,13 +28,45 @@
         <label for="bw-build-links">On linked OmniaCLIs</label>
         <div><input type="text" id="bw-build-links" class="mono" placeholder="office:build-windows, ...">
           <span class="muted">&lt;link&gt;:&lt;machine&gt;, separated by commas, taken after those above</span></div>
-        <label for="bw-sync">Shared spaces they get</label>
-        <div><input type="text" id="bw-sync" class="mono" placeholder="share/_build/api, share/Software">
+        <label for="bw-sync" data-made="script">Shared spaces they get</label>
+        <div data-made="script"><input type="text" id="bw-sync" class="mono" placeholder="share/_build/api, share/Software">
           <span class="muted">the build's files, in shared spaces synced with those links (&lt;space&gt; or &lt;space&gt;/&lt;folder&gt;, separated by commas): sent there before each step, brought back after it</span></div>
       </div>
     </div>
 
     <div data-step="3" hidden>
+      <div data-made="recipe">
+      <p>What the build needs, and what runs in the machine. The machine keeps nothing: the sources, the work folder and the output are folders of the OmniaCLI that runs it.</p>
+      <div class="form-grid">
+        <label for="bw-repos">Repositories</label>
+        <div><textarea id="bw-repos" class="mono" rows="3" placeholder="api https://git.example.com/api.git 2026 matteo_dev_2026"></textarea>
+          <span class="muted">one per line: name, https address, branch, then the development branches a test build may take</span></div>
+        <label for="bw-venv-python">Python virtualenv</label>
+        <div><input type="text" id="bw-venv-python" class="mono" placeholder="C:\Python312\python.exe">
+          <span class="muted">the base interpreter in the machine; empty: no virtualenv</span></div>
+        <label for="bw-requirements">Its requirements</label>
+        <div><input type="text" id="bw-requirements" class="mono" placeholder="api/requirements_client.txt">
+          <span class="muted">files of the sources, starting with the repository's name, separated by commas</span></div>
+        <label for="bw-tools">Tools</label>
+        <div><input type="text" id="bw-tools" class="mono" placeholder="vc_runtime_14.44">
+          <span class="muted">folders of the tools folder, separated by commas</span></div>
+        <label for="bw-services">Services</label>
+        <div><input type="text" id="bw-services" class="mono" placeholder="plm-build">
+          <span class="muted">servers of the OmniaCLI that runs it, running while it builds, separated by commas</span></div>
+        <label for="bw-steps">Steps</label>
+        <div><textarea id="bw-steps" class="mono" rows="4" placeholder="C:\Windows\System32\cmd.exe /c {sources}\api\Setup\build_tray.bat"></textarea>
+          <span class="muted">one program of the machine per line, with its arguments, run in order; <span class="mono">{sources}</span>, <span class="mono">{work}</span>, <span class="mono">{output}</span>, <span class="mono">{tools}</span>, <span class="mono">{python}</span> are their paths in the machine</span></div>
+        <label for="bw-steps-timeout">At most</label>
+        <div><input type="number" id="bw-steps-timeout" min="1" max="1440" value="240"> minutes each</div>
+        <label for="bw-results">Results</label>
+        <div><input type="text" id="bw-results" class="mono" value="*.exe">
+          <span class="muted">the files of <span class="mono">{output}</span> it makes</span></div>
+        <label for="bw-publish">Copied to</label>
+        <div><input type="text" id="bw-publish" class="mono" placeholder="/home/me/workspace_virtual_machine/share/Software/OmniaSolutions/api">
+          <span class="muted">a folder of this computer; empty: they stay in the output</span></div>
+      </div>
+      </div>
+      <div data-made="script">
       <p>The build script runs on this OmniaCLI's computer. It gets <span class="mono">OMNIACLI_MACHINE</span> (the machine it took), <span class="mono">OMNIACLI_URL</span>, <span class="mono">OMNIACLI_TOKEN</span> (valid for this build only) and <span class="mono">OMNIACLI_BUILD</span>, and sends its steps there with <span class="mono">omniacli machine script … "$OMNIACLI_MACHINE"</span>.</p>
       <div class="form-grid">
         <label for="bw-program">Program</label>
@@ -43,6 +78,7 @@
         <div><input type="text" id="bw-cwd" class="mono" placeholder="the program's folder"></div>
         <label for="bw-timeout">At most</label>
         <div><input type="number" id="bw-timeout" min="1" max="1440" value="240"> minutes</div>
+      </div>
       </div>
     </div>
 
@@ -59,8 +95,8 @@
     <div data-step="5" hidden>
       <p>The installers are the files the build wrote in its folder (new, or changed while it ran) whose name matches.</p>
       <div class="form-grid">
-        <label for="bw-output">The build writes them in</label>
-        <div><input type="text" id="bw-output" class="mono" placeholder="/home/me/workspace_virtual_machine/share">
+        <label for="bw-output" data-made="script">The build writes them in</label>
+        <div data-made="script"><input type="text" id="bw-output" class="mono" placeholder="/home/me/workspace_virtual_machine/share">
           <span class="muted">a folder of this computer</span></div>
         <label for="bw-installers">Their names</label>
         <div><input type="text" id="bw-installers" class="mono" value="*.exe"></div>
@@ -117,7 +153,7 @@
   const dialog = document.getElementById("build-dialog"), errorBox = document.getElementById("build-error");
   const $ = (id) => document.getElementById(id);
   const STEPS = ["", "What", "Build machines", "The build", "Test machines", "The installers", "Actions", "Summary"];
-  let step = 1, original = "", machines = [], links = [], kept = {};
+  let step = 1, original = "", machines = [], links = [], kept = {}, keptSteps = [];
 
   async function post(url, body) {
     errorBox.hidden = true;
@@ -127,9 +163,19 @@
     if (!resp.ok) { errorBox.textContent = data.error || data.detail || ("Error " + resp.status); errorBox.hidden = false; return null; }
     return data;
   }
-  // a list of words as one line, as a shell splits it again (builds.parse_args)
-  const quote = (w) => /^[A-Za-z0-9_@%+=:,.\/\\{}-]+$/.test(w) ? w : "'" + w.replace(/'/g, "'\"'\"'") + "'";
+  // a list of words as one line, and back (words): a word with a blank or a
+  // quote in it is quoted; a backslash is kept as it is (Windows paths), so
+  // the words go to OmniaCLI as a list, never as a line for a shell to split
+  const quote = (w) => w && !/[\s"']/.test(w) ? w : w.includes('"') ? "'" + w + "'" : '"' + w + '"';
   const join = (words) => (words || []).map(quote).join(" ");
+  function words(text) {
+    const out = [], re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+    let m;
+    while ((m = re.exec(text || "")) !== null) out.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]);
+    return out;
+  }
+  const list = (text) => text.split(",").map((t) => t.trim()).filter(Boolean);
+  const made = () => dialog.querySelector('input[name="bw-made"]:checked').value;
   const refs = (box, text) => [...box.querySelectorAll("input:checked")].map((c) => c.value)
     .concat(text.split(",").map((t) => t.trim()).filter(Boolean));
 
@@ -184,6 +230,17 @@
     machineList($("bw-test-machines"), local(values.install_on), "test");
     $("bw-build-links").value = remote(values.build_on); $("bw-test-links").value = remote(values.install_on);
     $("bw-sync").value = (values.sync || []).join(", ");
+    dialog.querySelector(`input[name="bw-made"][value="${values.script ? "script" : "recipe"}"]`).checked = true;
+    const repos = values.repositories || {};
+    $("bw-repos").value = Object.entries(repos).map(([n, r]) => [n, r.url, r.branch, ...(r.dev_branches || [])].join(" ")).join("\n");
+    $("bw-venv-python").value = (values.venv || {}).python || "";
+    $("bw-requirements").value = ((values.venv || {}).requirements || []).join(", ");
+    $("bw-tools").value = (values.tools || []).join(", "); $("bw-services").value = (values.services || []).join(", ");
+    keptSteps = values.steps || [];
+    $("bw-steps").value = keptSteps.map((st) => join([st.script, ...(st.args || [])])).join("\n");
+    $("bw-steps-timeout").value = $("bw-steps-timeout").dataset.opened =
+      minutes(keptSteps.length ? Math.max(...keptSteps.map((st) => st.timeout || 3600)) : 0, 14400);
+    $("bw-results").value = values.results || (values.repositories ? "*" : "*.exe"); $("bw-publish").value = values.publish || "";
     const script = values.script || {};
     $("bw-program").value = script.program || ""; $("bw-args").value = join(script.args);
     $("bw-cwd").value = script.cwd || ""; $("bw-timeout").value = minutes(script.timeout, 14400);
@@ -213,9 +270,12 @@
     $("build-step-name").textContent = `Step ${n} of 7: ${STEPS[n]}`;
     $("bw-back").disabled = n === 1;
     $("bw-next").hidden = n === 7;
-    $("bw-save").hidden = $("bw-save-run").hidden = n !== 7;
+    $("bw-save").hidden = n !== 7;
+    // a recipe is not run yet (builds.py): it is only saved
+    $("bw-save-run").hidden = n !== 7 || made() === "recipe";
     const ownMode = dialog.querySelector('input[name="bw-mode"]:checked').value === "script";
     for (const el of dialog.querySelectorAll("[data-own]")) el.hidden = !ownMode;
+    for (const el of dialog.querySelectorAll("[data-made]")) el.hidden = el.dataset.made !== made();
     for (const el of dialog.querySelectorAll("[data-installs]")) el.hidden = !installing();
     if (n === 7) summary();
   }
@@ -225,10 +285,14 @@
     errorBox.hidden = true;
     if (n === 1 && !/^[A-Za-z0-9._-]{1,64}$/.test($("bw-name").value.trim())) return problem("A name: letters, digits and . _ -");
     if (n === 2 && !refs($("bw-build-machines"), $("bw-build-links").value).length) return problem("Choose at least one machine that builds it");
-    if (n === 2 && $("bw-build-links").value.trim() && !$("bw-sync").value.trim()) return problem("The shared spaces the linked machines get: their steps need the build's files");
-    if (n === 3 && !$("bw-program").value.trim().startsWith("/")) return problem("The program by its absolute path");
+    if (n === 2 && made() === "script" && $("bw-build-links").value.trim() && !$("bw-sync").value.trim()) return problem("The shared spaces the linked machines get: their steps need the build's files");
+    if (n === 3 && made() === "script" && !$("bw-program").value.trim().startsWith("/")) return problem("The program by its absolute path");
+    if (n === 3 && made() === "recipe") {
+      if (!repositories()) return problem("Each repository: a name, its https address and its branch, on a line");
+      if (!steps().length) return problem("At least one step: a program of the machine");
+    }
     if (n === 5 && installing()) {
-      if (!$("bw-output").value.trim().startsWith("/")) return problem("The folder the build writes its installers in, by its absolute path");
+      if (made() === "script" && !$("bw-output").value.trim().startsWith("/")) return problem("The folder the build writes its installers in, by its absolute path");
       if (!$("bw-in-machine").value.trim()) return problem("How the machines see that folder");
     }
     return true;
@@ -241,6 +305,29 @@
     return text || undefined;
   }
 
+  // the repositories' lines as builds.yaml has them; null: a line is not whole
+  function repositories() {
+    const out = {};
+    for (const line of $("bw-repos").value.split("\n").map((l) => l.trim()).filter(Boolean)) {
+      const [name, url, branch, ...dev] = line.split(/\s+/);
+      if (!branch) return null;
+      out[name] = {url, branch, ...(dev.length ? {dev_branches: dev} : {})};
+    }
+    return Object.keys(out).length ? out : null;
+  }
+  // the steps' lines: a step whose line did not change keeps its label, and
+  // its own time limit while the field still shows the one it opened with
+  function steps() {
+    const timeout = Number($("bw-steps-timeout").value || 240) * 60;
+    const same = timeout === Number($("bw-steps-timeout").dataset.opened || 0) * 60;
+    return $("bw-steps").value.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
+      const was = keptSteps.find((st) => join([st.script, ...(st.args || [])]) === line);
+      if (was) return {...was, timeout: same && was.timeout ? was.timeout : timeout};
+      const [script, ...args] = words(line);
+      return {script, args, timeout};
+    });
+  }
+
   function collect() {
     const install_on = refs($("bw-test-machines"), $("bw-test-links").value);
     const ownMode = dialog.querySelector('input[name="bw-mode"]:checked').value === "script";
@@ -251,20 +338,28 @@
     }
     if (install_on.length) for (const m of ["before_install", "after_install"]) {
       const id = "bw-" + m.replace("_", "-"), script = $(id).value.trim();
-      if (script) actions[m] = {script, args: $(id + "-args").value.trim(), ...(kept[m] && kept[m].timeout ? {timeout: kept[m].timeout} : {})};
+      if (script) actions[m] = {script, args: words($(id + "-args").value), ...(kept[m] && kept[m].timeout ? {timeout: kept[m].timeout} : {})};
     }
-    return {
+    const common = {
       original, name: $("bw-name").value.trim(), label: $("bw-label").value.trim(),
       build_on: refs($("bw-build-machines"), $("bw-build-links").value), install_on,
-      sync: $("bw-sync").value.split(",").map((t) => t.trim()).filter(Boolean),
-      script: {program: $("bw-program").value.trim(), args: $("bw-args").value.trim(), cwd: $("bw-cwd").value.trim(),
-               timeout: Number($("bw-timeout").value || 240) * 60},
-      output: install_on.length ? $("bw-output").value.trim() : "",
       install: install_on.length ? {in_machine: $("bw-in-machine").value.trim(), installers: $("bw-installers").value.trim() || "*",
-        ...(ownMode ? {script: $("bw-install-script").value.trim()} : {}), args: $("bw-install-args").value.trim(),
+        ...(ownMode ? {script: $("bw-install-script").value.trim()} : {}), args: words($("bw-install-args").value),
         timeout: Number($("bw-install-timeout").value || 60) * 60} : null,
       actions,
     };
+    if (made() === "recipe") {
+      const python = $("bw-venv-python").value.trim();
+      return {...common, repositories: repositories() || {},
+        venv: python ? {python, requirements: list($("bw-requirements").value)} : null,
+        tools: list($("bw-tools").value), services: list($("bw-services").value), steps: steps(),
+        results: $("bw-results").value.trim() || "*", publish: $("bw-publish").value.trim()};
+    }
+    return {...common,
+      sync: list($("bw-sync").value),
+      script: {program: $("bw-program").value.trim(), args: words($("bw-args").value), cwd: $("bw-cwd").value.trim(),
+               timeout: Number($("bw-timeout").value || 240) * 60},
+      output: install_on.length ? $("bw-output").value.trim() : ""};
   }
 
   function summary() {
@@ -273,14 +368,23 @@
     list.replaceChildren();
     if (d.actions.before_build) item("On this computer: " + (typeof d.actions.before_build === "string" ? d.actions.before_build : d.actions.before_build.program));
     item("Takes the first free of: " + d.build_on.join(", "));
-    if (d.build_on.some((r) => r.includes(":")))
-      item(d.sync.length ? "On a linked machine, each step gets " + d.sync.join(", ") + " before it and brings it back after"
-                         : "On a linked machine, its steps get no file: no shared space to sync");
-    item(`Runs ${d.script.program} ${d.script.args} on this computer (at most ${d.script.timeout / 60} minutes)`);
+    if (d.steps) {
+      item("Brings the sources up to date: " + Object.entries(d.repositories).map(([n, r]) => `${n} (${r.branch})`).join(", "));
+      if (d.services.length) item("Starts " + d.services.join(", ") + " for the build, with its database made again");
+      if (d.venv) item(`Makes the virtualenv with ${d.venv.python}` + (d.venv.requirements.length ? ", from " + d.venv.requirements.join(", ") : ""));
+      if (d.tools.length) item("Gives the machine the tools " + d.tools.join(", "));
+      for (const st of d.steps) item(`In the machine: ${join([st.script, ...(st.args || [])])} (at most ${st.timeout / 60} minutes)`);
+      item(`Keeps the files ${d.results} it made` + (d.publish ? ", copied to " + d.publish : ""));
+    } else {
+      if (d.build_on.some((r) => r.includes(":")))
+        item(d.sync.length ? "On a linked machine, each step gets " + d.sync.join(", ") + " before it and brings it back after"
+                           : "On a linked machine, its steps get no file: no shared space to sync");
+      item(`Runs ${join([d.script.program, ...d.script.args])} on this computer (at most ${d.script.timeout / 60} minutes)`);
+    }
     if (d.actions.after_build) item("On this computer: " + (typeof d.actions.after_build === "string" ? d.actions.after_build : d.actions.after_build.program));
     if (d.install_on.length) {
-      item(`Takes the files ${d.install.installers} it wrote in ${d.output}`);
-      const how = d.install.script ? `${d.install.script} ${d.install.args}` : `the installer ${d.install.args}`;
+      item(`Takes the files ${d.install.installers} it wrote in ${d.output || "its output"}`);
+      const how = d.install.script ? join([d.install.script, ...d.install.args]) : `the installer ${join(d.install.args)}`;
       item(`On ${d.install_on.join(", ")}, all at once: ` + [d.actions.before_install && d.actions.before_install.script,
         how.replace("{installer}", d.install.in_machine + "\\<installer>"), d.actions.after_install && d.actions.after_install.script]
         .filter(Boolean).join(", then "));
@@ -301,7 +405,7 @@
   };
   $("bw-back").onclick = () => { let n = step - 1; if (n === 5 && !installing()) n = 4; show(Math.max(n, 1)); };
   $("bw-cancel").onclick = () => dialog.close();
-  for (const radio of dialog.querySelectorAll('input[name="bw-mode"]')) radio.onchange = () => show(step);
+  for (const radio of dialog.querySelectorAll('input[name="bw-mode"], input[name="bw-made"]')) radio.onchange = () => show(step);
   async function save(andRun) {
     const d = collect();
     const saved = await post("/api/builds/save", d);

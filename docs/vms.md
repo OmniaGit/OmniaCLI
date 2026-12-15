@@ -573,10 +573,51 @@ side; the build script and the sources stay on this host.
 - The installers come back with the spaces, so the machines of
   `install_on` here install them as after a build here.
 
+### Recipes
+
+A build made by a **recipe** says everything it needs in its definition,
+so that any OmniaCLI can run it: the build machine is only the engine
+that compiles. The sources, the work folder and the output are folders
+of the OmniaCLI that runs it, never kept in the machine. A build is made
+by a script or by a recipe, never both.
+
+```yaml
+api-tray:
+  label: api tray manager
+  build_on: [build-windows, office:build-windows]
+  repositories:                       # its sources, cloned and pulled by OmniaCLI
+    api:                              # the folder of the repository in {sources}
+      url: https://git.example.com/api.git    # https, no user or token in it
+      branch: '2026'                  # what a production build builds
+      dev_branches: [dev_2026]        # a test build takes the newest of these and branch
+  venv:                               # Python code: the recipe's own virtualenv
+    python: 'C:\Python312\python.exe' # the base interpreter in the machine
+    requirements: [api/requirements_client.txt]   # files of the sources
+  tools: [vc_runtime/14.44]           # folders of the tools folder (not in git)
+  services: [plm-build]               # servers running while it builds
+  steps:                              # run in the machine, in order
+    - script: 'C:\Windows\System32\cmd.exe'
+      args: ['/c', '{sources}\api\Setup\build_tray.bat']
+      label: tray
+      timeout: 7200                   # seconds (default 3600)
+  results: '*.exe'                    # the files of {output} it makes (default: all)
+  publish: /srv/share/Software/OmniaSolutions/api   # copied there at the end
+```
+
+- In a step's program and arguments `{sources}`, `{work}`, `{output}`,
+  `{tools}` and `{python}` (the virtualenv's interpreter, only with
+  `venv`) become their paths in the machine.
+- `install_on` and `install` work as for a script; the installers are
+  the results.
+- **Not run yet**: a recipe is defined, checked and kept; Run refuses it
+  until OmniaCLI runs recipes (the sources from the repositories, the
+  virtualenv, the services, the steps, the check before it starts).
+
 **On the Jobs page** (admins): *Defined jobs* lists the builds, each
 with the machines it builds and installs on, its last run (built on
 which machine, each install OK or not) and Run, Change, Delete. *New
-job…* opens the wizard: name, build machines, the build script, test
+job…* opens the wizard: name and how it is made (a recipe or a build
+script), build machines, the recipe or the build script, test
 machines, the installers and how they install, the actions, a summary;
 Save, or Save and run. A machine with no role gets the role it has in
 the build; one whose account is not saved is said so, with a link to

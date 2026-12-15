@@ -34,7 +34,7 @@
   <tr data-build="{{ b.name }}" data-values='{{ b | tojson }}'>
     <td><strong>{{ b.label or b.name }}</strong>{% if b.label %}<br><span class="muted mono">{{ b.name }}</span>{% endif %}
       {% for problem in b.problems %}<br><span class="error">{{ problem }}</span>{% endfor %}</td>
-    <td>Build</td>
+    <td>Build<br><span class="muted">{{ "recipe" if b.steps else "script" }}</span></td>
     <td>{% for m in b.build_on %}<a href="{{ prefix }}/jobs?machine={{ m | urlencode }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td>
     <td>{% for m in b.install_on or [] %}<a href="{{ prefix }}/jobs?machine={{ m | urlencode }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">—</span>{% endfor %}</td>
     <td>{% if b.job %}<a href="{{ prefix }}/jobs/{{ b.job }}" class="status running">{{ runner("mini") }}running</a>
@@ -44,7 +44,7 @@
         {% if b.last.error and not b.last.installs %}<br><span class="error">{{ b.last.error }}</span>{% endif %}
       {% else %}<span class="muted">never run</span>{% endif %}</td>
     <td><div class="actions" style="margin: 0">
-      <button type="button" data-build-run {% if b.job %}disabled title="It is running"{% endif %}>Run</button>
+      <button type="button" data-build-run {% if b.job %}disabled title="It is running"{% elif b.steps %}disabled title="OmniaCLI does not run recipes yet"{% endif %}>Run</button>
       <button type="button" data-build-edit>Change</button>
       <button type="button" data-build-delete {% if b.job %}disabled title="It is running"{% endif %}>Delete</button>
     </div><span class="error" data-build-error hidden></span></td>

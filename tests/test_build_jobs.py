@@ -323,3 +323,33 @@ async def test_builds_defined_from_the_jobs_page(client, fake_vbox, tmp_path):
     assert (await client.post("/api/builds/ghost/delete", headers=auth())).status_code == 404
     assert (await client.post("/api/builds/api2/delete", headers=auth())).status_code == 200
     assert yaml.safe_load(client.settings.builds_file.read_text()) == {}
+
+
+async def test_a_recipe_defined_from_the_jobs_page_is_kept_not_run(client, fake_vbox):
+    await machines(client, fake_vbox)
+    # as the wizard sends it: the words of each line as lists, Windows paths as they are
+    wizard = {"original": "", "name": "api-tray", "label": "api tray", "build_on": ["builder"],
+              "install_on": [], "install": None, "actions": {},
+              "repositories": {"api": {"url": "https://git.example.com/api.git", "branch": "2026",
+                                       "dev_branches": ["dev_2026"]}},
+              "venv": {"python": "C:\\Python312\\python.exe", "requirements": ["api/requirements_client.txt"]},
+              "tools": [], "services": ["plm-build"],
+              "steps": [{"script": "C:\\Windows\\System32\\cmd.exe",
+                         "args": ["/c", "{sources}\\api\\Setup\\build_tray.bat"], "timeout": 7200}],
+              "results": "*.exe", "publish": ""}
+    resp = await client.post("/api/builds/save", headers=auth(), json=wizard)
+    assert resp.status_code == 200, resp.text
+    stored = yaml.safe_load(client.settings.builds_file.read_text())["api-tray"]
+    assert "script" not in stored and "tools" not in stored and "publish" not in stored
+    assert stored["steps"] == [{"script": "C:\\Windows\\System32\\cmd.exe",
+                                "args": ["/c", "{sources}\\api\\Setup\\build_tray.bat"], "timeout": 7200}]
+    row = next(b for b in (await client.get("/api/builds", headers=auth())).json()["builds"] if b["name"] == "api-tray")
+    assert row["problems"] == [] and row["services"] == ["plm-build"]
+    page = (await client.get("/jobs", headers=auth())).text
+    assert 'data-build="api-tray"' in page and "OmniaCLI does not run recipes yet" in page
+    resp = await client.post("/api/builds/api-tray/run", headers=auth())
+    assert resp.status_code == 400 and "does not run recipes yet" in resp.json()["error"]
+    # a script and a recipe together are refused
+    resp = await client.post("/api/builds/save", headers=auth(),
+                             json={**wizard, "name": "both", "script": {"program": "/bin/true"}})
+    assert resp.status_code == 400 and "not both" in resp.json()["error"]

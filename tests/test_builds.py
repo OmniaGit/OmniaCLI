@@ -128,3 +128,85 @@ def test_a_machine_has_a_role():
     assert virtualmachines.parse_machine("b", {"type": "nope"}, {}).role == ""
     with pytest.raises(ConfigError, match="role is build or test"):
         virtualmachines.parse_machine("b", {"type": "nope", "role": "builder"}, {})
+
+
+def recipe():
+    return {
+        "label": "api tray",
+        "build_on": ["build-windows", "office:build-windows"],
+        "repositories": {
+            "api": {"url": "https://git.example.com/api.git", "branch": "2026", "dev_branches": ["dev_2026"]},
+            "OdooQtUi": {"url": "https://git.example.com/OdooQtUi.git", "branch": "2026"},
+        },
+        "venv": {"python": "C:\\Python312\\python.exe", "requirements": ["api/requirements_client.txt"]},
+        "tools": ["vc_runtime/14.44"],
+        "services": ["plm-build"],
+        "steps": [
+            {"script": "C:\\Windows\\System32\\cmd.exe", "label": "tray", "timeout": 7200,
+             "args": ["/c", "{sources}\\api\\Setup\\build_tray.bat", "{python}", "{output}"]},
+            "{python}",
+        ],
+        "results": "*.exe",
+        "publish": "/srv/share/Software/OmniaSolutions/api",
+    }
+
+
+def test_a_recipe_is_read_and_written_back(tmp_path):
+    b = builds.parse_build("api-tray", recipe())
+    assert b.script is None and b.recipe is not None
+    r = b.recipe
+    assert [x.name for x in r.repositories] == ["api", "OdooQtUi"]
+    assert r.repositories[0].dev_branches == ["dev_2026"] and r.repositories[1].dev_branches == []
+    assert r.venv.requirements == ["api/requirements_client.txt"]
+    assert r.steps[0].args[1] == "{sources}\\api\\Setup\\build_tray.bat" and r.steps[0].timeout == 7200
+    assert r.steps[1].script == "{python}" and r.results == "*.exe"
+    path = tmp_path / "builds.yaml"
+    builds.save(path, {"api-tray": b})
+    data = yaml.safe_load(path.read_text())["api-tray"]
+    assert "script" not in data and "sync" not in data
+    assert data["repositories"]["OdooQtUi"] == {"url": "https://git.example.com/OdooQtUi.git", "branch": "2026"}
+    assert data["steps"][1] == {"script": "{python}"}
+    assert builds.load(path)["api-tray"] == b
+
+
+def test_a_recipe_installs_without_output():
+    b = builds.parse_build("api-tray", {**recipe(), "install_on": ["test-sw"],
+                                        "install": {"in_machine": "Z:\\out"}})
+    assert b.install_on == [MachineRef("test-sw")]
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"script": "/x/build.sh"}, "by a script \\(script\\) or by a recipe"),
+    ({"sync": ["share"]}, "not both"),
+    ({"repositories": {}}, "needs repositories"),
+    ({"steps": []}, "needs steps"),
+    ({"steps": "C:\\x.bat"}, "steps is a list"),
+    ({"repositories": {"a b": {"url": "https://h/a.git", "branch": "x"}}}, "a repository's name"),
+    ({"repositories": {"api": {"url": "https://me:secret@h/a.git", "branch": "x"}}}, "no user or token"),
+    ({"repositories": {"api": {"url": "git@h:a.git", "branch": "x"}}}, "https://"),
+    ({"repositories": {"api": {"url": "https://h/a.git", "branch": ""}}}, "not a branch name"),
+    ({"repositories": {"api": {"url": "https://h/a.git", "branch": "x", "dev_branches": ["x"]}}}, "branch named twice"),
+    ({"repositories": {"api": {"url": "https://h/a.git", "branch": "x", "tag": "y"}}}, "no key tag"),
+    ({"venv": {"python": ""}}, "no python"),
+    ({"venv": {"python": "py", "requirements": ["other/req.txt"]}}, "not in a repository of the recipe"),
+    ({"venv": {"python": "py", "requirements": ["api/../../etc/passwd"]}}, "a path inside the folder"),
+    ({"venv": {"python": "py", "requirements": ["C:/req.txt"]}}, "a path inside the folder"),
+    ({"venv": None}, "\\{python\\} with no venv"),
+    ({"steps": [{"script": "{home}\\x.bat"}]}, "no place \\{home\\}"),
+    ({"tools": ["/opt/sdk"]}, "a path inside the folder"),
+    ({"services": ["bad name"]}, "not a server's name"),
+    ({"results": "out/*.exe"}, "no folder"),
+    ({"publish": "share/api"}, "publish is an absolute path"),
+])
+def test_wrong_recipes_are_refused(change, message):
+    with pytest.raises(ConfigError, match=message):
+        builds.parse_build("api-tray", {**recipe(), **change})
+
+
+def test_the_examples_of_the_module_are_valid():
+    text = builds.__doc__[builds.__doc__.index("    api:\n"):]
+    data = yaml.safe_load("\n".join(line[4:] for line in text.splitlines()))
+    assert sorted(data) == ["api", "api-tray"]
+    for name, value in data.items():
+        b = builds.parse_build(name, value)
+        assert builds.parse_build(name, builds.to_dict(b)) == b

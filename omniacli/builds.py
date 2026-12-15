@@ -21,6 +21,28 @@ says:
   after_build on this host, before_install and after_install in each
   machine that installs (a path there, as a machine's command).
 
+A build is made in one of two ways:
+
+- a script: the product's build script, run on this host (script, with
+  sync and output), which sends its steps to the machine itself;
+- a recipe: everything the build needs, said in the definition, so that
+  any OmniaCLI can run it (docs/vms.md, "Recipes"):
+  - repositories: the git repositories of its sources, each with its
+    url, its branch and its development branches; this OmniaCLI clones
+    and pulls them with its own git credentials;
+  - venv: when the code is Python, the virtualenv of this recipe in the
+    machine: the base interpreter there and the requirements files (paths
+    in the sources) its libraries come from;
+  - tools: what the build needs that is not in git (runtimes, SDKs): paths
+    in this OmniaCLI's tools folder;
+  - services: servers of this OmniaCLI that must run while it builds
+    (an Odoo the program connects to);
+  - steps: the programs run in the machine, in order, each a path there
+    with its arguments; {sources}, {work}, {output}, {tools} and
+    {python} (the recipe's virtualenv) become their paths in the machine;
+  - results: which files of {output} it made (*.exe);
+  - publish: the folder of this host its results are copied to at the end.
+
 They are kept in their own file (builds.yaml, next to the servers):
 
     api:
@@ -39,6 +61,25 @@ They are kept in their own file (builds.yaml, next to the servers):
       actions:
         before_build: /usr/local/bin/notify start
         after_install: {script: 'C:\\tests\\smoke.bat', timeout: 600}
+
+    api-tray:
+      label: api tray manager
+      build_on: [build-windows, office:build-windows]
+      repositories:
+        OmniaConfigurator3:
+          url: https://git.example.com/api.git
+          branch: '2026'
+          dev_branches: [matteo_dev_2026]
+      venv:
+        python: '%LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe'
+        requirements: [OmniaConfigurator3/requirements_client.txt]
+      tools: [vc_runtime_14.44.35211_x64]
+      services: [plm-build]
+      steps:
+        - {label: tray, script: 'C:\\Windows\\System32\\cmd.exe',
+           args: ['/c', '{sources}\\OmniaConfigurator3\\Setup\\build_tray.bat'], timeout: 7200}
+      results: '*.exe'
+      publish: /home/build/share/Software/OmniaSolutions/api
 """
 
 from __future__ import annotations
@@ -51,12 +92,21 @@ from pathlib import Path
 
 import yaml
 
-from .config import ConfigError
+from .config import SERVER_NAME, ConfigError
+from .workspacehelper import REPOSITORY as REPOSITORY_NAME
+from .workspaceops import BRANCH, REPOSITORY_URL
 from .virtualmachines import (MAX_COMMAND_TIMEOUT, Command, MachineRef, VirtualMachine, parse_args,
                               parse_command, parse_machine_ref)
 
 BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
-KEYS = ("label", "build_on", "sync", "install_on", "script", "output", "install", "actions")
+# the keys of a build made by a script, and of one made by a recipe
+SCRIPT_KEYS = ("script", "sync", "output")
+RECIPE_KEYS = ("repositories", "venv", "tools", "services", "steps", "results", "publish")
+KEYS = ("label", "build_on", "install_on", "install", "actions", *SCRIPT_KEYS, *RECIPE_KEYS)
+# what a step's script and arguments may name: its paths in the machine
+PLACES = ("sources", "work", "output", "tools", "python")
+PLACE = re.compile(r"\{([a-z_]+)\}")
+STEP_NAME = "step"
 # a space of sync: its name (vmshares.SHARE_NAME), then a folder of it
 SYNC_ENTRY = re.compile(r"([a-z0-9][a-z0-9_-]{0,31})(/.*)?")
 # the moments of the actions: on this host, then in each installing machine
@@ -158,10 +208,63 @@ def parse_install(value, where: str) -> Install:
 
 
 @dataclass
+class Repository:
+    """A git repository of a recipe's sources: cloned in a folder of its
+    name, built from branch, or from the newest of dev_branches and branch
+    in a test build."""
+
+    name: str
+    url: str
+    branch: str
+    dev_branches: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        out: dict = {"url": self.url, "branch": self.branch}
+        if self.dev_branches:
+            out["dev_branches"] = list(self.dev_branches)
+        return out
+
+
+@dataclass
+class Venv:
+    """The recipe's own virtualenv in the machine, for Python code: made
+    with python (the base interpreter there) and filled from requirements
+    (files of the sources, by their path there with /)."""
+
+    python: str
+    requirements: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        out: dict = {"python": self.python}
+        if self.requirements:
+            out["requirements"] = list(self.requirements)
+        return out
+
+
+@dataclass
+class Recipe:
+    """Everything a build needs, so that any OmniaCLI can run it."""
+
+    repositories: list[Repository]
+    steps: list[Command]
+    venv: Venv | None = None
+    # paths in the tools folder, with /
+    tools: list[str] = field(default_factory=list)
+    # servers of the OmniaCLI that runs it, running while it builds
+    services: list[str] = field(default_factory=list)
+    # the files of {output} it made
+    results: str = "*"
+    # the folder of this host its results are copied to ("": none)
+    publish: str = ""
+
+
+@dataclass
 class Build:
     name: str
     build_on: list[MachineRef]
-    script: HostProgram
+    # made by a script (script) or by a recipe (recipe): one of the two
+    script: HostProgram | None = None
+    recipe: Recipe | None = None
     label: str = ""
     install_on: list[MachineRef] = field(default_factory=list)
     output: str = ""
@@ -252,6 +355,112 @@ def parse_sync(value, where: str) -> list[tuple[str, str]]:
     return found
 
 
+def _names(value, where: str, what: str) -> list:
+    if value in (None, "", []):
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        raise ConfigError(f"{where}: {what} is a list")
+    return [str(v).strip() for v in value]
+
+
+def _relative(path: str, where: str) -> str:
+    """A path inside a folder, with /: no absolute path, no .. ."""
+    parts = path.replace("\\", "/").strip("/").split("/")
+    if not path or path.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", path) \
+            or any(p in ("", ".", "..") for p in parts):
+        raise ConfigError(f"{where}: {path!r} is a path inside the folder, with /")
+    return "/".join(parts)
+
+
+def parse_repositories(value, where: str) -> list[Repository]:
+    where = f"{where}, repositories"
+    if not isinstance(value, dict) or not value:
+        raise ConfigError(f"{where}: a mapping of repositories by name {{url, branch, dev_branches}} is needed")
+    found = []
+    for name, data in value.items():
+        name = str(name)
+        here = f"{where}, {name}"
+        if not REPOSITORY_NAME.fullmatch(name):
+            raise ConfigError(f"{here}: a repository's name is letters, digits and . _ - , at most 64")
+        if not isinstance(data, dict):
+            raise ConfigError(f"{here}: a mapping {{url, branch, dev_branches}} is needed")
+        unknown = set(data) - {"url", "branch", "dev_branches"}
+        if unknown:
+            raise ConfigError(f"{here}: no key {', '.join(sorted(unknown))}")
+        url = str(data.get("url") or "").strip()
+        if not REPOSITORY_URL.fullmatch(url) or ".." in url:
+            raise ConfigError(f"{here}: {url!r} is not an https:// address of a repository (no user or token "
+                              "in it: those are the git credentials of OmniaCLI)")
+        branches = [str(data.get("branch") or "").strip(), *_names(data.get("dev_branches"), here, "dev_branches")]
+        for branch in branches:
+            if not BRANCH.fullmatch(branch) or branch.startswith(("-", "/")) or ".." in branch:
+                raise ConfigError(f"{here}: {branch!r} is not a branch name")
+        if len(set(branches)) != len(branches):
+            raise ConfigError(f"{here}: a branch named twice")
+        found.append(Repository(name=name, url=url, branch=branches[0], dev_branches=branches[1:]))
+    return found
+
+
+def check_places(text: str, where: str, python: bool) -> None:
+    """The {place}s a step names: its paths in the machine."""
+    for place in PLACE.findall(text):
+        if place not in PLACES:
+            raise ConfigError(f"{where}: no place {{{place}}} (they are {', '.join('{' + p + '}' for p in PLACES)})")
+        if place == "python" and not python:
+            raise ConfigError(f"{where}: {{python}} with no venv")
+
+
+def parse_recipe(data: dict, where: str) -> Recipe:
+    if data.get("repositories") in (None, "", {}):
+        raise ConfigError(f"{where}: a recipe needs repositories (its sources)")
+    repositories = parse_repositories(data["repositories"], where)
+    venv = None
+    if data.get("venv") not in (None, "", {}):
+        value = data["venv"]
+        if not isinstance(value, dict):
+            raise ConfigError(f"{where}, venv: a mapping {{python, requirements}} is needed")
+        unknown = set(value) - {"python", "requirements"}
+        if unknown:
+            raise ConfigError(f"{where}, venv: no key {', '.join(sorted(unknown))}")
+        python = str(value.get("python") or "").strip()
+        if not python:
+            raise ConfigError(f"{where}, venv: no python (the base interpreter in the machine)")
+        requirements = [_relative(r, f"{where}, venv, requirements")
+                        for r in _names(value.get("requirements"), where, "requirements")]
+        names = {r.name for r in repositories}
+        for req in requirements:
+            if req.split("/")[0] not in names:
+                raise ConfigError(f"{where}, venv: {req} is not in a repository of the recipe "
+                                  "(its path starts with the repository's name)")
+        venv = Venv(python=python, requirements=requirements)
+    steps_data = data.get("steps")
+    if steps_data in (None, "", []):
+        raise ConfigError(f"{where}: a recipe needs steps (what runs in the machine)")
+    if not isinstance(steps_data, list):
+        raise ConfigError(f"{where}: steps is a list of programs run in the machine, in order")
+    steps = []
+    for n, entry in enumerate(steps_data, 1):
+        step = parse_command(STEP_NAME, entry, f"{where}, step {n}")
+        for text in (step.script, *step.args):
+            check_places(text, f"{where}, step {n}", venv is not None)
+        steps.append(step)
+    tools = [_relative(t, f"{where}, tools") for t in _names(data.get("tools"), where, "tools")]
+    services = _names(data.get("services"), where, "services")
+    for service in services:
+        if not SERVER_NAME.fullmatch(service) or len(service) > 64:
+            raise ConfigError(f"{where}: services {service!r} is not a server's name")
+    results = str(data.get("results") or "*").strip()
+    if "/" in results or "\\" in results:
+        raise ConfigError(f"{where}: results is a pattern of file names (*.exe), no folder")
+    publish = str(data.get("publish") or "").strip()
+    if publish and not os.path.isabs(publish):
+        raise ConfigError(f"{where}: publish is an absolute path")
+    return Recipe(repositories=repositories, steps=steps, venv=venv, tools=list(dict.fromkeys(tools)),
+                  services=list(dict.fromkeys(services)), results=results, publish=publish)
+
+
 def parse_build(name: str, data) -> Build:
     where = f"build {name}"
     if not BUILD_NAME.fullmatch(name or ""):
@@ -261,9 +470,18 @@ def parse_build(name: str, data) -> Build:
     unknown = set(data) - set(KEYS)
     if unknown:
         raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
-    if data.get("script") in (None, ""):
-        raise ConfigError(f"{where}: no script")
-    script = parse_host_program(data["script"], f"{where}, script", DEFAULT_BUILD_TIMEOUT)
+    given = {k for k in KEYS if data.get(k) not in (None, "", [], {})}
+    script_keys, recipe_keys = given & set(SCRIPT_KEYS), given & set(RECIPE_KEYS)
+    if script_keys and recipe_keys:
+        raise ConfigError(f"{where}: made by a script ({', '.join(sorted(script_keys))}) or by a recipe "
+                          f"({', '.join(sorted(recipe_keys))}), not both")
+    script, recipe = None, None
+    if recipe_keys:
+        recipe = parse_recipe(data, where)
+    elif data.get("script") in (None, ""):
+        raise ConfigError(f"{where}: no script, and no recipe (repositories and steps)")
+    else:
+        script = parse_host_program(data["script"], f"{where}, script", DEFAULT_BUILD_TIMEOUT)
     output = str(data.get("output") or "").strip()
     if output and not os.path.isabs(output):
         raise ConfigError(f"{where}: output is an absolute path")
@@ -284,14 +502,14 @@ def parse_build(name: str, data) -> Build:
     install = None
     if data.get("install") not in (None, "", {}):
         install = parse_install(data["install"], where)
-    if install_on and (install is None or not output):
+    if install_on and (install is None or not (output or recipe)):
         raise ConfigError(f"{where}: install_on needs output (where the build puts its installers) "
                           "and install (how the machines reach and install them)")
     if install is not None and not install_on:
         raise ConfigError(f"{where}: install with no machine in install_on")
     return Build(name=name, label=str(data.get("label") or "").strip()[:200],
                  build_on=_refs(data.get("build_on"), where, "build_on", needed=True),
-                 install_on=install_on, script=script, output=output, install=install,
+                 install_on=install_on, script=script, recipe=recipe, output=output, install=install,
                  host_actions=host_actions, machine_actions=machine_actions,
                  sync=parse_sync(data.get("sync"), where))
 
@@ -323,7 +541,22 @@ def to_dict(build: Build) -> dict:
         out["sync"] = [f"{space}/{folder}" if folder else space for space, folder in build.sync]
     if build.install_on:
         out["install_on"] = [str_ref(r) for r in build.install_on]
-    out["script"] = build.script.to_dict(DEFAULT_BUILD_TIMEOUT)
+    if build.script is not None:
+        out["script"] = build.script.to_dict(DEFAULT_BUILD_TIMEOUT)
+    if build.recipe is not None:
+        recipe = build.recipe
+        out["repositories"] = {r.name: r.to_dict() for r in recipe.repositories}
+        if recipe.venv is not None:
+            out["venv"] = recipe.venv.to_dict()
+        if recipe.tools:
+            out["tools"] = list(recipe.tools)
+        if recipe.services:
+            out["services"] = list(recipe.services)
+        out["steps"] = [step.to_dict() for step in recipe.steps]
+        if recipe.results != "*":
+            out["results"] = recipe.results
+        if recipe.publish:
+            out["publish"] = recipe.publish
     if build.output:
         out["output"] = build.output
     if build.install is not None:

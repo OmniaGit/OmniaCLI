@@ -5300,6 +5300,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         build script run here with what it needs to send its steps there
         (OMNIACLI_URL, OMNIACLI_TOKEN of this build only, OMNIACLI_MACHINE,
         OMNIACLI_BUILD), the machine let go, after_build here."""
+        if build.script is None:
+            raise JobFailed(f"the build {build.name} is made by a recipe: OmniaCLI does not run recipes yet")
         before = await asyncio.to_thread(output_files, build)
         token = secrets.token_urlsafe(32)
         env = ops.child_env({"OMNIACLI_URL": self_url, "OMNIACLI_TOKEN": token, "OMNIACLI_BUILD": job.id})
@@ -5416,7 +5418,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """What keeps the build's files from reaching its machines on links:
         a space of sync missing, not synced (scope linked), or not with that link."""
         links = sorted({r.link for r in build.build_on if r.link})
-        if not links:
+        if not links or build.recipe is not None:
+            # a recipe's files reach a linked machine with the recipe itself
             return []
         if not build.sync:
             return [f"build_on names machines of {', '.join(links)}, but sync names no shared space: "
@@ -5555,6 +5558,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         build = defined_builds().get(name)
         if build is None:
             return refuse(f"No build {name}", status.HTTP_404_NOT_FOUND)
+        if build.recipe is not None:
+            return refuse(f"The build {name} is made by a recipe: OmniaCLI does not run recipes yet")
         return {"job": build_job(build, f"manual: {me}").id}
 
     @app.post("/api/virtual-machines/{name}/run/{command}")
