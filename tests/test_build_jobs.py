@@ -278,7 +278,7 @@ async def test_builds_defined_from_the_jobs_page(client, fake_vbox, tmp_path):
               "actions": {"before_build": "/bin/true", "after_install": {"script": "/opt/after.sh", "args": "-v"}}}
     resp = await client.post("/api/builds/save", headers=auth(), json=wizard)
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"ok": True, "problems": [], "roles_given": ["builder", "tester"]}
+    assert resp.json() == {"ok": True, "problems": [], "roles_given": ["builder", "tester"], "sent": []}
     stored = yaml.safe_load(client.settings.builds_file.read_text())["api"]
     assert stored["script"] == {"program": str(script), "args": ["one", "a b"], "timeout": 600}
     assert stored["install"] == {"in_machine": "/mnt/out", "installers": "*.exe", "args": ["/quiet"], "timeout": 1200}
@@ -421,3 +421,117 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth())).json()["job"])
     assert data["status"] == "failed" and "does not see W:\\api-tray\\sources" in data["error"], data
     assert data["title"] == "Build api-tray (test)"
+
+
+async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypatch):
+    """A recipe here with build_on office:builder: sent there on save, the
+    builds' credential sent after Send and again when it changes, the build
+    run there and followed here, its results back here and published."""
+    import httpx
+    from omniacli import gitcredentials, linkcopy
+    from omniacli.app import create_app
+    from omniacli.auth import hash_token
+    from omniacli.config import parse_settings
+
+    from .conftest import USER_HASH, BasicAsSession
+    from .test_buildsources import remotes
+
+    monkeypatch.setattr(linkcopy, "POLL_EVERY", 0.02)
+    remotes(tmp_path, monkeypatch)
+    data = fake_vbox()
+    data["vms"][0].update(guest_user="uomnia", root_password="s3cret", scripts={
+        "C:\\Windows\\System32\\cmd.exe": {"output": "sources"},
+        "C:\\tools\\make.exe": {"output": "compiled", "creates_last_arg": True}})
+    fake_vbox(vms=data["vms"])
+
+    def settings_of(name, auth_extra):
+        conf = tmp_path / name
+        conf.mkdir()
+        return conf, parse_settings({"auth": {"users": {"admin": USER_HASH}, **auth_extra},
+                                     "backup_dir": str(tmp_path / f"{name}-backups"),
+                                     "jobs_dir": str(conf / "jobs"), "servers_file": "servers.yaml"}, base_dir=conf)
+    _, there_settings = settings_of("there", {"links": {"office": {"token": hash_token("office-token"),
+                                                                  "role": "admin"}}})
+    conf, here_settings = settings_of("here", {})
+    (conf / "links.yaml").write_text(yaml.safe_dump({"links": {"office": {"url": "http://there.test",
+                                                                          "token": "office-token"}}}))
+    here_settings = parse_settings({"auth": {"users": {"admin": USER_HASH}},
+                                    "backup_dir": str(tmp_path / "here-backups"), "jobs_dir": str(conf / "jobs"),
+                                    "servers_file": "servers.yaml"}, base_dir=conf)
+    there_app = create_app(there_settings)
+    here_app = create_app(here_settings, link_transport=httpx.ASGITransport(app=there_app))
+    publish = tmp_path / "published"
+    recipe = {"original": "", "name": "api-tray", "label": "api tray", "build_on": ["office:builder"],
+              "install_on": [], "install": None, "actions": {},
+              "repositories": {"api": {"url": "https://git.example.com/api.git", "branch": "2026",
+                                       "dev_branches": ["dev_2026"]}},
+              "steps": [{"script": "C:\\tools\\make.exe", "args": ["{output}\\app-setup.exe"]}],
+              "results": "*.exe", "publish": str(publish)}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(there_app)),
+                                 base_url="http://there.test") as there, \
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(here_app)),
+                              base_url="http://omniacli.test") as here:
+        h = auth() | {"Origin": "http://omniacli.test"}
+        t = auth() | {"Origin": "http://there.test"}
+        resp = await there.post(SAVE, headers=t, json={
+            "name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
+            "guest_user": "uomnia", "guest_password": "s3cret"})
+        assert resp.status_code == 200, resp.text
+        resp = await here.post("/api/credentials/save", headers=h, json={
+            "kind": "builds", "name": "omniacli", "host": "git.example.com", "username": "me", "token": "t1"})
+        assert resp.status_code == 200
+
+        # saved here: sent there, kept by the link; the credential waits for Send
+        resp = await here.post("/api/builds/save", headers=h, json=recipe)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["sent"] == ["--- the recipe api-tray sent to office (changed there)"]
+        kept = yaml.safe_load(there_settings.builds_file.read_text())["api-tray"]
+        assert kept["kept_by"] == "office" and kept["build_on"] == ["builder"] and "publish" not in kept
+        row = (await here.get("/api/builds", headers=h)).json()["builds"][0]
+        assert row["send"] == [{"link": "office", "host": "git.example.com"}]
+        assert gitcredentials.BUILDS_SCOPE not in gitcredentials.load(there_settings.credentials_file)
+        page = (await there.get("/jobs", headers=t)).text
+        assert "sent by the link office" in page
+        # there, it is not changed from its page, nor taken by another link's recipe
+        resp = await there.post("/api/builds/save", headers=t, json={**recipe, "original": "api-tray",
+                                                                       "build_on": ["builder"]})
+        assert resp.status_code == 400 and "kept by the link office" in resp.json()["error"]
+        resp = await there.post("/api/builds/api-tray/linked", headers=t, json=builds_linked(recipe))
+        assert resp.status_code == 400 and "Only a linked OmniaCLI" in resp.json()["error"]
+
+        resp = await here.post("/api/builds/credentials/send", headers=h,
+                               json={"link": "office", "host": "git.example.com"})
+        assert resp.status_code == 200, resp.text
+        there_creds = gitcredentials.load(there_settings.credentials_file)[gitcredentials.BUILDS_SCOPE]
+        assert there_creds["git.example.com"].token == "t1"
+        assert (await here.get("/api/builds", headers=h)).json()["builds"][0]["send"] == []
+        assert "t1" not in (conf / "builds_links.yaml").read_text()
+
+        # the token changes here: the run sends it again, then builds there
+        await here.post("/api/credentials/save", headers=h, json={
+            "kind": "builds", "name": "omniacli", "host": "git.example.com", "username": "me", "token": "t2"})
+        job = (await here.post("/api/builds/api-tray/run", headers=h, json={"test": True})).json()["job"]
+        data = await wait_job(here, job)
+        log = "\n".join(data["lines"])
+        assert data["status"] == "success", log
+        assert "the builds' credential of git.example.com changed here: sent again to office" in log
+        assert gitcredentials.load(there_settings.credentials_file)[gitcredentials.BUILDS_SCOPE][
+            "git.example.com"].token == "t2"
+        assert "  office: " in log and "--- step 1" in log and "t2" not in log
+        assert data["result"]["machine"] == "office:builder" and data["result"]["results"] == ["app-setup.exe"]
+        assert data["result"]["sources"]["api"]["branch"] == "dev_2026"
+        assert (publish / "app-setup.exe").read_text() == "made in the guest\n"
+        assert (here_settings.builds_dir / "vm" / "api-tray" / "output" / "app-setup.exe").is_file()
+        # the sources were exported there, not here
+        assert not (here_settings.builds_dir / "vm" / "api-tray" / "sources").exists()
+        assert (there_settings.builds_dir / "vm" / "api-tray" / "sources" / "api").is_dir()
+
+        # a result there is reached by its name only
+        bad = await there.get("/api/builds/api-tray/results/..%2Fsources", headers=t)
+        assert bad.status_code == 404
+
+
+def builds_linked(recipe):
+    from omniacli import builds
+    return builds.linked_recipe(builds.parse_build(recipe["name"], {
+        k: v for k, v in recipe.items() if k in builds.KEYS and v not in (None, "", [], {})}), "builder")

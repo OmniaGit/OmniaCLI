@@ -408,6 +408,7 @@
     const d = collect();
     const saved = await post("/api/builds/save", d);
     if (!saved) return;
+    if ((saved.sent || []).length) alert(saved.sent.join("\n"));
     if (andRun) {
       const run = await post("/api/builds/" + encodeURIComponent(d.name) + "/run");
       if (run) location.href = prefix + "/jobs/" + run.job;
@@ -439,6 +440,18 @@
                                               body: JSON.stringify({test: button.dataset.buildRun !== "production"})});
       const data = await resp.json().catch(() => ({}));
       if (resp.ok) { location.href = prefix + "/jobs/" + data.job; return; }
+      rowError.textContent = data.error || data.detail || ("Error " + resp.status); rowError.hidden = false;
+      ev.target.disabled = false;
+    };
+    for (const button of row.querySelectorAll("[data-send-credential]")) button.onclick = async (ev) => {
+      const {link, host} = button.dataset;
+      if (!confirm(`Send the builds' credential of ${host} to ${link}? After this, a change of it here goes there by itself.`)) return;
+      ev.target.disabled = true;
+      rowError.hidden = true;
+      const resp = await fetch(prefix + "/api/builds/credentials/send", {method: "POST",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({link, host})});
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok) { location.reload(); return; }
       rowError.textContent = data.error || data.detail || ("Error " + resp.status); rowError.hidden = false;
       ev.target.disabled = false;
     };

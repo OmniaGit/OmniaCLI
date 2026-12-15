@@ -607,6 +607,23 @@ api-tray:
 - In a step's program and arguments `{sources}`, `{work}`, `{output}`,
   `{tools}` and `{python}` (the virtualenv's interpreter, only with
   `venv`) become their paths in the machine.
+- **Built by a linked OmniaCLI** (`<link>:<machine>` in `build_on`):
+  - **The recipe goes there by itself**: when it is saved here and before
+    each run, as one of that OmniaCLI's builds, for its machine, *kept by*
+    the link (its row says so; it is changed only from here; a build of
+    its own with the same name is never overwritten). `publish`,
+    `install_on`, `install` and the actions stay here.
+  - **The credentials**: the builds' credential of a host the recipe uses
+    goes there only after an admin presses *Send* on the build's row (once
+    per link and host); after that, when it changes here it is sent again
+    by itself before the next run, said in the job's log. What was sent
+    is noted in `builds_links.yaml` (a digest, never the token).
+  - **The run**: that OmniaCLI fetches and exports the sources itself
+    (every OmniaCLI keeps its own clones) and builds as above; its job's
+    log comes here line by line, stopping here stops it there; then its
+    results are downloaded here (`GET /api/builds/<name>/results/<file>`)
+    into this build's output, published and installed here.
+  - The link's token needs the admin role there.
 - `install_on` and `install` work as for a script; the installers are
   the results copied to `publish`, so `install_on` needs `publish`.
 - **The sources** (first part of a run; alone: `POST
@@ -634,9 +651,10 @@ api-tray:
   build run <name> [--production]`), one job:
   1. `before_build` on this host; the sources (above); `work` and
      `output` emptied; each of `tools` must be in `<builds_dir>/vm/tools`.
-  2. A free build machine of this OmniaCLI is taken (machines of linked
-     OmniaCLIs are left out for now) and started if stopped. **A Windows
-     machine** (`vbox_windows`) only, for now.
+  2. A free build machine of this OmniaCLI is taken and started if
+     stopped. **A Windows machine** (`vbox_windows`) only, for now. None
+     free and `build_on` names a machine of a linked OmniaCLI: that
+     OmniaCLI builds it (below); none there either: the build waits.
   3. **The builds' folder**: `<builds_dir>/vm` is a shared folder of every
      build machine (role `build`, or named by a recipe), `omniacli-builds`,
      on the letter `builds_letter` (main configuration, default `W`),

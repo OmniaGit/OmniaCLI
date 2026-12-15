@@ -90,6 +90,7 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -103,7 +104,9 @@ BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # the keys of a build made by a script, and of one made by a recipe
 SCRIPT_KEYS = ("script", "sync", "output")
 RECIPE_KEYS = ("repositories", "venv", "tools", "services", "steps", "results", "publish")
-KEYS = ("label", "build_on", "install_on", "install", "actions", *SCRIPT_KEYS, *RECIPE_KEYS)
+KEYS = ("label", "build_on", "install_on", "install", "actions", "kept_by", *SCRIPT_KEYS, *RECIPE_KEYS)
+# what of a recipe goes to a linked OmniaCLI that builds it (linked_recipe)
+LINKED_KEYS = ("label", "repositories", "venv", "tools", "services", "steps", "results")
 # what a step's script and arguments may name: its paths in the machine
 PLACES = ("sources", "work", "output", "tools", "python")
 PLACE = re.compile(r"\{([a-z_]+)\}")
@@ -277,6 +280,9 @@ class Build:
     machine_actions: dict[str, Command] = field(default_factory=dict)
     # the shared spaces synced around a step on a linked machine: (space, folder or "")
     sync: list[tuple[str, str]] = field(default_factory=list)
+    # a recipe a linked OmniaCLI sent to be built here: that link's name
+    # (it keeps it: changed only by it); "" one of this OmniaCLI's own
+    kept_by: str = ""
 
     @property
     def key(self) -> str:
@@ -516,7 +522,12 @@ def parse_build(name: str, data) -> Build:
                           "and install (how the machines reach and install them)")
     if install is not None and not install_on:
         raise ConfigError(f"{where}: install with no machine in install_on")
-    return Build(name=name, label=str(data.get("label") or "").strip()[:200],
+    kept_by = str(data.get("kept_by") or "").strip()
+    if kept_by and recipe is None:
+        raise ConfigError(f"{where}: kept_by is for a recipe a linked OmniaCLI sent")
+    if kept_by and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", kept_by):
+        raise ConfigError(f"{where}: kept_by is a link's name")
+    return Build(name=name, label=str(data.get("label") or "").strip()[:200], kept_by=kept_by,
                  build_on=_refs(data.get("build_on"), where, "build_on", needed=True),
                  install_on=install_on, script=script, recipe=recipe, output=output, install=install,
                  host_actions=host_actions, machine_actions=machine_actions,
@@ -545,6 +556,8 @@ def to_dict(build: Build) -> dict:
     out: dict = {}
     if build.label:
         out["label"] = build.label
+    if build.kept_by:
+        out["kept_by"] = build.kept_by
     out["build_on"] = [str_ref(r) for r in build.build_on]
     if build.sync:
         out["sync"] = [f"{space}/{folder}" if folder else space for space, folder in build.sync]
@@ -576,6 +589,20 @@ def to_dict(build: Build) -> dict:
     if actions:
         out["actions"] = actions
     return out
+
+
+def linked_recipe(build: Build, vm: str) -> dict:
+    """What a linked OmniaCLI gets of a recipe to build it on its machine vm:
+    the recipe without what stays here (publish, install, actions)."""
+    data = to_dict(build)
+    return {**{k: data[k] for k in LINKED_KEYS if k in data}, "build_on": [vm]}
+
+
+def hosts(build: Build) -> list[str]:
+    """The hosts of a recipe's repositories (their credentials)."""
+    if build.recipe is None:
+        return []
+    return sorted({urlsplit(r.url).netloc.lower() for r in build.recipe.repositories} - {""})
 
 
 def str_ref(ref: MachineRef) -> str:

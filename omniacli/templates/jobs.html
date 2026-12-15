@@ -34,7 +34,11 @@
   {% for b in defined %}
   <tr data-build="{{ b.name }}" data-values='{{ b | tojson }}'>
     <td><strong>{{ b.label or b.name }}</strong>{% if b.label %}<br><span class="muted mono">{{ b.name }}</span>{% endif %}
-      {% for problem in b.problems %}<br><span class="error">{{ problem }}</span>{% endfor %}</td>
+      {% if b.kept_by %}<br><span class="muted">sent by the link {{ b.kept_by }}: changed there</span>{% endif %}
+      {% for problem in b.problems %}<br><span class="error">{{ problem }}</span>{% endfor %}
+      {% for s in b.send %}<br><span class="error">the builds' credential of {{ s.host }} is not on {{ s.link }}</span>
+        <button type="button" data-send-credential data-link="{{ s.link }}" data-host="{{ s.host }}"
+          title="Send it to {{ s.link }}: after this, a change of it here goes there by itself">Send</button>{% endfor %}</td>
     <td>Build<br><span class="muted">{{ "recipe" if b.steps else "script" }}</span></td>
     <td>{% for m in b.build_on %}<a href="{{ prefix }}/jobs?machine={{ m | urlencode }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td>
     <td>{% for m in b.install_on or [] %}<a href="{{ prefix }}/jobs?machine={{ m | urlencode }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">—</span>{% endfor %}</td>
@@ -48,7 +52,7 @@
       {% if b.steps %}<button type="button" data-build-run="test" {% if b.job %}disabled title="It is running"{% else %}title="Built from the newest commit of each repository's branches"{% endif %}>Run: test</button>
       <button type="button" data-build-run="production" {% if b.job %}disabled title="It is running"{% else %}title="Built from each repository's branch"{% endif %}>Run: production</button>
       {% else %}<button type="button" data-build-run {% if b.job %}disabled title="It is running"{% endif %}>Run</button>{% endif %}
-      <button type="button" data-build-edit>Change</button>
+      <button type="button" data-build-edit {% if b.kept_by %}disabled title="Sent by the link {{ b.kept_by }}: change it there"{% endif %}>Change</button>
       <button type="button" data-build-delete {% if b.job %}disabled title="It is running"{% endif %}>Delete</button>
     </div><span class="error" data-build-error hidden></span></td>
   </tr>

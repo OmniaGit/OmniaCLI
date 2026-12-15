@@ -40,7 +40,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
-from . import (backupchoices, builds, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
+from . import (backupchoices, builds, buildlinks, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
                sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, sharefiles, sharesync,
                workspacehelper, workspaceops)
 from .accesslog import AccessLog
@@ -5271,11 +5271,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log(f"WARNING: {builds.str_ref(ref)} not let go ({describe_error(exc)}): "
                     f"it is free again {_HOLD_LEASE // 60} minutes after the last step")
 
-    async def take_build_machine(job: Job, build: "builds.Build") -> "virtualmachines.VirtualMachine | None":
+    async def take_build_machine(job: Job, build: "builds.Build",
+                                 wait: bool = True) -> "virtualmachines.VirtualMachine | None":
         """The first machine of build_on that is free, held for the build
         (build_holding here, the hold route on a linked OmniaCLI) until it
         ends: while all are busy, waiting; when none could ever build, the
-        job fails. None: a machine of a linked OmniaCLI (remote_holds)."""
+        job fails. None: a machine of a linked OmniaCLI (remote_holds); with
+        wait False (build_on of this OmniaCLI only), none free now."""
         said = ""
         while True:
             vms, types = virtual_machines(), vm_types()
@@ -5307,6 +5309,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     job.machines = list(dict.fromkeys([vm.name, *(r.vm for r in build.install_on if not r.link)]))
                     job.log(f"--- {vm.name} builds it")
                     return vm
+            if not wait:
+                job.log("--- no machine of this OmniaCLI is free now (" + "; ".join(reasons) + ")")
+                return None
             if not busy:
                 raise JobFailed("no machine of build_on can build it: " + "; ".join(reasons))
             now = "; ".join(reasons)
@@ -5362,62 +5367,31 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     async def run_recipe(job: Job, build: "builds.Build", test: bool) -> None:
         """A build made by a recipe (buildsources.py): before_build here; a
-        free build machine of this OmniaCLI taken; the sources fetched and
-        exported, work and output emptied; in the machine the recipe's
-        folder checked, the virtualenv made and filled, the steps run in
-        order; the results kept and published; the machine let go;
+        build machine of build_on: one of this OmniaCLI free now
+        (build_recipe_here), else the recipe built by the linked OmniaCLI of
+        the first <link>:<machine> (build_recipe_there; with machines of
+        this OmniaCLI only, waiting for one); the results kept and published;
         after_build here; the published results installed."""
         recipe = build.recipe
         local = [r for r in build.build_on if not r.link]
-        if not local:
-            raise JobFailed("a recipe runs on a machine of this OmniaCLI for now: build_on names only "
-                            "machines of linked OmniaCLIs")
-        if len(local) != len(build.build_on):
-            job.log("--- the machines of linked OmniaCLIs in build_on are left out: a recipe runs on "
-                    "this OmniaCLI's for now")
+        remote = [r for r in build.build_on if r.link]
         env = ops.child_env({"OMNIACLI_BUILD": job.id})
         if "before_build" in build.host_actions:
             await run_host_program(job, build.host_actions["before_build"], "before_build", env)
-        job.log(f"--- {'test' if test else 'production'} build: the sources")
-        await build_sources(job, build, test)
-        folder = await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)
-        missing = [t for t in recipe.tools if not (buildsources.tools_dir(settings.builds_dir) / t).exists()]
-        if missing:
-            raise JobFailed(f"no tool {', '.join(missing)} in {buildsources.tools_dir(settings.builds_dir)}")
-        vm = await take_build_machine(job, dataclasses.replace(build, build_on=local))
-        job.result = {**(job.result or {}), "machine": vm.name}
-        try:
-            vm_type = vm_types()[vm.type]
-            if vm.type != "vbox_windows":
-                raise JobFailed(f"{vm.name} is a {vm.type} machine: a recipe runs on Windows machines "
-                                "(vbox_windows) for now")
-            where = buildsources.places(build.name, settings.builds_letter)
-            cmd = "C:\\Windows\\System32\\cmd.exe"
-            # the folder of the builds must be there: a machine that was
-            # running before it was attached gets it at its next start
-            job.log(f"--- {vm.name} sees the build's folder on {settings.builds_letter}:")
+        job.log(f"--- {'test' if test else 'production'} build")
+        vm = await take_build_machine(job, dataclasses.replace(build, build_on=local), wait=not remote) \
+            if local else None
+        if vm is not None:
             try:
-                await run_in_machine(job, vm, vm_type, cmd, ["/c", "dir", "/b", where["sources"]], 120)
-            except JobFailed:
-                raise JobFailed(f"{vm.name} does not see {where['sources']}: the builds' folder reaches a machine "
-                                f"when OmniaCLI starts it (shut {vm.name} down, then run the build again)") from None
-            if recipe.venv is not None:
-                venv = buildsources.venv_dir(build.name)
-                job.log(f"--- the virtualenv {venv}")
-                await run_in_machine(job, vm, vm_type, recipe.venv.python, ["-m", "venv", venv], 1800)
-                for req in recipe.venv.requirements:
-                    await run_in_machine(job, vm, vm_type, where["python"],
-                                         ["-m", "pip", "install", "--disable-pip-version-check", "-r",
-                                          f"{where['sources']}\\{buildsources.in_machine(req)}"], 3600)
-            for n, step in enumerate(recipe.steps, 1):
-                job.log(f"--- step {n}" + (f": {step.label}" if step.label else ""))
-                await run_in_machine(job, vm, vm_type, builds.fill(step.script, where),
-                                     [builds.fill(a, where) for a in step.args], step.timeout)
-        finally:
-            release_build_machine(job, vm)
+                await build_recipe_here(job, build, vm, test)
+            finally:
+                release_build_machine(job, vm)
+        else:
+            await build_recipe_there(job, build, remote[0], test)
+        output = buildsources.work_dir(settings.builds_dir, build.name) / "output"
         made = await asyncio.to_thread(buildsources.results, settings.builds_dir, build.name, recipe.results)
         if not made:
-            raise JobFailed(f"the build made no result ({recipe.results}) in {folder / 'output'}")
+            raise JobFailed(f"the build made no result ({recipe.results}) in {output}")
         job.log("--- results: " + ", ".join(p.name for p in made))
         job.result = {**(job.result or {}), "results": [p.name for p in made]}
         if recipe.publish:
@@ -5429,6 +5403,187 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if build.install_on:
             installers = [p.name for p in made if fnmatch.fnmatchcase(p.name, build.install.installers)]
             await install_build(job, build, installers)
+
+    async def build_recipe_here(job: Job, build: "builds.Build", vm: "virtualmachines.VirtualMachine",
+                                test: bool) -> None:
+        """The recipe built on vm, a machine of this OmniaCLI held for it: the
+        sources fetched and exported, work and output emptied; in the
+        machine the recipe's folder checked, the virtualenv made and
+        filled, the steps run in order."""
+        recipe = build.recipe
+        job.result = {**(job.result or {}), "machine": vm.name}
+        await build_sources(job, build, test)
+        await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)
+        missing = [t for t in recipe.tools if not (buildsources.tools_dir(settings.builds_dir) / t).exists()]
+        if missing:
+            raise JobFailed(f"no tool {', '.join(missing)} in {buildsources.tools_dir(settings.builds_dir)}")
+        vm_type = vm_types()[vm.type]
+        if vm.type != "vbox_windows":
+            raise JobFailed(f"{vm.name} is a {vm.type} machine: a recipe runs on Windows machines "
+                            "(vbox_windows) for now")
+        where = buildsources.places(build.name, settings.builds_letter)
+        cmd = "C:\\Windows\\System32\\cmd.exe"
+        # the folder of the builds must be there: a machine that was
+        # running before it was attached gets it at its next start
+        job.log(f"--- {vm.name} sees the build's folder on {settings.builds_letter}:")
+        try:
+            await run_in_machine(job, vm, vm_type, cmd, ["/c", "dir", "/b", where["sources"]], 120)
+        except JobFailed:
+            raise JobFailed(f"{vm.name} does not see {where['sources']}: the builds' folder reaches a machine "
+                            f"when OmniaCLI starts it (shut {vm.name} down, then run the build again)") from None
+        if recipe.venv is not None:
+            venv = buildsources.venv_dir(build.name)
+            job.log(f"--- the virtualenv {venv}")
+            await run_in_machine(job, vm, vm_type, recipe.venv.python, ["-m", "venv", venv], 1800)
+            for req in recipe.venv.requirements:
+                await run_in_machine(job, vm, vm_type, where["python"],
+                                     ["-m", "pip", "install", "--disable-pip-version-check", "-r",
+                                      f"{where['sources']}\\{buildsources.in_machine(req)}"], 3600)
+        for n, step in enumerate(recipe.steps, 1):
+            job.log(f"--- step {n}" + (f": {step.label}" if step.label else ""))
+            await run_in_machine(job, vm, vm_type, builds.fill(step.script, where),
+                                 [builds.fill(a, where) for a in step.args], step.timeout)
+
+    async def build_recipe_there(job: Job, build: "builds.Build", ref, test: bool) -> None:
+        """The recipe built by the linked OmniaCLI of ref on its machine: the
+        recipe (and the credentials that changed) sent first, the build
+        run there as its job, followed here line by line (stopped there
+        when stopped here), its results downloaded into this build's output."""
+        link = settings.link_targets.get(ref.link)
+        if link is None:
+            raise JobFailed(f"there is no link {ref.link}")
+        user = build_user(job)
+        job.log(f"--- {builds.str_ref(ref)} builds it: the recipe sent to {link.name}")
+        for note in await sync_recipe(build, user, links=[ref.link], strict=True):
+            job.log(note)
+        client, headers = link_clients.client(link), link_headers(link, user, "admin")
+        name = quote(build.name, safe="")
+        try:
+            resp = await client.post(f"/api/builds/{name}/run", json={"test": test}, headers=headers)
+        except httpx.HTTPError as exc:
+            raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
+        if resp.status_code != 200:
+            raise linkcopy.refused(link, resp, f"the build {build.name}", needs="admin")
+        remote_id = str(resp.json()["job"])
+        job.result = {**(job.result or {}), "machine": builds.str_ref(ref),
+                      "remote": {"link": link.name, "job": remote_id}}
+        data = await linkcopy.follow_job(job, client, link, headers, remote_id, "the build", stop_there=True)
+        there = data.get("result") or {}
+        if there.get("sources"):
+            job.result["sources"] = there["sources"]
+        if data["status"] != "success":
+            raise JobFailed(f"on {builds.str_ref(ref)}: {data['status']}: {data.get('error') or 'no reason given'}")
+        output = (await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)) / "output"
+        for file in there.get("results") or []:
+            await download_result(job, client, link, headers, build.name, str(file), output)
+
+    async def download_result(job: Job, client, link, headers: dict, build: str, file: str, output: Path) -> None:
+        """A result of the build there into output, through a .part file."""
+        if "/" in file or "\\" in file or file.startswith("."):
+            raise JobFailed(f"{link.name} names a result {file!r}: not a file name")
+        part = output / f".{file}.part"
+        job.log(f"--- {file} from {link.name}")
+        size = 0
+        try:
+            async with client.stream("GET", f"/api/builds/{quote(build, safe='')}/results/{quote(file, safe='')}",
+                                     headers=headers) as resp:
+                if resp.status_code != 200:
+                    await resp.aread()
+                    raise linkcopy.refused(link, resp, f"the result {file}", needs="admin")
+                with open(part, "wb") as fh:
+                    async for chunk in resp.aiter_bytes(1 << 20):
+                        fh.write(chunk)
+                        size += len(chunk)
+            part.replace(output / file)
+        except httpx.HTTPError as exc:
+            raise JobFailed(f"{link.name}: {describe_error(exc)} while downloading {file}") from exc
+        finally:
+            part.unlink(missing_ok=True)
+        job.log(f"{size >> 10} KiB")
+
+    # --- recipes sent to linked OmniaCLIs (buildlinks.py) ----------------------
+
+    builds_links_lock = asyncio.Lock()
+
+    def builds_links_file() -> Path:
+        return settings.builds_file.parent / "builds_links.yaml"
+
+    def builds_credentials_here() -> dict:
+        try:
+            return gitcredentials.load(settings.credentials_file).get(gitcredentials.BUILDS_SCOPE, {})
+        except gitcredentials.CredentialError:
+            return {}
+
+    def credentials_to_send(build: "builds.Build") -> list[dict]:
+        """The hosts of a recipe that have a builds' credential here never sent
+        to a link of its build_on: each waits for an admin's Send."""
+        links = sorted({r.link for r in build.build_on if r.link})
+        if build.recipe is None or not links:
+            return []
+        creds, sent = builds_credentials_here(), buildlinks.load(builds_links_file())
+        return [{"link": lk, "host": h} for lk in links for h in builds.hosts(build)
+                if h in creds and h not in sent.get(lk, {})]
+
+    async def send_credential(link, host: str, cred, user: str) -> None:
+        """One builds' credential of this OmniaCLI to the builds' credentials
+        of link, and what was sent noted (buildlinks)."""
+        client, headers = link_clients.client(link), link_headers(link, user, "admin")
+        try:
+            resp = await client.post("/api/credentials/save", headers=headers, json={
+                "kind": "builds", "name": gitcredentials.BUILDS_SCOPE.split(":", 1)[1], "host": host,
+                "username": cred.username, "token": cred.token})
+        except httpx.HTTPError as exc:
+            raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
+        if resp.status_code != 200:
+            raise linkcopy.refused(link, resp, f"the builds' credential of {host}", needs="admin")
+        async with builds_links_lock:
+            sent = buildlinks.load(builds_links_file())
+            sent.setdefault(link.name, {})[host] = buildlinks.digest(cred.username, cred.token)
+            await asyncio.to_thread(buildlinks.save, builds_links_file(), sent)
+
+    async def sync_recipe(build: "builds.Build", user: str, links: list[str] | None = None,
+                          strict: bool = False) -> list[str]:
+        """The recipe sent to each link of its build_on (links: only these),
+        for the machine named there, and the credentials of its hosts already
+        sent once whose user or token changed here sent again. What happened,
+        as lines for a log; with strict, a link that fails fails (JobFailed),
+        else it is a line too."""
+        notes: list[str] = []
+        if build.recipe is None:
+            return notes
+        refs = {}
+        for ref in build.build_on:
+            if ref.link and (links is None or ref.link in links):
+                refs.setdefault(ref.link, ref)
+        creds = builds_credentials_here()
+        for name, ref in sorted(refs.items()):
+            link = settings.link_targets.get(name)
+            try:
+                if link is None:
+                    raise JobFailed(f"there is no link {name}")
+                client, headers = link_clients.client(link), link_headers(link, user, "admin")
+                try:
+                    resp = await client.post(f"/api/builds/{quote(build.name, safe='')}/linked", headers=headers,
+                                             json=builds.linked_recipe(build, ref.vm))
+                except httpx.HTTPError as exc:
+                    raise JobFailed(f"{name}: {describe_error(exc)}") from exc
+                if resp.status_code != 200:
+                    raise linkcopy.refused(link, resp, f"the recipe {build.name}", needs="admin")
+                if resp.json().get("changed"):
+                    notes.append(f"--- the recipe {build.name} sent to {name} (changed there)")
+                sent = buildlinks.load(builds_links_file()).get(name, {})
+                for host in builds.hosts(build):
+                    cred = creds.get(host)
+                    if cred is None or host not in sent:
+                        continue
+                    if sent[host] != buildlinks.digest(cred.username, cred.token):
+                        await send_credential(link, host, cred, user)
+                        notes.append(f"--- the builds' credential of {host} changed here: sent again to {name}")
+            except JobFailed as exc:
+                if strict:
+                    raise
+                notes.append(f"WARNING: {exc}")
+        return notes
 
     def output_files(build: "builds.Build") -> dict[str, tuple[int, int]]:
         """The installers in the build's output now: name -> (size, mtime)."""
@@ -5563,6 +5718,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                          if j.kind == "build" and j.instances == [build.key]), None)
             out.append({"name": name, **builds.to_dict(build),
                         "problems": [p.split(": ", 1)[1] for p in problems if p.startswith(f"{name}: ")],
+                        "send": credentials_to_send(build),
                         "job": running.id if running else None,
                         "last": {"id": last.id, "status": last.status, "finished": last.finished,
                                  "error": last.error, "machine": (last.result or {}).get("machine", ""),
@@ -5593,14 +5749,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     builds_lock = asyncio.Lock()
 
-    @app.post("/api/builds/save", dependencies=[Depends(admin)])
-    async def build_save(payload: dict = Body(...)):
+    @app.post("/api/builds/save")
+    async def build_save(payload: dict = Body(...), me: Principal = Depends(admin)):
         """Add a build, or change one (original: its name before). A machine
         of this OmniaCLI it names that has no role gets the role it has
         there (build_on: build, install_on: test)."""
         original = str(payload.get("original") or "").strip()
         name = str(payload.get("name") or "").strip()
-        data = {k: payload[k] for k in builds.KEYS if payload.get(k) not in (None, "", [], {})}
+        data = {k: payload[k] for k in builds.KEYS if payload.get(k) not in (None, "", [], {}) and k != "kept_by"}
         try:
             build = builds.parse_build(name, data)
         except ConfigError as exc:
@@ -5609,6 +5765,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             defined = defined_builds()
             if original and original not in defined:
                 return refuse(f"No build {original}", status.HTTP_404_NOT_FOUND)
+            if original and defined[original].kept_by:
+                return refuse(f"The build {original} is kept by the link {defined[original].kept_by}: "
+                              "change it there")
             if name != original and name in defined:
                 return refuse(f"A build named {name} already exists")
             if original and (jobs.running_on(f"build/{original}") or jobs.is_busy(f"build/{original}")):
@@ -5635,8 +5794,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 except OSError as exc:
                     return refuse(f"Saved, but the roles not written to {settings.virtual_machines_file}: {exc}",
                                   500)
+        notes = await sync_recipe(build, me.name)
         row = next(r for r in build_rows() if r["name"] == name)
-        return {"ok": True, "problems": row["problems"], "roles_given": given}
+        return {"ok": True, "problems": row["problems"], "roles_given": given, "sent": notes}
 
     @app.post("/api/builds/{name}/delete", dependencies=[Depends(admin)])
     async def build_delete(name: str):
@@ -5687,6 +5847,66 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job = jobs.submit(f"Sources of {build.label or build.name} ({'test' if test else 'production'})",
                           [build.key], f"manual: {me}", lambda job: build_sources(job, build, test), kind="build")
         return {"job": job.id}
+
+    @app.post("/api/builds/{name}/linked")
+    async def build_linked_save(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """A recipe a linked OmniaCLI sends to be built here, on the machine
+        its build_on names: kept as one of this OmniaCLI's builds, kept_by
+        that link (only it changes it)."""
+        if me.kind != "link":
+            return refuse("Only a linked OmniaCLI sends a recipe here")
+        data = {k: payload[k] for k in (*builds.LINKED_KEYS, "build_on") if payload.get(k) not in (None, "", [], {})}
+        data["kept_by"] = me.name
+        try:
+            build = builds.parse_build(name, data)
+        except ConfigError as exc:
+            return refuse(str(exc))
+        if build.recipe is None or any(r.link for r in build.build_on):
+            return refuse("A recipe built on a machine of this OmniaCLI is needed")
+        async with builds_lock:
+            defined = defined_builds()
+            was = defined.get(name)
+            if was is not None and was.kept_by != me.name:
+                return refuse(f"A build {name} of this OmniaCLI exists already"
+                              + (f", kept by {was.kept_by}" if was.kept_by else "") + ": give the recipe another name")
+            if was == build:
+                return {"ok": True, "changed": False}
+            if jobs.is_busy(build.key):
+                return refuse(f"The build {name} is running here: it is sent again at its next run")
+            defined[name] = build
+            try:
+                await asyncio.to_thread(builds.save, settings.builds_file, defined)
+            except OSError as exc:
+                return refuse(f"Cannot write {settings.builds_file}: {exc}", 500)
+        return {"ok": True, "changed": True}
+
+    @app.get("/api/builds/{name}/results/{file}", dependencies=[Depends(admin)])
+    async def build_result_file(name: str, file: str):
+        """A file of a recipe's output, as a linked OmniaCLI that ran the
+        build takes it back."""
+        if name not in defined_builds() or "/" in file or "\\" in file or file.startswith("."):
+            return refuse(f"No result {file} of {name}", status.HTTP_404_NOT_FOUND)
+        path = buildsources.work_dir(settings.builds_dir, name) / "output" / file
+        if not path.is_file() or path.is_symlink():
+            return refuse(f"No result {file} of {name}", status.HTTP_404_NOT_FOUND)
+        return FileResponse(path, media_type="application/octet-stream", filename=file)
+
+    @app.post("/api/builds/credentials/send")
+    async def build_credentials_send(payload: dict = Body(...), me: Principal = Depends(admin)):
+        """An admin's Send: the builds' credential of a host goes to a linked
+        OmniaCLI, now and, when it changes, by itself after."""
+        link = settings.link_targets.get(str(payload.get("link") or ""))
+        host = str(payload.get("host") or "").strip().lower()
+        if link is None:
+            return refuse(f"No link {payload.get('link')}", status.HTTP_404_NOT_FOUND)
+        cred = builds_credentials_here().get(host)
+        if cred is None:
+            return refuse(f"No builds' credential of {host} here", status.HTTP_404_NOT_FOUND)
+        try:
+            await send_credential(link, host, cred, me.name)
+        except JobFailed as exc:
+            return refuse(str(exc), status.HTTP_502_BAD_GATEWAY)
+        return {"ok": True}
 
     @app.post("/api/builds/{name}/run")
     async def build_run(name: str, payload: dict = Body(default={}), me: Principal = Depends(admin)):
