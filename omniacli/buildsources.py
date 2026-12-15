@@ -12,7 +12,7 @@ clone of each repository and exports from it what the build compiles.
   development branches, as the build rule says ("a test build takes, in
   every repository, the branch holding its latest commits").
 - **The export**: git archive of that commit into
-  <builds_dir>/work/<build>/sources/<repository>, only the files, no git
+  <builds_dir>/vm/<build>/sources/<repository>, only the files, no git
   history, made again from nothing at every build.
 - **Submodules**: git archive leaves them out, so each submodule of the
   exported commit (git ls-tree: its path and commit; its url from that
@@ -24,11 +24,18 @@ clone of each repository and exports from it what the build compiles.
   remote (a submodule never pushed) fails the build, saying which.
 
 The commit of each repository goes to the job's log and result.
+
+**In the build machine** (a Windows guest) <builds_dir>/vm is a shared
+folder on one drive letter (builds_letter, W by default), attached when
+OmniaCLI starts the machine: a step finds {sources} at W:\\<build>\\sources,
+{work} and {output} next to it, {tools} at W:\\tools. The machine keeps
+only the recipe's virtualenv, on its own disk (VENVS\\<build>): {python}.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import posixpath
 import re
 import shutil
@@ -60,9 +67,74 @@ def mirror_path(builds_dir: Path, url: str) -> Path:
     return builds_dir / "git" / host / f"{path}.git"
 
 
+# the shared folder of the build machines: builds_dir/vm, as a VM names it
+VBOX_SHARE = "builds"
+# where a Windows build machine keeps the recipes' virtualenvs
+VENVS = "C:\\omniacli\\venvs"
+FOLDERS = ("sources", "work", "output")
+
+
+def share_dir(builds_dir: Path) -> Path:
+    """What the build machines see on their letter."""
+    return builds_dir / "vm"
+
+
 def work_dir(builds_dir: Path, build: str) -> Path:
-    """The folders of one build: sources, and in the next steps work and output."""
-    return builds_dir / "work" / build
+    """The folders of one build: sources, work and output."""
+    return share_dir(builds_dir) / build
+
+
+def tools_dir(builds_dir: Path) -> Path:
+    return share_dir(builds_dir) / "tools"
+
+
+def venv_dir(build: str) -> str:
+    return f"{VENVS}\\{build}"
+
+
+def places(build: str, letter: str) -> dict[str, str]:
+    """{sources}, {work}, {output}, {tools} and {python} in a Windows build machine."""
+    root = f"{letter}:\\{build}"
+    return {"sources": f"{root}\\sources", "work": f"{root}\\work", "output": f"{root}\\output",
+            "tools": f"{letter}:\\tools", "python": f"{venv_dir(build)}\\Scripts\\python.exe"}
+
+
+def in_machine(path: str) -> str:
+    """A path of the sources (with /) as the machine writes it."""
+    return path.replace("/", "\\")
+
+
+def clean_folders(builds_dir: Path, build: str) -> Path:
+    """work and output emptied for a new build (sources: prepare); the
+    build's folder."""
+    folder = work_dir(builds_dir, build)
+    for name in ("work", "output"):
+        shutil.rmtree(folder / name, ignore_errors=True)
+        (folder / name).mkdir(parents=True)
+    tools_dir(builds_dir).mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def results(builds_dir: Path, build: str, pattern: str) -> list[Path]:
+    """The files of the build's output whose name matches pattern."""
+    output = work_dir(builds_dir, build) / "output"
+    if not output.is_dir():
+        return []
+    return sorted(p for p in output.iterdir() if p.is_file() and fnmatch.fnmatchcase(p.name, pattern))
+
+
+def publish(found: list[Path], folder: Path) -> list[Path]:
+    """The results copied into folder (made when missing), each written
+    beside first and then renamed, so a reader never sees half of one."""
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for path in found:
+        target = folder / path.name
+        partial = folder / f".{path.name}.partial"
+        shutil.copyfile(path, partial)
+        partial.replace(target)
+        out.append(target)
+    return out
 
 
 async def update_mirror(job: Job, builds_dir: Path, url: str, options: tuple[str, ...]) -> Path:

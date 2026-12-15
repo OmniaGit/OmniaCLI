@@ -31,8 +31,9 @@ A build is made in one of two ways:
     url, its branch and its development branches; this OmniaCLI clones
     and pulls them with its own git credentials;
   - venv: when the code is Python, the virtualenv of this recipe in the
-    machine: the base interpreter there and the requirements files (paths
-    in the sources) its libraries come from;
+    machine: the base interpreter there (its full path: no %VARIABLE% is
+    expanded) and the requirements files (paths in the sources) its
+    libraries come from;
   - tools: what the build needs that is not in git (runtimes, SDKs): paths
     in this OmniaCLI's tools folder;
   - services: servers of this OmniaCLI that must run while it builds
@@ -71,7 +72,7 @@ They are kept in their own file (builds.yaml, next to the servers):
           branch: '2026'
           dev_branches: [matteo_dev_2026]
       venv:
-        python: '%LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe'
+        python: 'C:\\Python312\\python.exe'
         requirements: [OmniaConfigurator3/requirements_client.txt]
       tools: [vc_runtime_14.44.35211_x64]
       services: [plm-build]
@@ -403,6 +404,11 @@ def parse_repositories(value, where: str) -> list[Repository]:
     return found
 
 
+def fill(text: str, places: dict[str, str]) -> str:
+    """A step's program or argument with its {place}s replaced by their paths."""
+    return PLACE.sub(lambda m: places.get(m.group(1), m.group(0)), text)
+
+
 def check_places(text: str, where: str, python: bool) -> None:
     """The {place}s a step names: its paths in the machine."""
     for place in PLACE.findall(text):
@@ -502,7 +508,10 @@ def parse_build(name: str, data) -> Build:
     install = None
     if data.get("install") not in (None, "", {}):
         install = parse_install(data["install"], where)
-    if install_on and (install is None or not (output or recipe)):
+    if install_on and recipe is not None and (install is None or not recipe.publish):
+        raise ConfigError(f"{where}: install_on needs publish (the folder its results are copied to, "
+                          "where the machines take them) and install (how the machines reach and install them)")
+    if install_on and recipe is None and (install is None or not output):
         raise ConfigError(f"{where}: install_on needs output (where the build puts its installers) "
                           "and install (how the machines reach and install them)")
     if install is not None and not install_on:

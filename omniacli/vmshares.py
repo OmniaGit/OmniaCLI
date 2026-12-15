@@ -72,9 +72,15 @@ class Shares:
         return self.folder / name
 
 
+# the build machines' folder of the recipes (buildsources.VBOX_SHARE)
+RESERVED = ("builds",)
+
+
 def check_name(name: str) -> None:
     if not SHARE_NAME.fullmatch(name):
         raise ConfigError(f"the share name {name!r}: lower case letters, digits, - and _, up to 32")
+    if name in RESERVED:
+        raise ConfigError(f"the share name {name!r} is the build machines' own: choose another")
 
 
 def parse_share(name: str, data, where: str = "") -> Share:

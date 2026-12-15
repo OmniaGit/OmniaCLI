@@ -608,13 +608,12 @@ api-tray:
   `{tools}` and `{python}` (the virtualenv's interpreter, only with
   `venv`) become their paths in the machine.
 - `install_on` and `install` work as for a script; the installers are
-  the results.
-- **The sources** (*Sources: test* / *Sources: production* on the
-  recipe's row, `POST /api/builds/<name>/sources` with `{"test": true}`,
-  a job): OmniaCLI keeps one clone of each repository
+  the results copied to `publish`, so `install_on` needs `publish`.
+- **The sources** (first part of a run; alone: `POST
+  /api/builds/<name>/sources` with `{"test": true}`, a job): OmniaCLI keeps one clone of each repository
   (`git clone --mirror`, in `<builds_dir>/git/<host>/<path>.git`, shared
   by every recipe that names it), fetches it, takes a commit and exports
-  its files with `git archive` to `<builds_dir>/work/<build>/sources/<repository>`,
+  its files with `git archive` to `<builds_dir>/vm/<build>/sources/<repository>`,
   with no git history, made again from nothing each time. A production
   build takes `branch`; a test build the newest commit of `branch` and
   `dev_branches` (a development branch missing is skipped and said). The
@@ -630,9 +629,35 @@ api-tray:
   user and token per host, shared by every recipe: on the Jobs page under
   the defined jobs, and on the Git credentials page. A host without one is
   reached as OmniaCLI's user; git never asks for a password.
-- **Not run yet**: Run refuses a recipe until OmniaCLI runs the rest (the
-  virtualenv, the services, the steps in the machine, the check before it
-  starts).
+- **Running it** (*Run: test* / *Run: production* on its row, `POST
+  /api/builds/<name>/run` with `{"test": false}` for production, `omniacli
+  build run <name> [--production]`), one job:
+  1. `before_build` on this host; the sources (above); `work` and
+     `output` emptied; each of `tools` must be in `<builds_dir>/vm/tools`.
+  2. A free build machine of this OmniaCLI is taken (machines of linked
+     OmniaCLIs are left out for now) and started if stopped. **A Windows
+     machine** (`vbox_windows`) only, for now.
+  3. **The builds' folder**: `<builds_dir>/vm` is a shared folder of every
+     build machine (role `build`, or named by a recipe), `omniacli-builds`,
+     on the letter `builds_letter` (main configuration, default `W`),
+     attached when OmniaCLI starts the machine. The run checks the
+     machine sees it; one that was running before it was attached is
+     said so: shut it down and run again. The name `builds` is not
+     available for a shared space, and a shared space on that letter
+     keeps the builds' folder off the machine (said in the start's log).
+  4. **The virtualenv** (with `venv`): `<python> -m venv
+     C:\omniacli\venvs\<build>`, then `pip install -r` of each
+     requirements file; kept in the machine from one build to the next
+     (pip downloads only what is missing).
+  5. **The steps**, in order, as the machine's account, each with its time
+     limit: `{sources}` is `W:\<build>\sources`, `{work}` and `{output}`
+     next to it, `{tools}` `W:\tools`, `{python}` the virtualenv's
+     `python.exe`. A step that fails fails the build.
+  6. The machine is let go; **the results** (the files of `{output}`
+     matching `results`) are kept, and copied to `publish`; none fails
+     the build. `after_build` on this host.
+  7. **Installing**: `install_on` installs the results found in `publish`
+     (`install.in_machine` is `publish` as those machines reach it).
 
 **On the Jobs page** (admins): *Defined jobs* lists the builds, each
 with the machines it builds and installs on, its last run (built on

@@ -4658,13 +4658,40 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"links": list(await asyncio.gather(*(of_link(n) for n in names))),
                 "conflict_copy": sharesync.CONFLICT_COPY.pattern}
 
+    def builds_machine(vm: "virtualmachines.VirtualMachine") -> bool:
+        """A machine that builds recipes: role build, or named by a recipe's build_on."""
+        if vm.role == "build":
+            return True
+        try:
+            defined = builds.load(settings.builds_file)
+        except ConfigError:
+            return False
+        return any(b.recipe is not None and any(not r.link and r.vm == vm.name for r in b.build_on)
+                   for b in defined.values())
+
+    def builds_share(job: Job, chosen) -> VmShare:
+        """The recipes' folder as a build machine gets it, on builds_letter
+        unless a shared space of the machine takes that letter."""
+        folder = buildsources.share_dir(settings.builds_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        letter = settings.builds_letter
+        taken = next((s.name for s in chosen if s.letter == letter), None)
+        if taken:
+            job.log(f"WARNING: the shared space {taken} takes {letter}:, the letter of the builds' folder: "
+                    "recipes cannot run on this machine")
+            letter = ""
+        return VmShare(buildsources.VBOX_SHARE, str(folder), letter)
+
     async def start_machine(job: Job, vm: "virtualmachines.VirtualMachine", vm_type) -> None:
         """Start it, its shared spaces attached first when it is stopped."""
         if vm_type.can_share and (await vm_type.state(vm)).state == "stopped":
             config = vm_shares()
             chosen = vmshares.of_machine(vm.shares, config)
             await asyncio.to_thread(vmshares.make_folders, config)
-            await vm_type.apply_shares(job, vm, [VmShare(s.name, str(config.path(s.name)), s.letter) for s in chosen])
+            given = [VmShare(s.name, str(config.path(s.name)), s.letter) for s in chosen]
+            if builds_machine(vm):
+                given.append(await asyncio.to_thread(builds_share, job, chosen))
+            await vm_type.apply_shares(job, vm, given)
         await vm_type.start(job, vm)
 
     async def restart_machine(job: Job, vm: "virtualmachines.VirtualMachine", vm_type) -> None:
@@ -5305,7 +5332,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         (OMNIACLI_URL, OMNIACLI_TOKEN of this build only, OMNIACLI_MACHINE,
         OMNIACLI_BUILD), the machine let go, after_build here."""
         if build.script is None:
-            raise JobFailed(f"the build {build.name} is made by a recipe: OmniaCLI does not run recipes yet")
+            raise JobFailed(f"the build {build.name} is made by a recipe: run_recipe runs it")
         before = await asyncio.to_thread(output_files, build)
         token = secrets.token_urlsafe(32)
         env = ops.child_env({"OMNIACLI_URL": self_url, "OMNIACLI_TOKEN": token, "OMNIACLI_BUILD": job.id})
@@ -5332,6 +5359,76 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             after = await asyncio.to_thread(output_files, build)
             made = sorted(name for name, seen in after.items() if before.get(name) != seen)
             await install_build(job, build, made)
+
+    async def run_recipe(job: Job, build: "builds.Build", test: bool) -> None:
+        """A build made by a recipe (buildsources.py): before_build here; a
+        free build machine of this OmniaCLI taken; the sources fetched and
+        exported, work and output emptied; in the machine the recipe's
+        folder checked, the virtualenv made and filled, the steps run in
+        order; the results kept and published; the machine let go;
+        after_build here; the published results installed."""
+        recipe = build.recipe
+        local = [r for r in build.build_on if not r.link]
+        if not local:
+            raise JobFailed("a recipe runs on a machine of this OmniaCLI for now: build_on names only "
+                            "machines of linked OmniaCLIs")
+        if len(local) != len(build.build_on):
+            job.log("--- the machines of linked OmniaCLIs in build_on are left out: a recipe runs on "
+                    "this OmniaCLI's for now")
+        env = ops.child_env({"OMNIACLI_BUILD": job.id})
+        if "before_build" in build.host_actions:
+            await run_host_program(job, build.host_actions["before_build"], "before_build", env)
+        job.log(f"--- {'test' if test else 'production'} build: the sources")
+        await build_sources(job, build, test)
+        folder = await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)
+        missing = [t for t in recipe.tools if not (buildsources.tools_dir(settings.builds_dir) / t).exists()]
+        if missing:
+            raise JobFailed(f"no tool {', '.join(missing)} in {buildsources.tools_dir(settings.builds_dir)}")
+        vm = await take_build_machine(job, dataclasses.replace(build, build_on=local))
+        job.result = {**(job.result or {}), "machine": vm.name}
+        try:
+            vm_type = vm_types()[vm.type]
+            if vm.type != "vbox_windows":
+                raise JobFailed(f"{vm.name} is a {vm.type} machine: a recipe runs on Windows machines "
+                                "(vbox_windows) for now")
+            where = buildsources.places(build.name, settings.builds_letter)
+            cmd = "C:\\Windows\\System32\\cmd.exe"
+            # the folder of the builds must be there: a machine that was
+            # running before it was attached gets it at its next start
+            job.log(f"--- {vm.name} sees the build's folder on {settings.builds_letter}:")
+            try:
+                await run_in_machine(job, vm, vm_type, cmd, ["/c", "dir", "/b", where["sources"]], 120)
+            except JobFailed:
+                raise JobFailed(f"{vm.name} does not see {where['sources']}: the builds' folder reaches a machine "
+                                f"when OmniaCLI starts it (shut {vm.name} down, then run the build again)") from None
+            if recipe.venv is not None:
+                venv = buildsources.venv_dir(build.name)
+                job.log(f"--- the virtualenv {venv}")
+                await run_in_machine(job, vm, vm_type, recipe.venv.python, ["-m", "venv", venv], 1800)
+                for req in recipe.venv.requirements:
+                    await run_in_machine(job, vm, vm_type, where["python"],
+                                         ["-m", "pip", "install", "--disable-pip-version-check", "-r",
+                                          f"{where['sources']}\\{buildsources.in_machine(req)}"], 3600)
+            for n, step in enumerate(recipe.steps, 1):
+                job.log(f"--- step {n}" + (f": {step.label}" if step.label else ""))
+                await run_in_machine(job, vm, vm_type, builds.fill(step.script, where),
+                                     [builds.fill(a, where) for a in step.args], step.timeout)
+        finally:
+            release_build_machine(job, vm)
+        made = await asyncio.to_thread(buildsources.results, settings.builds_dir, build.name, recipe.results)
+        if not made:
+            raise JobFailed(f"the build made no result ({recipe.results}) in {folder / 'output'}")
+        job.log("--- results: " + ", ".join(p.name for p in made))
+        job.result = {**(job.result or {}), "results": [p.name for p in made]}
+        if recipe.publish:
+            copied = await asyncio.to_thread(buildsources.publish, made, Path(recipe.publish))
+            job.log(f"--- published in {recipe.publish}")
+            job.result["published"] = [str(p) for p in copied]
+        if "after_build" in build.host_actions:
+            await run_host_program(job, build.host_actions["after_build"], "after_build", env)
+        if build.install_on:
+            installers = [p.name for p in made if fnmatch.fnmatchcase(p.name, build.install.installers)]
+            await install_build(job, build, installers)
 
     def output_files(build: "builds.Build") -> dict[str, tuple[int, int]]:
         """The installers in the build's output now: name -> (size, mtime)."""
@@ -5414,7 +5511,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log("--- after_install")
             await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
 
-    def build_job(build: "builds.Build", source: str) -> Job:
+    def build_job(build: "builds.Build", source: str, test: bool = True) -> Job:
+        if build.recipe is not None:
+            return jobs.submit(f"Build {build.label or build.name} ({'test' if test else 'production'})",
+                               [build.key], source, lambda job: run_recipe(job, build, test), kind="build")
         return jobs.submit(f"Build {build.label or build.name}", [build.key], source,
                            lambda job: run_build(job, build), kind="build")
 
@@ -5589,16 +5689,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"job": job.id}
 
     @app.post("/api/builds/{name}/run")
-    async def build_run(name: str, me: Principal = Depends(admin)):
-        """Run a build: a job, queued behind a build of the same that runs."""
+    async def build_run(name: str, payload: dict = Body(default={}), me: Principal = Depends(admin)):
+        """Run a build: a job, queued behind a build of the same that runs. A
+        recipe's: a test build ({"test": true}, the default) or a production one."""
         if me.kind == "build":
             return refuse("A build cannot start a build")
         build = defined_builds().get(name)
         if build is None:
             return refuse(f"No build {name}", status.HTTP_404_NOT_FOUND)
-        if build.recipe is not None:
-            return refuse(f"The build {name} is made by a recipe: OmniaCLI does not run recipes yet")
-        return {"job": build_job(build, f"manual: {me}").id}
+        return {"job": build_job(build, f"manual: {me}", test=payload.get("test", True) is not False).id}
 
     @app.post("/api/virtual-machines/{name}/run/{command}")
     async def vm_run(name: str, command: str, backup: bool = True, me: Principal = Depends(admin)):

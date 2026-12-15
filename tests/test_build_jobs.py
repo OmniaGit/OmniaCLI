@@ -325,7 +325,7 @@ async def test_builds_defined_from_the_jobs_page(client, fake_vbox, tmp_path):
     assert yaml.safe_load(client.settings.builds_file.read_text()) == {}
 
 
-async def test_a_recipe_defined_from_the_jobs_page_is_kept_not_run(client, fake_vbox):
+async def test_a_recipe_defined_from_the_jobs_page(client, fake_vbox):
     await machines(client, fake_vbox)
     # as the wizard sends it: the words of each line as lists, Windows paths as they are
     wizard = {"original": "", "name": "api-tray", "label": "api tray", "build_on": ["builder"],
@@ -346,10 +346,78 @@ async def test_a_recipe_defined_from_the_jobs_page_is_kept_not_run(client, fake_
     row = next(b for b in (await client.get("/api/builds", headers=auth())).json()["builds"] if b["name"] == "api-tray")
     assert row["problems"] == [] and row["services"] == ["plm-build"]
     page = (await client.get("/jobs", headers=auth())).text
-    assert 'data-build="api-tray"' in page and "OmniaCLI does not run recipes yet" in page
-    resp = await client.post("/api/builds/api-tray/run", headers=auth())
-    assert resp.status_code == 400 and "does not run recipes yet" in resp.json()["error"]
+    assert 'data-build="api-tray"' in page and 'data-build-run="production"' in page
     # a script and a recipe together are refused
     resp = await client.post("/api/builds/save", headers=auth(),
                              json={**wizard, "name": "both", "script": {"program": "/bin/true"}})
     assert resp.status_code == 400 and "not both" in resp.json()["error"]
+
+
+async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_path, monkeypatch):
+    """The sources exported, the machine started with the builds' folder on
+    W:, the virtualenv made and filled, the steps run with their places,
+    the results published and installed."""
+    from .test_buildsources import remotes
+    remotes(tmp_path, monkeypatch)
+    data = fake_vbox()
+    data["vms"][0].update(guest_user="uomnia", root_password="s3cret", scripts={
+        "C:\\Windows\\System32\\cmd.exe": {"output": "sources"},
+        "C:\\Python312\\python.exe": {"output": "venv made"},
+        "C:\\omniacli\\venvs\\api-tray\\Scripts\\python.exe": {"output": "Requirement already satisfied"},
+        "C:\\tools\\make.exe": {"output": "compiled", "creates_last_arg": True}})
+    data["vms"][1].update(booted=True, guest_user="root", root_password="x",
+                          scripts={"/mnt/pub/app-setup.exe": {"output": "installed"}})
+    fake_vbox(vms=data["vms"])
+    for body in ({"name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
+                  "guest_user": "uomnia", "guest_password": "s3cret"},
+                 {"name": "tester", "type": "vbox_linux", "role": "test", "values": {"vm": "old"},
+                  "guest_user": "root", "guest_password": "x"}):
+        assert (await client.post(SAVE, headers=auth(), json=body)).status_code == 200
+    publish = tmp_path / "published"
+    recipe = {
+        "build_on": ["builder"], "install_on": ["tester"],
+        "repositories": {"api": {"url": "https://git.example.com/api.git", "branch": "2026",
+                                 "dev_branches": ["dev_2026"]}},
+        "venv": {"python": "C:\\Python312\\python.exe", "requirements": ["api/README"]},
+        "steps": [{"script": "C:\\tools\\make.exe", "label": "compile",
+                   "args": ["{sources}\\api\\README", "{python}", "{output}\\app-setup.exe"]}],
+        "results": "*.exe", "publish": str(publish),
+        "install": {"in_machine": "/mnt/pub"}}
+    client.settings.builds_file.write_text(yaml.safe_dump({"api-tray": recipe}))
+
+    data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
+                                                     json={"test": True})).json()["job"])
+    assert data["status"] == "success", "\n".join(data["lines"])
+    assert data["title"] == "Build api-tray (test)"
+    assert data["result"]["sources"]["api"]["branch"] == "dev_2026"
+    assert data["result"]["results"] == ["app-setup.exe"] and data["result"]["installs"] == {"tester": "ok"}
+    assert (publish / "app-setup.exe").read_text() == "made in the guest\n"
+    vm = fake_vbox()["vms"][0]
+    builds_vm = client.settings.builds_dir / "vm"
+    assert {"name": "omniacli-builds", "path": str(builds_vm), "automount": True,
+            "mount_point": "W:"} in vm["shared_folders"]
+    assert vm["ran"] == [
+        ["C:\\Windows\\System32\\cmd.exe", "/c", "dir", "/b", "W:\\api-tray\\sources"],
+        ["C:\\Python312\\python.exe", "-m", "venv", "C:\\omniacli\\venvs\\api-tray"],
+        ["C:\\omniacli\\venvs\\api-tray\\Scripts\\python.exe", "-m", "pip", "install",
+         "--disable-pip-version-check", "-r", "W:\\api-tray\\sources\\api\\README"],
+        ["C:\\tools\\make.exe", "W:\\api-tray\\sources\\api\\README",
+         "C:\\omniacli\\venvs\\api-tray\\Scripts\\python.exe", "W:\\api-tray\\output\\app-setup.exe"]]
+    assert (builds_vm / "api-tray" / "sources" / "api" / "sub" / "new.py").is_file()
+    assert any("--- step 1: compile" in line for line in data["lines"])
+
+    # production: the branch; output emptied first, so a step that makes nothing fails
+    vm["scripts"]["C:\\tools\\make.exe"] = {"output": "nothing made"}
+    fake_vbox(vms=[vm, *fake_vbox()["vms"][1:]])
+    data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
+                                                     json={"test": False})).json()["job"])
+    assert data["status"] == "failed" and "made no result (*.exe)" in data["error"], data
+    assert data["result"]["sources"]["api"]["branch"] == "2026"
+
+    # the machine does not see W: (running before the folder was attached)
+    vm = fake_vbox()["vms"][0]
+    vm["scripts"]["C:\\Windows\\System32\\cmd.exe"] = {"output": "File Not Found", "exit": 1}
+    fake_vbox(vms=[vm, *fake_vbox()["vms"][1:]])
+    data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth())).json()["job"])
+    assert data["status"] == "failed" and "does not see W:\\api-tray\\sources" in data["error"], data
+    assert data["title"] == "Build api-tray (test)"

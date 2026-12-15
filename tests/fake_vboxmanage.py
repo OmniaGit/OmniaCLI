@@ -90,6 +90,14 @@ def guest_run(vm: dict, args: list):
         # a program of the guest: its output, then 32 + its exit code when it fails, as VirtualBox 7.0.26 does
         vm.setdefault("ran", []).append([exe, *rest])
         print(script.get("output", ""), flush=True)
+        if script.get("creates_last_arg") and rest:
+            # a program that writes the file its last argument names, on a
+            # shared folder's drive letter: the file appears on the host
+            letter, _, inside = rest[-1].partition(":\\")
+            folder = next(f for f in vm.get("shared_folders", []) if f["mount_point"].upper() == f"{letter.upper()}:")
+            target = Path(folder["path"]).joinpath(*inside.split("\\"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("made in the guest\n")
         if script.get("sleep"):
             # a long program (stopped by its job)
             save()

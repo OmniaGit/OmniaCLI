@@ -45,11 +45,9 @@
         {% if b.last.error and not b.last.installs %}<br><span class="error">{{ b.last.error }}</span>{% endif %}
       {% else %}<span class="muted">never run</span>{% endif %}</td>
     <td><div class="actions" style="margin: 0">
-      <button type="button" data-build-run {% if b.job %}disabled title="It is running"{% elif b.steps %}disabled title="OmniaCLI does not run recipes yet"{% endif %}>Run</button>
-      {% if b.steps %}<button type="button" data-build-sources="test" {% if b.job %}disabled title="It is running"{% endif %}
-        title="Fetch its repositories and export the newest commit of each one's branches">Sources: test</button>
-      <button type="button" data-build-sources="production" {% if b.job %}disabled title="It is running"{% endif %}
-        title="Fetch its repositories and export each one's branch">Sources: production</button>{% endif %}
+      {% if b.steps %}<button type="button" data-build-run="test" {% if b.job %}disabled title="It is running"{% else %}title="Built from the newest commit of each repository's branches"{% endif %}>Run: test</button>
+      <button type="button" data-build-run="production" {% if b.job %}disabled title="It is running"{% else %}title="Built from each repository's branch"{% endif %}>Run: production</button>
+      {% else %}<button type="button" data-build-run {% if b.job %}disabled title="It is running"{% endif %}>Run</button>{% endif %}
       <button type="button" data-build-edit>Change</button>
       <button type="button" data-build-delete {% if b.job %}disabled title="It is running"{% endif %}>Delete</button>
     </div><span class="error" data-build-error hidden></span></td>

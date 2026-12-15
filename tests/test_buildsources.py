@@ -63,7 +63,7 @@ async def test_production_takes_the_branch_test_the_newest(tmp_path, monkeypatch
     found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), test=False)
     api_2026 = sh("git", "-C", str(base / "api.git"), "rev-parse", "2026")
     assert found["api"] == {"branch": "2026", "commit": api_2026}
-    sources = builds_dir / "work" / "api-tray" / "sources"
+    sources = builds_dir / "vm" / "api-tray" / "sources"
     assert (sources / "api" / "README").read_text() == "api 2026\n"
     assert not (sources / "api" / ".git").exists() and not (sources / "api" / "sub").exists()
     assert (builds_dir / "git" / "git.example.com" / "api.git" / "HEAD").is_file()
@@ -145,7 +145,7 @@ async def test_sources_from_the_jobs_page(client, tmp_path, monkeypatch):
     assert resp.status_code == 200, resp.text
     page = (await client.get("/jobs", headers=auth())).text
     assert "Git credentials of the builds" in page and "git.example.com" in page and "s3cret" not in page
-    assert 'data-build-sources="test"' in page
+    assert 'data-build-run="test"' in page
     assert "The builds" in (await client.get("/credentials", headers=auth())).text
 
     resp = await client.post("/api/builds/api-tray/sources", headers=auth(), json={"test": True})
@@ -155,7 +155,7 @@ async def test_sources_from_the_jobs_page(client, tmp_path, monkeypatch):
     assert data["result"]["test"] is True and data["result"]["sources"]["api"]["branch"] == "dev_2026"
     log = "\n".join(data["lines"]) if "lines" in data else ""
     assert "credential.helper=store" in log and "s3cret" not in log
-    assert (client.settings.builds_dir / "work" / "api-tray" / "sources" / "api" / "sub" / "new.py").is_file()
+    assert (client.settings.builds_dir / "vm" / "api-tray" / "sources" / "api" / "sub" / "new.py").is_file()
 
     resp = await client.post("/api/builds/old/sources", headers=auth(), json={})
     assert resp.status_code == 400 and "made by a script" in resp.json()["error"]
@@ -204,7 +204,7 @@ async def test_submodules_are_exported_at_their_commits(tmp_path, monkeypatch):
     build = recipe()
     job = a_job()
     found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), test=False)
-    api = builds_dir / "work" / "api-tray" / "sources" / "api"
+    api = builds_dir / "vm" / "api-tray" / "sources" / "api"
     # the commit api points at, not lib's newest; inner inside it
     assert (api / "vendor" / "lib" / "lib.py").read_text() == "v1\n"
     assert (api / "vendor" / "lib" / "deps" / "inner" / "inner.txt").read_text() == "inner\n"

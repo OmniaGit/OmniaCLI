@@ -427,6 +427,8 @@ class Settings:
     # the builds' working folders: the clones of their repositories, the
     # sources and output of each build (buildsources.py)
     builds_dir: Path | None = None
+    # the drive letter the build machines see builds_dir/vm on (buildsources.py)
+    builds_letter: str = "W"
     # the shared spaces of the virtual machines (vmshares.py)
     vm_shares_file: Path | None = None
     # the folders the VMs copied here are kept in (vmcopy.py)
@@ -1922,6 +1924,7 @@ def parse_settings(data: dict, base_dir: Path = Path(".")) -> Settings:
         virtual_machines_file=servers_file.parent / "virtual_machines.yaml",
         builds_file=servers_file.parent / "builds.yaml",
         builds_dir=base_dir / data["builds_dir"] if data.get("builds_dir") else jobs_dir.parent / "builds",
+        builds_letter=parse_builds_letter(data.get("builds_letter")),
         vm_shares_file=servers_file.parent / "vm_shares.yaml",
         vm_storages_file=servers_file.parent / "vm_storages.yaml",
         storage_roots=storage_roots,
@@ -1931,6 +1934,13 @@ def parse_settings(data: dict, base_dir: Path = Path(".")) -> Settings:
     )
     settings.set_web_access(load_access(users_file))
     return settings
+
+
+def parse_builds_letter(value) -> str:
+    letter = str(value or "W").strip().rstrip(":").upper()
+    if len(letter) != 1 or letter not in "DEFGHIJKLMNOPQRSTUVWXYZ":
+        raise ConfigError(f"builds_letter: a drive letter from D to Z, not {value!r}")
+    return letter
 
 
 def logs_dir_of(jobs_dir: Path) -> Path:

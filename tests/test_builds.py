@@ -169,10 +169,19 @@ def test_a_recipe_is_read_and_written_back(tmp_path):
     assert builds.load(path)["api-tray"] == b
 
 
-def test_a_recipe_installs_without_output():
+def test_a_recipe_installs_what_it_published():
     b = builds.parse_build("api-tray", {**recipe(), "install_on": ["test-sw"],
                                         "install": {"in_machine": "Z:\\out"}})
     assert b.install_on == [MachineRef("test-sw")]
+    with pytest.raises(ConfigError, match="install_on needs publish"):
+        builds.parse_build("api-tray", {**recipe(), "publish": "", "install_on": ["test-sw"],
+                                        "install": {"in_machine": "Z:\\out"}})
+
+
+def test_places_are_filled():
+    places = {"sources": "W:\\b\\sources", "python": "C:\\v\\python.exe"}
+    assert builds.fill("{sources}\\api\\x.bat", places) == "W:\\b\\sources\\api\\x.bat"
+    assert builds.fill("{python} -m {other}", places) == "C:\\v\\python.exe -m {other}"
 
 
 @pytest.mark.parametrize("change, message", [

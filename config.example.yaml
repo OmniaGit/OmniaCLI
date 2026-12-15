@@ -24,6 +24,8 @@ jobs_dir: /var/lib/omniacli/jobs
 # output (they may be large: put them on a disk with room); by default
 # next to jobs_dir:
 # builds_dir: /var/lib/omniacli/builds
+# the drive letter a build machine sees <builds_dir>/vm on (default W):
+# builds_letter: W
 
 # The servers are kept in their own file, edited from the web interface
 # (Configuration page). A relative path is relative to this file.

@@ -270,9 +270,7 @@
     $("build-step-name").textContent = `Step ${n} of 7: ${STEPS[n]}`;
     $("bw-back").disabled = n === 1;
     $("bw-next").hidden = n === 7;
-    $("bw-save").hidden = n !== 7;
-    // a recipe is not run yet (builds.py): it is only saved
-    $("bw-save-run").hidden = n !== 7 || made() === "recipe";
+    $("bw-save").hidden = $("bw-save-run").hidden = n !== 7;
     const ownMode = dialog.querySelector('input[name="bw-mode"]:checked').value === "script";
     for (const el of dialog.querySelectorAll("[data-own]")) el.hidden = !ownMode;
     for (const el of dialog.querySelectorAll("[data-made]")) el.hidden = el.dataset.made !== made();
@@ -433,15 +431,12 @@
       return data;
     }
     row.querySelector("[data-build-edit]").onclick = () => open(JSON.parse(row.dataset.values));
-    row.querySelector("[data-build-run]").onclick = async (ev) => {
+    // Run (a script's), or Run: test / Run: production (a recipe's)
+    for (const button of row.querySelectorAll("[data-build-run]")) button.onclick = async (ev) => {
       ev.target.disabled = true;
-      const data = await rowPost("/run");
-      if (data) location.href = prefix + "/jobs/" + data.job; else ev.target.disabled = false;
-    };
-    for (const button of row.querySelectorAll("[data-build-sources]")) button.onclick = async (ev) => {
-      ev.target.disabled = true;
-      const resp = await fetch(url + "/sources", {method: "POST", headers: {"Content-Type": "application/json"},
-                                                  body: JSON.stringify({test: button.dataset.buildSources === "test"})});
+      rowError.hidden = true;
+      const resp = await fetch(url + "/run", {method: "POST", headers: {"Content-Type": "application/json"},
+                                              body: JSON.stringify({test: button.dataset.buildRun !== "production"})});
       const data = await resp.json().catch(() => ({}));
       if (resp.ok) { location.href = prefix + "/jobs/" + data.job; return; }
       rowError.textContent = data.error || data.detail || ("Error " + resp.status); rowError.hidden = false;
