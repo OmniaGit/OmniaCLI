@@ -80,6 +80,13 @@ async def _remote_backup(job: Job, client: httpx.AsyncClient, link: LinkTarget, 
     return name
 
 
+# how long a link that does not answer is asked again while a job there is
+# followed (an SSH tunnel that restarts, a server that restarts its proxy)
+LOST_FOR = 300.0
+# answers of a proxy in front of an OmniaCLI that is not there for a moment
+_TRANSIENT = (502, 503, 504)
+
+
 async def follow_job(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: dict, remote_id: str,
                      what: str, stop_there: bool = False) -> dict:
     """Follow the job remote_id there until it ends, its log into job's, each
@@ -87,12 +94,28 @@ async def follow_job(job: Job, client: httpx.AsyncClient, link: LinkTarget, head
     with stop_there, the job there is asked to stop too (Stop there needs the
     admin role), else it goes on."""
     seen = 0
+    lost = None  # when the link stopped answering: until LOST_FOR, asked again
     try:
         while True:
             try:
                 resp = await client.get(f"/api/jobs/{remote_id}", params={"since": seen}, headers=headers)
+                trouble = f"HTTP {resp.status_code}" if resp.status_code in _TRANSIENT else ""
             except httpx.HTTPError as exc:
-                raise JobFailed(f"{link.name}: {describe_error(exc)} (its job {remote_id} goes on)") from exc
+                resp, trouble = None, describe_error(exc)
+            if trouble:
+                now = asyncio.get_running_loop().time()
+                if lost is None:
+                    lost = now
+                    job.log(f"--- {link.name} does not answer ({trouble}): asked again for "
+                            f"{int(LOST_FOR / 60)} minutes")
+                if now - lost > LOST_FOR:
+                    raise JobFailed(f"{link.name}: {trouble} for {int(LOST_FOR / 60)} minutes "
+                                    f"(its job {remote_id} goes on)")
+                await asyncio.sleep(max(POLL_EVERY, 5 * POLL_EVERY))
+                continue
+            if lost is not None:
+                job.log(f"--- {link.name} answers again")
+                lost = None
             if resp.status_code != 200:
                 raise refused(link, resp, f"the job {remote_id}")
             data = resp.json()
