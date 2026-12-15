@@ -39,6 +39,9 @@ def test_the_settings():
     assert inst.plugin.describe(inst) == {"database": "DB_test", "project": PROJECT}
     command, env = inst.plugin.db_shell(inst)
     assert command == " ".join([*HELPER, "psql", "db", "DB_test"]) and env == {}
+    label, command, env = inst.plugin.app_shell(inst)
+    assert (label, command, env) == ("odoo shell", " ".join([*HELPER, "odoo-shell", "odoo", "DB_test"]), {})
+    assert inst.plugin.app_shell_as_service(inst) is False
     for bad, message in (({"database": "a b"}, "not a database name"), ({"odoo_service": "x;y"}, "service name"),
                          ({"http_port": 70000}, "not a port")):
         with pytest.raises(ConfigError, match=message):

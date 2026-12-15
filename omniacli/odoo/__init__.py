@@ -12,6 +12,7 @@ import asyncio
 import configparser
 import os
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from ..plugin_api import (
     JobFailed,
     Server,
     ServicePlugin,
+    as_user,
     backup_into,
     capture,
     is_sql_dump,
@@ -355,6 +357,23 @@ class OdooPlugin(ServicePlugin):
         return f"sudo -n -u {instance.run_as} --preserve-env={','.join(env)} {ops.psql_path()}", env
 
     def db_shell_as_service(self, instance: Instance) -> bool:
+        return instance.run_as is None
+
+    def app_shell(self, instance: Instance) -> tuple[str, str, dict] | None:
+        # odoo-bin shell on the instance's config and database, in its venv,
+        # as the user Odoo runs as (sudoers: the programs of the venv folder,
+        # as the module update). --workers=0: with workers, Odoo's prefork
+        # server binds the HTTP port the running instance holds (Odoo 16, 18,
+        # 19, 20 service/server.py); a threaded one with stop does not.
+        odoo_bin = ops.find_odoo_bin(instance)
+        if odoo_bin is None or not odoo_bin.is_file():
+            return None
+        opts = instance.options
+        cmd = as_user(instance.run_as, [opts.venv_bin / "python", odoo_bin, "shell", "-c", opts.odoo_config,
+                                        "-d", opts.database, "--workers=0"])
+        return "odoo-bin shell", shlex.join(str(c) for c in cmd), {}
+
+    def app_shell_as_service(self, instance: Instance) -> bool:
         return instance.run_as is None
 
     def own_user_code(self, instance: Instance) -> str | None:

@@ -219,7 +219,8 @@ prepared before Test & activate. The job's log opens in a new tab.
   Claude until root adds `machine: development`. On a server nobody, admins
   included, opens a shell of OmniaCLI's own user: the **Shell** opens in the
   user's sandbox (below), no **Claude**,
-  and **psql** only where it runs as another user (`run_as`, Docker). The page
+  and **psql** and **odoo-bin shell** only where they run as another user
+  (`run_as`, Docker). The page
   and the WebSocket refuse them too, also through a link: the machine the
   shell would run on decides. The kind is on the Options page and in
   OmniaCLI's log at every start. On a development machine nothing changes.
@@ -324,6 +325,18 @@ prepared before Test & activate. The job's log opens in a new tab.
   passes PostgreSQL's `peer` login on the local socket as Odoo does. That
   needs a sudoers line for psql, with `SETENV` for the `PG*` variables;
   the **psql** check (a warning) prints it.
+- **odoo-bin shell** (same roles, developer and admin; Odoo instances with an
+  `odoo-bin`; on a server only with `run_as`, and on Docker instances): the
+  same page running Odoo's own Python console on the instance, `odoo-bin
+  shell -c <Odoo config> -d <database> --workers=0` with the venv's python,
+  as the user OmniaCLI runs as or with `run_as` as that user (`sudo -n -u
+  <user>`: the sudoers line of the venv folder that the module update
+  already needs). `--workers=0`: with workers, Odoo's prefork server binds
+  the HTTP port the running instance holds (Odoo 16, 18, 19 and 20
+  `service/server.py`). On Docker, `odoo shell` in the Odoo service's
+  container through the compose helper, as the container's user, never
+  root. What is committed there (`env.cr.commit()`) stays in the database;
+  it ends when the console ends.
 - **Auto update**: per instance, every `interval_minutes` within `window`,
   OmniaCLI fetches every repository. When there are new commits it runs
   *git pull + restart* as an `auto` job.
@@ -1583,6 +1596,7 @@ as its arguments, never in a script's text:
 | `update <odoo service> <db>` | `click-odoo-update`: in a container of its own of the service (`run --rm --no-deps`), OmniaCLI's tools mounted read only; on a neutralized database the crons that were off are off again afterwards |
 | `update <odoo service> <db> --modules a,b` | `odoo -u a,b --stop-after-init --no-http` in the service's container, with the same care for the crons |
 | `psql <database service> <db>` | `psql` on the caller's terminal (the web shell), as the image's `postgres`, else the container's own user: never root, its `\!` runs commands; a service that only has root is refused |
+| `odoo-shell <odoo service> <db>` | `odoo shell -d <db> --workers=0` on the caller's terminal (the web shell), as the container's own user: never root, it runs any Python code; a service that runs as root is refused |
 
 The zip goes through the helper's input and output: the helper never opens a
 file the caller names. The database connection is the one the official
@@ -1770,6 +1784,7 @@ servers:
 | Copy production to test | a new backup of production (kept with its backups), stop test, `odoo db load --force --neutralize` into the test database (a new `database.uuid`), update of the changed modules, start test. The dialog asks test's filestore: **shared with production** (the default: the backup without filestore, then the compose helper's `link-filestore` makes test's filestore of hard links to production's files; Odoo 19 and later), **a copy** of production's, or **none**. Refused when production and test run different Odoo versions; a step that fails leaves test stopped |
 | Log | `docker compose logs` of the Odoo service |
 | psql | `psql` in the database service |
+| odoo shell | `odoo shell` in the Odoo service, as its user |
 
 The repositories are the addons folders the project mounts into the
 container (`./addons-extra` of DockerOdooPLM): OmniaCLI pulls them on the
@@ -2147,6 +2162,10 @@ A plugin may also give:
   them: OmniaCLI's own python, as OmniaCLI's user.
 - **`db_shell()`**: the database client of the psql page (the command and
   its environment); without it, no psql button.
+- **`app_shell()`**, **`app_shell_as_service()`**: the application's own
+  console (Odoo: `odoo-bin shell`) on a page like psql's: its button's name,
+  the command and its environment; without it, no button. On a server only
+  when it runs as another user.
 - **`tunnel_address()`**: where a tunnel's connection goes, from the path
   of its first request (Odoo: the bus to the gevent port); by default the
   web port on `127.0.0.1`.

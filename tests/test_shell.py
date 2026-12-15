@@ -313,6 +313,58 @@ def test_psql_on_the_instance_database(env, monkeypatch):
             assert closed(ws) == (1008, "srv/test has no database shell")
 
 
+def test_odoo_bin_shell_on_the_instance(env, tmp_path, monkeypatch):
+    """The odoo-bin shell page: odoo-bin shell with the instance's config and
+    database, in its venv, without workers; the page ends with it. A
+    developer's and an admin's, not a viewer's; none without odoo-bin."""
+    import dataclasses
+    import shlex
+
+    settings = env["settings"]
+    instance = settings.servers["srv"].instances["test"]
+    plugin = instance.plugin
+    odoo_bin = tmp_path / "odoo" / "odoo-bin"
+    odoo_bin.parent.mkdir()
+    odoo_bin.write_text("")
+    instance.options.odoo_bin = odoo_bin
+    opts = instance.options
+    expected = [str(opts.venv_bin / "python"), str(odoo_bin), "shell", "-c", str(opts.odoo_config),
+                "-d", "DB_test", "--workers=0"]
+    assert plugin.app_shell(instance) == ("odoo-bin shell", shlex.join(expected), {})
+    assert plugin.app_shell_as_service(instance) is True
+    # with run_as: through sudo as that user
+    other = dataclasses.replace(instance, run_as="odoo")
+    assert plugin.app_shell(other)[1] == shlex.join(["sudo", "-n", "-u", "odoo", *expected])
+    assert plugin.app_shell_as_service(other) is False
+    # not the real odoo-bin: a command that says it ran, then ends
+    monkeypatch.setattr(type(plugin), "app_shell", lambda self, inst: ("odoo-bin shell", 'echo "ODOO SHELL"', {}))
+    app = create_app(settings)
+    with TestClient(app) as c:
+        for user in ("dev", "admin"):
+            page = c.get("/servers/srv?view=test", headers=browser(app, user)).text
+            assert 'href="/servers/srv/test/app"' in page and "odoo-bin shell</a>" in page
+        assert "/test/app" not in c.get("/servers/srv?view=test", headers=browser(app, "viewer")).text
+        page = c.get("/servers/srv/test/app", headers=browser(app, "dev"))
+        assert page.status_code == 200 and "<title>odoo-bin shell srv/test" in page.text
+        assert c.get("/servers/srv/test/app", headers=browser(app, "viewer")).status_code == 403
+        with c.websocket_connect("/servers/srv/test/app/ws", headers=browser(app, "dev")) as ws:
+            out = ""
+            while True:
+                message = ws.receive()
+                if message["type"] == "websocket.close":
+                    break
+                out += (message.get("bytes") or b"").decode("utf-8", "replace")
+            assert "ODOO SHELL" in out
+    # no odoo-bin: no button, no page
+    monkeypatch.setattr(type(plugin), "app_shell", lambda self, inst: None)
+    app = create_app(settings)
+    with TestClient(app) as c:
+        assert "/test/app" not in c.get("/servers/srv?view=test", headers=browser(app, "dev")).text
+        assert c.get("/servers/srv/test/app", headers=browser(app, "dev")).status_code == 404
+        with c.websocket_connect("/servers/srv/test/app/ws", headers=browser(app, "dev")) as ws:
+            assert closed(ws) == (1008, "srv/test has no application shell")
+
+
 @pytest.fixture
 def drops(tmp_path, monkeypatch):
     """The drops folder of the terminals, in the test's folder (not the home)."""

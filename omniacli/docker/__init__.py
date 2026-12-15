@@ -415,6 +415,15 @@ class DockerPlugin(ServicePlugin):
         # through the helper, as postgres in the database's container
         return False
 
+    def app_shell(self, instance: Instance) -> tuple[str, str, dict] | None:
+        opts = instance.options
+        return ("odoo shell", shlex.join(instance.restart.command("odoo-shell", opts.odoo_service, opts.database)),
+                {})
+
+    def app_shell_as_service(self, instance: Instance) -> bool:
+        # through the helper, as the Odoo container's own user, never root
+        return False
+
     def fields(self) -> list[Field]:
         return [
             Field("database", "Database", required=True),

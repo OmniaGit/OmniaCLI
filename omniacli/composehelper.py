@@ -51,6 +51,9 @@ command of the caller's, and runs docker with an environment of its own:
     psql <database service> <db>         psql, on the caller's terminal, as the
                                          image's postgres (never root: its \\!
                                          runs commands)
+    odoo-shell <odoo service> <db>       odoo shell, on the caller's terminal,
+                                         as the container's own user (never
+                                         root: it runs any Python code)
     init <odoo service> <db> <modules> [<language>]
                                          odoo -d <db> -i <modules>
                                          --stop-after-init, without demo data,
@@ -103,7 +106,7 @@ ACTIONS = {
     "pull": [["pull"], ["up", "-d"]],
 }
 # the actions that take arguments (commands())
-WITH_ARGUMENTS = ("logs", "version", "port", "dump", "load", "update", "psql", "init", "drop", "link-filestore")
+WITH_ARGUMENTS = ("logs", "version", "port", "dump", "load", "update", "psql", "odoo-shell", "init", "drop", "link-filestore")
 DATABASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 MODULE = re.compile(r"[a-z0-9][a-z0-9_]{0,99}")
 LANGUAGE = re.compile(r"[a-z]{2,3}_[A-Z]{2}")
@@ -169,6 +172,9 @@ SCRIPTS = {
                         f'python3 {TOOLS_MOUNT}/bin/click-odoo-update -d "$1"; ' + CRONS_AFTER,
     "update-modules": ODOO_DB + CRONS_BEFORE + 'odoo -d "$1" -u "$2" --stop-after-init --no-http; ' + CRONS_AFTER,
     "psql": 'exec psql -U "${POSTGRES_USER:-postgres}" "$1"',
+    # --workers=0: with workers, Odoo's prefork server would bind the HTTP
+    # port the running Odoo holds (Odoo 18 to 20 service/server.py)
+    "odoo-shell": ODOO_DB + 'exec odoo shell -d "$1" --workers=0',
 }
 _ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 # logs: a service's output with the time of each line, the last N lines or
@@ -319,6 +325,18 @@ def psql_options(project: Path, service_name: str) -> tuple[str, ...]:
                       "psql is not opened, its \\! would run as root")
 
 
+def odoo_shell_options(project: Path, service_name: str) -> tuple[str, ...]:
+    """odoo shell runs any Python code as the container's user: never root,
+    which an Odoo image without a USER would give. Refused for it."""
+    done = subprocess.run(compose(project, "exec", "-T", service_name, "id", "-u"),
+                          env=ENV, cwd=project, capture_output=True, text=True)
+    if done.returncode:
+        raise HelperError(f"cannot ask {service_name} who it runs as: {done.stderr.strip()}")
+    if done.stdout.strip() in ("", "0"):
+        raise HelperError(f"{service_name} runs as root: odoo shell is not opened, it would run Python as root")
+    return ()
+
+
 def commands(project: Path, action: str, args: list[str]) -> list[list[str]]:
     """The docker compose commands of an action, its arguments checked."""
     if action in ACTIONS:
@@ -398,6 +416,12 @@ def commands(project: Path, action: str, args: list[str]) -> list[list[str]]:
             raise HelperError("usage: psql <service> <database>")
         name = service(project, args[0])
         return [_script(name, "psql", _database(args[1]), options=psql_options(project, name))]
+    if action == "odoo-shell":
+        # odoo-shell <odoo service> <database>: on a terminal, the web shell's
+        if len(args) != 2:
+            raise HelperError("usage: odoo-shell <service> <database>")
+        name = service(project, args[0])
+        return [_script(name, "odoo-shell", _database(args[1]), options=odoo_shell_options(project, name))]
     if action == "logs":
         # logs <service> --tail <N> | --since <time>
         if len(args) != 3 or args[1] not in ("--tail", "--since"):

@@ -1,6 +1,6 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
 {% extends "base.html" %}
-{% set name = {"claude": "Claude", "psql": "psql"}.get(kind, "Shell") %}
+{% set name = label or {"claude": "Claude", "psql": "psql"}.get(kind, "Shell") %}
 {% block title %}{{ name }} {{ instance.key }} · OmniaCLI{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
 {{ crumbs([("Dashboard", "/"), (instance.server, "/servers/" ~ instance.server),

@@ -6447,6 +6447,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         command, env = found
         return command, env, False
 
+    def app_run(instance: Instance):
+        # the plugin's application console (Odoo: odoo-bin shell); the page ends with it
+        found = instance.plugin.app_shell(instance)
+        if found is None:
+            return f"{instance.key} has no application shell"
+        _, command, env = found
+        return command, env, False
+
     # the shells of an instance: kind -> (where it starts, what it runs:
     # (command first, its environment, the shell stays after it), or why
     # the instance has none of that kind)
@@ -6454,6 +6462,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         "shell": (shell_folder, lambda instance: (None, {}, True)),
         "claude": (lambda instance: instance.claude_dir, claude_run),
         "psql": (shell_folder, psql_run),
+        "app": (shell_folder, app_run),
     }
 
     def shell_refused(instance: Instance, kind: str) -> str | None:
@@ -6462,7 +6471,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         link; its Shell opens in the user's sandbox (sandboxed)."""
         if settings.machine == MACHINE_DEVELOPMENT or sandboxed(kind):
             return None
-        if kind == "psql" and not instance.plugin.db_shell_as_service(instance):
+        # psql and the application console run as another user (run_as, Docker)
+        as_service = {"psql": instance.plugin.db_shell_as_service,
+                      "app": instance.plugin.app_shell_as_service}.get(kind)
+        if as_service is not None and not as_service(instance):
             return None
         return f"This machine is a server: no {kind} as OmniaCLI's own user"
 
@@ -6498,8 +6510,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         instance = shell_instance(server, role, kind)
         folder, run = shell_kinds[kind]
         command, _, stay = run(instance)
+        found = instance.plugin.app_shell(instance) if kind == "app" else None
         context = {
             "instance": instance, "folder": folder(instance), "kind": kind, "command": command, "stay": stay,
+            "label": found[0] if found else None,
             "system_user": pwd.getpwuid(os.getuid()).pw_name, "shell": shell.login_shell()[0],
             "drops": shell.drops_folder(instance.server, instance.role), "drop_days": shell.DROP_DAYS,
             "drop_max": shell.DROP_MAX, "sandbox": None}

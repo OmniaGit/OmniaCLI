@@ -215,7 +215,9 @@
          workspaces: a shell of this machine); on a server nothing that runs
          as OmniaCLI's own user: its Shell opens in the user's sandbox #}
       {% set show_psql = inst.plugin.db_shell(inst) and (own_user_shells or not inst.plugin.db_shell_as_service(inst)) %}
-      {% if own_user_shells or sandbox_shells or show_psql %}
+      {% set app_shell = inst.plugin.app_shell(inst) %}
+      {% set show_app = app_shell and (own_user_shells or not inst.plugin.app_shell_as_service(inst)) %}
+      {% if own_user_shells or sandbox_shells or show_psql or show_app %}
       <div class="action-group">
       {% if sandbox_shells %}
       <a class="button" href="{{ base }}/shell" target="_blank" rel="noopener" title="A shell of your sandbox on this server: a user of its own, without privileges, with a small disk; su - with a password to become root">{{ icon("terminal") }}Shell</a>
@@ -228,6 +230,9 @@
       {% endif %}
       {% if show_psql %}
       <a class="button" href="{{ base }}/psql" target="_blank" rel="noopener" title="psql on {{ inst.plugin.describe(inst).database or 'the database' }}, as the instance connects to it">{{ icon("terminal") }}psql</a>
+      {% endif %}
+      {% if show_app %}
+      <a class="button" href="{{ base }}/app" target="_blank" rel="noopener" title="{{ app_shell[0] }} on {{ inst.plugin.describe(inst).database or 'the instance' }}: Python with the instance's environment (env); what you commit (env.cr.commit()) stays in the database">{{ icon("terminal") }}{{ app_shell[0] }}</a>
       {% endif %}
       </div>
       {% endif %}

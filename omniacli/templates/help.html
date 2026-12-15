@@ -361,6 +361,7 @@ the new container's. Limit it in the compose file:</p>
     mounted read only, or <span class="mono">odoo -u</span> of the modules named; on a neutralized database the
     scheduled actions that were off are off again afterwards</td></tr>
   <tr><td>psql</td><td><span class="mono">psql</span> in the database service, for the web shell</td></tr>
+  <tr><td>odoo-shell</td><td><span class="mono">odoo shell</span> in the Odoo service, as its user (never root), for the web shell</td></tr>
 </table>
 <p>The database connection is the one the official Odoo image's entrypoint makes, from the container's
 <span class="mono">HOST</span>, <span class="mono">PORT</span>, <span class="mono">USER</span> and
@@ -386,7 +387,7 @@ user: <span class="mono">OMNIACLI_USER=&lt;user&gt;</span> in <span class="mono"
 as a development one.</p>
 <p><strong>Kind of machine.</strong> On a <em>server</em> nobody opens a shell of OmniaCLI's own user: the Shell
 opens in the user's sandbox (a Linux user of its own, without privileges, with a small disk set on the Users page;
-<span class="mono">su -</span> with a password from there), no Claude, and psql only where it runs as another user
+<span class="mono">su -</span> with a password from there), no Claude, and psql and odoo-bin shell only where they run as another user
 (Run as, Docker). On a <em>development</em> machine nothing is
 restricted. Root sets it with <span class="mono">machine: server</span> or <span class="mono">machine: development</span>
 in the main configuration, then restarts OmniaCLI. Without that line a machine with

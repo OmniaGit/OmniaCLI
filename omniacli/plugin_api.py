@@ -503,6 +503,19 @@ class ServicePlugin(ABC):
         only when it runs as somebody else."""
         return True
 
+    def app_shell(self, instance: Instance) -> tuple[str, str, dict] | None:
+        """The application's own console, on a page like psql's (Odoo:
+        odoo-bin shell): (the name of its button, the command the login shell
+        runs, found by its PATH, the environment it gets). None: the instance
+        has none."""
+        return None
+
+    def app_shell_as_service(self, instance: Instance) -> bool:
+        """Whether that console runs as OmniaCLI's own user: it runs any code
+        as that user, so a server does not open it. A plugin says False only
+        when it runs as somebody else."""
+        return True
+
     def own_user_code(self, instance: Instance) -> str | None:
         """On a server, what of the instance's code runs as OmniaCLI's own
         user and how to avoid it (a warning of the checks). None: nothing

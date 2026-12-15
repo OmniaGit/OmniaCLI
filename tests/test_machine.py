@@ -73,7 +73,7 @@ def test_a_server_opens_no_shell_of_its_own_user(server, tmp_path, user):
         # the instance is shown, without the buttons; the Shell is the sandbox's
         assert "/servers/srv/test/restart" in page and 'href="/servers/srv/test/shell"' in page
         assert "A shell of your sandbox on this server" in page
-        for kind in ("claude", "psql"):
+        for kind in ("claude", "psql", "app"):
             assert f'/test/{kind}"' not in page
             resp = c.get(f"/servers/srv/test/{kind}", headers=browser(app, user))
             assert resp.status_code == 403 and REFUSED.format(kind) in resp.text
@@ -186,6 +186,31 @@ def test_a_server_keeps_psql_as_another_user(server, monkeypatch):
         assert "PSQL DB_test" in out
         # the other instance has no run_as: closed
         assert c.get("/servers/srv/production/psql", headers=browser(app, "dev")).status_code == 403
+
+
+def test_a_server_keeps_the_odoo_shell_as_another_user(server, monkeypatch):
+    instance = server.servers["srv"].instances["test"]
+    instance.run_as = "odoo"
+    plugin = type(instance.plugin)
+    assert instance.plugin.app_shell_as_service(instance) is False
+    monkeypatch.setattr(plugin, "app_shell", lambda self, inst: ("odoo-bin shell", 'echo "ODOO SHELL"', {}))
+    app = create_app(server)
+    with TestClient(app) as c:
+        page = c.get("/servers/srv?view=test", headers=browser(app, "dev")).text
+        assert 'href="/servers/srv/test/app"' in page
+        assert c.get("/servers/srv/test/app", headers=browser(app, "dev")).status_code == 200
+        out = ""
+        with c.websocket_connect("/servers/srv/test/app/ws", headers=browser(app, "dev")) as ws:
+            while True:
+                message = ws.receive()
+                if message["type"] == "websocket.close":
+                    break
+                out += (message.get("bytes") or b"").decode("utf-8", "replace")
+        assert "ODOO SHELL" in out
+        # the other instance has no run_as: closed
+        page = c.get("/servers/srv?view=production", headers=browser(app, "dev")).text
+        assert 'href="/servers/srv/production/app"' not in page
+        assert c.get("/servers/srv/production/app", headers=browser(app, "dev")).status_code == 403
 
 
 def test_who_runs_the_database_client():
