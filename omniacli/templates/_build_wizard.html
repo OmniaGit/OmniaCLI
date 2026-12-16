@@ -67,6 +67,14 @@
         <label for="bw-publish">Copied to</label>
         <div><input type="text" id="bw-publish" class="mono" placeholder="/home/me/workspace_virtual_machine/share/Software/OmniaSolutions/api">
           <span class="muted">a folder of this computer; empty: they stay in the output</span></div>
+        <label for="bw-product">Product</label>
+        <div><input type="text" id="bw-product" class="mono" placeholder="ApiCadTrayManager">
+          <span class="muted">with it, each result is copied under the name of its kind of build (below); empty: under the name the build gave it</span></div>
+        {% for kind, pattern in (build_names or {}).items() %}
+        <label for="bw-name-{{ kind }}">Name, {{ kind }}</label>
+        <div><input type="text" id="bw-name-{{ kind }}" class="mono" data-build-name="{{ kind }}" data-default="{{ pattern }}" value="{{ pattern }}">
+          {% if loop.first %}<span class="muted"><span class="mono">{product}</span>, <span class="mono">{version}</span> (<span class="mono">&lt;year&gt;.1.&lt;n&gt;</span>), <span class="mono">{ext}</span> (<span class="mono">.exe</span>) are filled in</span>{% endif %}</div>
+        {% endfor %}
       </div>
       </div>
       <div data-made="script">
@@ -245,6 +253,9 @@
     $("bw-steps-timeout").value = $("bw-steps-timeout").dataset.opened =
       minutes(keptSteps.length ? Math.max(...keptSteps.map((st) => st.timeout || 3600)) : 0, 14400);
     $("bw-results").value = values.results || (values.repositories ? "*" : "*.exe"); $("bw-publish").value = values.publish || "";
+    $("bw-product").value = values.product || "";
+    for (const input of document.querySelectorAll("[data-build-name]"))
+      input.value = (values.names || {})[input.dataset.buildName] || input.dataset.default;
     const script = values.script || {};
     $("bw-program").value = script.program || ""; $("bw-args").value = join(script.args);
     $("bw-cwd").value = script.cwd || ""; $("bw-timeout").value = minutes(script.timeout, 14400);
@@ -357,7 +368,11 @@
         tools: list($("bw-tools").value), services: list($("bw-services").value), steps: steps(),
         env: Object.fromEntries($("bw-env").value.split("\n").map((l) => l.trim()).filter(Boolean)
           .map((l) => [l.split("=")[0].trim(), l.slice(l.indexOf("=") + 1)])),
-        results: $("bw-results").value.trim() || "*", publish: $("bw-publish").value.trim()};
+        results: $("bw-results").value.trim() || "*", publish: $("bw-publish").value.trim(),
+        product: $("bw-product").value.trim(),
+        names: Object.fromEntries([...document.querySelectorAll("[data-build-name]")]
+          .map((input) => [input.dataset.buildName, input.value.trim()])
+          .filter(([kind, name]) => name && name !== document.getElementById("bw-name-" + kind).dataset.default))};
     }
     return {...common,
       sync: list($("bw-sync").value),
@@ -378,7 +393,9 @@
       if (d.venv) item(`Makes the virtualenv with ${d.venv.python}` + (d.venv.requirements.length ? ", from " + d.venv.requirements.join(", ") : ""));
       if (d.tools.length) item("Gives the machine the tools " + d.tools.join(", "));
       for (const st of d.steps) item(`In the machine: ${join([st.script, ...(st.args || [])])} (at most ${st.timeout / 60} minutes)`);
-      item(`Keeps the files ${d.results} it made` + (d.publish ? ", copied to " + d.publish : ""));
+      item(`Keeps the files ${d.results} it made` + (d.publish ? ", copied to " + d.publish : "") +
+           (d.publish && d.product ? ` as ${d.product}: ` + [...document.querySelectorAll("[data-build-name]")]
+             .map((input) => `${input.dataset.buildName} ${input.value.trim() || input.dataset.default}`).join(", ") : ""));
     } else {
       if (d.build_on.some((r) => r.includes(":")))
         item(d.sync.length ? "On a linked machine, each step gets " + d.sync.join(", ") + " before it and brings it back after"

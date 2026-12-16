@@ -44,7 +44,15 @@ A build is made in one of two ways:
   - env: variables added to the environment of every step, with the same
     {places} in their values;
   - results: which files of {output} it made (*.exe);
-  - publish: the folder of this host its results are copied to at the end.
+  - publish: the folder of this host its results are copied to at the end;
+  - product: the name of the product (ApiCadTrayManager): with it, each
+    result is copied to publish under the name its kind of build gives
+    (names), not the one the build made;
+  - names: by kind of build (develop, test, production), the name of a
+    result in publish, with {product}, {version} (<year>.1.<n>) and {ext}
+    (the result's extension, .exe, .tar.gz); a kind left out takes
+    NAMES's: dev_{product}_{version}{ext}, test_{product}_{version}{ext},
+    {product}{ext}.
 
 Every run of a recipe carries a version, <year>.1.<n>, given to its steps
 as OMNIA_BUILD_VERSION and kept in the recipe's history (buildhistory.py).
@@ -86,6 +94,8 @@ They are kept in their own file (builds.yaml, next to the servers):
            args: ['/c', '{sources}\\OmniaConfigurator3\\Setup\\build_tray.bat'], timeout: 7200}
       results: '*.exe'
       publish: /home/build/share/Software/OmniaSolutions/api
+      product: ApiCadTrayManager
+      names: {test: 'candidate_{product}_{version}{ext}'}
 """
 
 from __future__ import annotations
@@ -108,7 +118,17 @@ from .virtualmachines import (MAX_COMMAND_TIMEOUT, Command, MachineRef, VirtualM
 BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # the keys of a build made by a script, and of one made by a recipe
 SCRIPT_KEYS = ("script", "sync", "output")
-RECIPE_KEYS = ("repositories", "venv", "tools", "services", "env", "steps", "results", "publish")
+RECIPE_KEYS = ("repositories", "venv", "tools", "services", "env", "steps", "results", "publish", "product",
+               "names")
+# the kinds of a recipe's build (buildsources.py: which commit), and the
+# name each gives a result in publish when the recipe names its product
+KINDS = ("develop", "test", "production")
+NAMES = {"develop": "dev_{product}_{version}{ext}", "test": "test_{product}_{version}{ext}",
+         "production": "{product}{ext}"}
+NAME_PLACES = ("product", "version", "ext")
+PRODUCT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# extensions of two parts, kept whole in {ext}
+DOUBLE_EXT = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst")
 KEYS = ("label", "build_on", "install_on", "install", "actions", "kept_by", *SCRIPT_KEYS, *RECIPE_KEYS)
 # what of a recipe goes to a linked OmniaCLI that builds it (linked_recipe)
 LINKED_KEYS = ("label", "repositories", "venv", "tools", "services", "env", "steps", "results")
@@ -269,6 +289,18 @@ class Recipe:
     publish: str = ""
     # variables added to the environment of every step, {place}s filled
     env: dict[str, str] = field(default_factory=dict)
+    # the product's name: with it the results take in publish the name of
+    # their kind of build (names, over NAMES); "": the names they were made with
+    product: str = ""
+    names: dict[str, str] = field(default_factory=dict)
+
+    def published_name(self, kind: str, version: str, made: str) -> str:
+        """The name in publish of the result made, in a build of kind."""
+        if not self.product:
+            return made
+        double = next((e for e in DOUBLE_EXT if made.lower().endswith(e)), "")
+        ext = made[-len(double):] if double else Path(made).suffix
+        return (self.names.get(kind) or NAMES[kind]).format(product=self.product, version=version, ext=ext)
 
 
 @dataclass
@@ -486,8 +518,35 @@ def parse_recipe(data: dict, where: str) -> Recipe:
     publish = str(data.get("publish") or "").strip()
     if publish and not os.path.isabs(publish):
         raise ConfigError(f"{where}: publish is an absolute path")
+    product = str(data.get("product") or "").strip()
+    if product and not PRODUCT.fullmatch(product):
+        raise ConfigError(f"{where}: product is a name of letters, digits, . _ - (ApiCadTrayManager)")
+    names_data = data.get("names") or {}
+    if not isinstance(names_data, dict):
+        raise ConfigError(f"{where}: names is a mapping of kind of build ({', '.join(KINDS)}) to file name")
+    unknown = set(names_data) - set(KINDS)
+    if unknown:
+        raise ConfigError(f"{where}, names: no kind of build {', '.join(sorted(map(str, unknown)))} "
+                          f"({', '.join(KINDS)})")
+    names = {}
+    for kind in KINDS:
+        pattern = str(names_data.get(kind) or "").strip()
+        if not pattern or pattern == NAMES[kind]:
+            continue
+        here = f"{where}, names, {kind}"
+        if "/" in pattern or "\\" in pattern or pattern in (".", ".."):
+            raise ConfigError(f"{here}: a file name, no folder")
+        leftover = re.sub(r"\{(product|version|ext)\}", "", pattern)
+        if "{" in leftover or "}" in leftover:
+            raise ConfigError(f"{here}: only {', '.join('{' + p + '}' for p in NAME_PLACES)} are filled in")
+        names[kind] = pattern
+    if names and not product:
+        raise ConfigError(f"{where}: names needs product (the name of the product)")
+    if product and not publish:
+        raise ConfigError(f"{where}: product names the results in publish: publish is needed")
     return Recipe(repositories=repositories, steps=steps, venv=venv, tools=list(dict.fromkeys(tools)),
-                  services=list(dict.fromkeys(services)), results=results, publish=publish, env=env)
+                  services=list(dict.fromkeys(services)), results=results, publish=publish, env=env,
+                  product=product, names=names)
 
 
 def parse_build(name: str, data) -> Build:
@@ -598,6 +657,10 @@ def to_dict(build: Build) -> dict:
             out["results"] = recipe.results
         if recipe.publish:
             out["publish"] = recipe.publish
+        if recipe.product:
+            out["product"] = recipe.product
+        if recipe.names:
+            out["names"] = dict(recipe.names)
     if build.output:
         out["output"] = build.output
     if build.install is not None:

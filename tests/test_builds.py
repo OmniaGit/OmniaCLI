@@ -292,3 +292,37 @@ def test_a_build_expects_the_time_of_the_last_ones_on_its_machine():
     assert progress["took"]["step1"] == 388 and progress["since"] is None
     # a phase the history does not know: no percent
     assert buildhistory.estimate(buildhistory.plan(steps, {"sources": 10})) is None
+
+
+def test_a_recipe_names_its_results_by_kind_of_build():
+    """product: each result published under the name of its kind (names
+    over NAMES); refused: a folder, a place not filled in, a kind that is
+    not, names without product, product without publish."""
+    base = {"build_on": ["b"], "steps": ["C:\\x.bat"], "publish": "/pub",
+            "repositories": {"api": {"url": "https://h/api.git", "branch": "2026"}}}
+    plain = builds.parse_build("t", base).recipe
+    assert plain.published_name("production", "2026.1.7", "setup_1.exe") == "setup_1.exe"
+    b = builds.parse_build("t", {**base, "product": "ApiCadTrayManager",
+                                 "names": {"test": "candidate_{product}_{version}{ext}",
+                                           "production": "{product}{ext}"}})
+    r = b.recipe
+    assert r.names == {"test": "candidate_{product}_{version}{ext}"}  # a default is not kept
+    assert r.published_name("develop", "2026.1.7", "ApiCadTrayManager_0.2_x.exe") == \
+        "dev_ApiCadTrayManager_2026.1.7.exe"
+    assert r.published_name("test", "2026.1.7", "x.exe") == "candidate_ApiCadTrayManager_2026.1.7.exe"
+    assert r.published_name("production", "2026.1.7", "x.exe") == "ApiCadTrayManager.exe"
+    assert r.published_name("develop", "2026.1.7", "srv.tar.gz") == "dev_ApiCadTrayManager_2026.1.7.tar.gz"
+    assert r.published_name("production", "2026.1.7", "noext") == "ApiCadTrayManager"
+    again = builds.parse_build("t", builds.to_dict(b)).recipe
+    assert (again.product, again.names) == (r.product, r.names)
+    for more, why in (({"product": "P", "names": {"test": "x/{product}"}}, "no folder"),
+                      ({"product": "P", "names": {"test": "{prodct}{ext}"}}, "are filled in"),
+                      ({"product": "P", "names": {"test": "{product}{ext"}}, "are filled in"),
+                      ({"product": "P", "names": {"release": "x"}}, "no kind of build release"),
+                      ({"names": {"test": "x{ext}"}}, "names needs product"),
+                      ({"product": "a b"}, "product is a name"),
+                      ({"product": "P", "publish": ""}, "publish is needed")):
+        with pytest.raises(ConfigError, match=why):
+            builds.parse_build("t", {**base, **more})
+    # what goes to a linked OmniaCLI: no names (publishing stays here)
+    assert "product" not in builds.linked_recipe(b, "vm") and "names" not in builds.linked_recipe(b, "vm")

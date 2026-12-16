@@ -226,6 +226,9 @@ async def test_sources_from_the_jobs_page(client, tmp_path, monkeypatch):
     page = (await client.get("/jobs", headers=auth())).text
     assert "Git credentials of the builds" in page and "git.example.com" in page and "s3cret" not in page
     assert 'data-build-run="develop"' in page and 'data-build-run="test"' in page
+    # the wizard: product and a name for each kind, with its default
+    assert 'id="bw-product"' in page and 'data-default="{product}{ext}"' in page
+    assert 'id="bw-name-develop"' in page and 'value="test_{product}_{version}{ext}"' in page
     assert "The builds" in (await client.get("/credentials", headers=auth())).text
 
     resp = await client.post("/api/builds/api-tray/sources", headers=auth(), json={"test": True})
@@ -321,3 +324,20 @@ def test_submodule_urls():
             raise AssertionError(f"{bad} not refused")
         except buildsources.JobFailed:
             pass
+
+
+def test_two_results_never_take_the_same_name(tmp_path):
+    out = tmp_path / "output"
+    out.mkdir()
+    made = [out / "a.exe", out / "b.exe"]
+    for p in made:
+        p.write_text(p.name)
+    try:
+        buildsources.publish(made, tmp_path / "pub", ["P.exe", "P.exe"])
+        raise AssertionError("not refused")
+    except buildsources.JobFailed as exc:
+        assert "two results would be published as P.exe" in str(exc)
+    assert not (tmp_path / "pub").exists()
+    copied = buildsources.publish(made, tmp_path / "pub", ["dev_P_1.exe", "dev_Q_1.exe"])
+    assert [p.read_text() for p in copied] == ["a.exe", "b.exe"]
+    assert sorted(p.name for p in (tmp_path / "pub").iterdir()) == ["dev_P_1.exe", "dev_Q_1.exe"]

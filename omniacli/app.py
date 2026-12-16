@@ -1954,7 +1954,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             {"jobs": found[:200], "total": len(found), "servers": names, "server": server, "q": q,
              "machines": machines, "machine": machine, "kinds": KINDS, "kind": kind,
              "defined": defined, "defined_error": defined_error, "builds_file": settings.builds_file,
-             "builds_credentials": builds_credentials() if defined is not None else []},
+             "builds_credentials": builds_credentials() if defined is not None else [],
+             "build_names": builds.NAMES},
         )
 
     @app.get("/jobs/{job_id}")
@@ -5438,15 +5439,19 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise JobFailed(f"the build made no result ({recipe.results}) in {output}")
         job.log("--- results: " + ", ".join(p.name for p in made))
         job.result = {**(job.result or {}), "results": [p.name for p in made]}
+        copied: list[Path] = []
         if recipe.publish:
-            copied = await asyncio.to_thread(buildsources.publish, made, Path(recipe.publish))
-            job.log(f"--- published in {recipe.publish}")
+            names = [recipe.published_name(kind, version, p.name) for p in made]
+            copied = await asyncio.to_thread(buildsources.publish, made, Path(recipe.publish), names)
+            job.log(f"--- published in {recipe.publish}: "
+                    + ", ".join(n if n == p.name else f"{p.name} as {n}" for p, n in zip(made, names)))
             job.result["published"] = [str(p) for p in copied]
         if "after_build" in build.host_actions:
             await run_host_program(job, build.host_actions["after_build"], "after_build", env)
         if build.install_on:
             buildhistory.enter(progress, "install")
-            installers = [p.name for p in made if fnmatch.fnmatchcase(p.name, build.install.installers)]
+            # the machines install from publish: the names there
+            installers = [p.name for p in copied if fnmatch.fnmatchcase(p.name, build.install.installers)]
             await install_build(job, build, installers)
         buildhistory.close(progress)
         return made

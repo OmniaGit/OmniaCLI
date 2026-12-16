@@ -51,12 +51,13 @@ import tarfile
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from . import builds
 from .jobs import Job, JobFailed
 from .ops import capture, child_env, run
 
 FETCH_TIMEOUT = 1800
 # develop: local, nothing merged; test and production: merged and pushed
-KINDS = ("develop", "test", "production")
+KINDS = builds.KINDS
 # the author of the merge commits OmniaCLI makes
 MERGER = ("OmniaCLI", "omniacli@localhost")
 # submodules inside submodules: so deep at most
@@ -136,14 +137,21 @@ def results(builds_dir: Path, build: str, pattern: str) -> list[Path]:
     return sorted(p for p in output.iterdir() if p.is_file() and fnmatch.fnmatchcase(p.name, pattern))
 
 
-def publish(found: list[Path], folder: Path) -> list[Path]:
-    """The results copied into folder (made when missing), each written
-    beside first and then renamed, so a reader never sees half of one."""
+def publish(found: list[Path], folder: Path, names: list[str] | None = None) -> list[Path]:
+    """The results copied into folder (made when missing), each under its
+    name of names (default: its own), written beside first and then
+    renamed, so a reader never sees half of one. JobFailed: two results
+    would take the same name."""
+    names = names or [p.name for p in found]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        raise JobFailed(f"two results would be published as {', '.join(twice)}: the recipe's names "
+                        "need {version} or {ext} to tell them apart, or results one file")
     folder.mkdir(parents=True, exist_ok=True)
     out = []
-    for path in found:
-        target = folder / path.name
-        partial = folder / f".{path.name}.partial"
+    for path, name in zip(found, names):
+        target = folder / name
+        partial = folder / f".{name}.partial"
         shutil.copyfile(path, partial)
         partial.replace(target)
         out.append(target)

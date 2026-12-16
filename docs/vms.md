@@ -605,6 +605,11 @@ api-tray:
       timeout: 7200                   # seconds (default 3600)
   results: '*.exe'                    # the files of {output} it makes (default: all)
   publish: /srv/share/Software/OmniaSolutions/api   # copied there at the end
+  product: ApiCadTrayManager          # with it: copied under the name of the kind
+  names:                              # optional, by kind; these are the defaults
+    develop: 'dev_{product}_{version}{ext}'
+    test: 'test_{product}_{version}{ext}'
+    production: '{product}{ext}'     # the normalized name of the download
 ```
 
 - In a step's program and arguments `{sources}`, `{work}`, `{output}`,
@@ -692,8 +697,17 @@ api-tray:
      `python.exe`. A step that fails fails the build.
   6. The machine is let go; **the results** (the files of `{output}`
      matching `results`) are kept, and copied to `publish`; none fails
-     the build. `after_build` on this host.
-  7. **Installing**: `install_on` installs the results found in `publish`
+     the build. With `product`, each is copied under the name of the
+     build's kind (`names`, else the defaults above): `{product}`,
+     `{version}` (the build's) and `{ext}` (the result's extension, two
+     parts for `.tar.gz`) are filled in, so a develop build of 2026.1.7
+     publishes `dev_ApiCadTrayManager_2026.1.7.exe` and a production one
+     `ApiCadTrayManager.exe`. Without `product`, the names the build gave.
+     Two results that would take the same name fail the build. The file
+     as the build made it stays in `output`, and the history keeps its
+     sha256 and where it was published. `after_build` on this host.
+  7. **Installing**: `install_on` installs the results found in `publish`,
+     by their names there (`install.installers` matches those)
      (`install.in_machine` is `publish` as those machines reach it).
 - **Versions** (`omniacli/buildhistory.py`): every run of a recipe gets
   the version `<year>.1.<n>`, `n` one above every number of that year in

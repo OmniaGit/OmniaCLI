@@ -368,7 +368,8 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         "C:\\omniacli\\venvs\\api-tray\\Scripts\\python.exe": {"output": "Requirement already satisfied"},
         "C:\\tools\\make.exe": {"output": "compiled", "creates_last_arg": True}})
     data["vms"][1].update(booted=True, guest_user="root", root_password="x",
-                          scripts={"/mnt/pub/app-setup.exe": {"output": "installed"}})
+                          scripts={f"/mnt/pub/dev_Tray_{datetime.date.today().year}.1.1.exe":
+                                   {"output": "installed"}})
     fake_vbox(vms=data["vms"])
     for body in ({"name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
                   "guest_user": "uomnia", "guest_password": "s3cret"},
@@ -384,7 +385,7 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         "env": {"API_VENV": "{venv}", "API_OUT": "{work}\\tray"},
         "steps": [{"script": "C:\\tools\\make.exe", "label": "compile",
                    "args": ["{sources}\\api\\README", "{python}", "{output}\\app-setup.exe"]}],
-        "results": "*.exe", "publish": str(publish),
+        "results": "*.exe", "publish": str(publish), "product": "Tray",
         "install": {"in_machine": "/mnt/pub"}}
     client.settings.builds_file.write_text(yaml.safe_dump({"api-tray": recipe}))
 
@@ -394,7 +395,13 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     assert data["title"] == "Build api-tray (develop)" and data["result"]["kind"] == "develop"
     assert data["result"]["sources"]["api"]["branch"] == "dev_2026"
     assert data["result"]["results"] == ["app-setup.exe"] and data["result"]["installs"] == {"tester": "ok"}
-    assert (publish / "app-setup.exe").read_text() == "made in the guest\n"
+    # published under the name of its kind; installed by that name
+    year = datetime.date.today().year
+    assert sorted(p.name for p in publish.iterdir()) == [f"dev_Tray_{year}.1.1.exe"]
+    assert (publish / f"dev_Tray_{year}.1.1.exe").read_text() == "made in the guest\n"
+    assert data["result"]["published"] == [str(publish / f"dev_Tray_{year}.1.1.exe")]
+    assert any(f"published in {publish}: app-setup.exe as dev_Tray_{year}.1.1.exe" in line for line in data["lines"])
+    assert fake_vbox()["vms"][1]["ran"] == [[f"/mnt/pub/dev_Tray_{year}.1.1.exe"]]
     vm = fake_vbox()["vms"][0]
     builds_vm = client.settings.builds_dir / "vm"
     assert {"name": "omniacli-builds", "path": str(builds_vm), "automount": True,
@@ -440,7 +447,8 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         (f"{year}.1.1", "develop", "success")]
     first = history[-1]
     assert first["machine"] == "builder" and first["sources"]["api"]["branch"] == "dev_2026"
-    made = publish / "app-setup.exe"
+    made = publish / f"dev_Tray_{year}.1.1.exe"
+    assert first["published"] == [str(made)]
     assert first["files"] == [{"name": "app-setup.exe", "size": made.stat().st_size,
                                "sha256": hashlib.sha256(made.read_bytes()).hexdigest()}]
     assert first["published"] == [str(made)] and "made no result" in history[1]["error"]
