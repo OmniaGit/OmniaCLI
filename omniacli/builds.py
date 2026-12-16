@@ -46,6 +46,9 @@ A build is made in one of two ways:
   - results: which files of {output} it made (*.exe);
   - publish: the folder of this host its results are copied to at the end.
 
+Every run of a recipe carries a version, <year>.1.<n>, given to its steps
+as OMNIA_BUILD_VERSION and kept in the recipe's history (buildhistory.py).
+
 They are kept in their own file (builds.yaml, next to the servers):
 
     api:

@@ -56,6 +56,22 @@
       <button type="button" data-build-delete {% if b.job %}disabled title="It is running"{% endif %}>Delete</button>
     </div><span class="error" data-build-error hidden></span></td>
   </tr>
+  {% if b.history %}
+  <tr data-build-history="{{ b.name }}">
+    <td colspan="6"><details><summary class="muted">Versions: last {{ b.history[0].version }} <span class="status {{ b.history[0].status }}">{{ b.history[0].status }}</span></summary>
+      <table>
+        <tr><th>Version</th><th>Kind</th><th>Status</th><th>Started</th><th>Finished</th></tr>
+        {% for h in b.history %}
+        <tr><td class="mono">{% if h.job %}<a href="{{ prefix }}/jobs/{{ h.job }}">{{ h.version }}</a>{% else %}{{ h.version }}{% endif %}</td>
+          <td>{{ "test" if h.test else "production" }}{% if h.numbered_by %} <span class="muted">numbered by {{ h.numbered_by }}</span>{% endif %}</td>
+          <td><span class="status {{ h.status }}">{{ h.status }}</span></td>
+          <td class="mono muted">{{ h.started or "" }}</td><td class="mono muted">{{ h.finished or "" }}</td></tr>
+        {% endfor %}
+      </table>
+      <p class="muted" style="margin: 4px 0 0">The commits of each repository and the files made, with their sha256: <span class="mono">GET /api/builds/{{ b.name }}/history</span></p>
+    </details></td>
+  </tr>
+  {% endif %}
   {% else %}
   <tr><td colspan="6" class="muted">{% if machine or kind %}No job defined matches.{% else %}No job defined yet: <strong>New job…</strong> defines a build.{% endif %}</td></tr>
   {% endfor %}

@@ -3,6 +3,8 @@ held, the build script run on this host with its own token, its steps on
 that machine only, the machine let go at the end."""
 
 import asyncio
+import datetime
+import hashlib
 import json
 
 import yaml
@@ -404,8 +406,10 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
          "--disable-pip-version-check", "-r", "W:\\api-tray\\sources\\api\\README"],
         ["C:\\tools\\make.exe", "W:\\api-tray\\sources\\api\\README",
          "C:\\omniacli\\venvs\\api-tray\\Scripts\\python.exe", "W:\\api-tray\\output\\app-setup.exe"]]
+    year = datetime.date.today().year
+    assert data["result"]["version"] == f"{year}.1.1"
     assert vm["envs"] == [["C:\\tools\\make.exe", "API_OUT=W:\\api-tray\\work\\tray",
-                           "API_VENV=C:\\omniacli\\venvs\\api-tray"]]
+                           "API_VENV=C:\\omniacli\\venvs\\api-tray", f"OMNIA_BUILD_VERSION={year}.1.1"]]
     assert (builds_vm / "api-tray" / "sources" / "api" / "sub" / "new.py").is_file()
     assert any("--- step 1: compile" in line for line in data["lines"])
 
@@ -424,6 +428,23 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth())).json()["job"])
     assert data["status"] == "failed" and "does not see W:\\api-tray\\sources" in data["error"], data
     assert data["title"] == "Build api-tray (test)"
+
+    # every build kept with its version, failed ones too: never the same number twice
+    history = (await client.get("/api/builds/api-tray/history", headers=auth())).json()["builds"]
+    assert [(h["version"], h["test"], h["status"]) for h in history] == [
+        (f"{year}.1.3", True, "failed"), (f"{year}.1.2", False, "failed"), (f"{year}.1.1", True, "success")]
+    first = history[-1]
+    assert first["machine"] == "builder" and first["sources"]["api"]["branch"] == "dev_2026"
+    made = publish / "app-setup.exe"
+    assert first["files"] == [{"name": "app-setup.exe", "size": made.stat().st_size,
+                               "sha256": hashlib.sha256(made.read_bytes()).hexdigest()}]
+    assert first["published"] == [str(made)] and "made no result" in history[1]["error"]
+    page = (await client.get("/jobs", headers=auth())).text
+    assert f"Versions: last {year}.1.3" in page and f">{year}.1.1</a>" in page
+    # a recipe of its own is numbered here: a version given is refused
+    resp = await client.post("/api/builds/api-tray/run", headers=auth(), json={"version": f"{year}.1.9"})
+    assert resp.status_code == 400 and "numbers its own builds" in resp.json()["error"]
+    assert (await client.get("/api/builds/x%2Fy/history", headers=auth())).status_code == 404
 
 
 async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypatch):
@@ -528,6 +549,27 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
             "git.example.com"].token == "t2"
         assert "  office: " in log and "--- step 1" in log and "t2" not in log
         assert data["result"]["machine"] == "office:builder" and data["result"]["results"] == ["app-setup.exe"]
+        # numbered here, built there with that version, kept in both histories
+        year = datetime.date.today().year
+        assert data["result"]["version"] == f"{year}.1.1"
+        assert data["result"]["remote"]["link"] == "office"
+        there_job = data["result"]["remote"]["job"]
+        there_data = (await there.get(f"/api/jobs/{there_job}", headers=t)).json()
+        assert there_data["result"]["version"] == f"{year}.1.1"
+        assert f"OMNIA_BUILD_VERSION={year}.1.1" in fake_vbox()["vms"][0]["envs"][-1]
+        assert [(h["version"], h["status"], h.get("numbered_by")) for h in
+                (await there.get("/api/builds/api-tray/history", headers=t)).json()["builds"]] == [
+            (f"{year}.1.1", "success", "office")]
+        mine = (await here.get("/api/builds/api-tray/history", headers=h)).json()["builds"]
+        assert [(e["version"], e["status"]) for e in mine] == [(f"{year}.1.1", "success")]
+        assert mine[0]["files"][0]["name"] == "app-setup.exe" and mine[0]["remote"]["job"] == there_job
+        # there, a recipe the link numbers does not run without its version
+        resp = await there.post("/api/builds/api-tray/run", headers=t, json={"test": True})
+        assert resp.status_code == 400 and "which numbers its builds" in resp.json()["error"]
+        # the same version twice is refused
+        resp = await there.post("/api/builds/api-tray/run", headers=t, json={"version": f"{year}.1.1"})
+        again = await wait_job(there, resp.json()["job"])
+        assert again["status"] == "failed" and f"already has a build {year}.1.1" in again["error"]
         assert data["result"]["sources"]["api"]["branch"] == "dev_2026"
         assert (publish / "app-setup.exe").read_text() == "made in the guest\n"
         assert (here_settings.builds_dir / "vm" / "api-tray" / "output" / "app-setup.exe").is_file()

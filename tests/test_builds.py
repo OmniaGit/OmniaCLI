@@ -222,3 +222,27 @@ def test_the_examples_of_the_module_are_valid():
     for name, value in data.items():
         b = builds.parse_build(name, value)
         assert builds.parse_build(name, builds.to_dict(b)) == b
+
+
+def test_versions_are_numbered_by_year(tmp_path):
+    """<year>.1.<n>: one above every number of that year, whatever else the
+    history holds; a version twice is refused."""
+    from omniacli import buildhistory
+
+    assert buildhistory.next_version([], 2026) == "2026.1.1"
+    entries = [{"version": "2026.1.4"}, {"version": "2026.1.12"}, {"version": "2025.1.40"}, {"version": "x"}, {}]
+    assert buildhistory.next_version(entries, 2026) == "2026.1.13"
+    assert buildhistory.next_version(entries, 2027) == "2027.1.1"
+    assert buildhistory.valid("2026.1.7") and not buildhistory.valid("0.2.260") and not buildhistory.valid("2026.1.7a")
+    first = buildhistory.start(tmp_path, "api", "job1", True)
+    assert first.endswith(".1.1")
+    assert buildhistory.start(tmp_path, "api", "job2", False).endswith(".1.2")
+    with pytest.raises(ValueError, match="already has a build"):
+        buildhistory.start(tmp_path, "api", "job3", True, first)
+    buildhistory.finish(tmp_path, "api", first, "success", {"machine": "vm", "sources": {"a": {"commit": "c"}}})
+    kept = buildhistory.load(tmp_path, "api")
+    assert [(e["version"], e["status"], e["job"]) for e in kept] == [
+        (first, "success", "job1"), (first[:-1] + "2", "running", "job2")]
+    assert kept[0]["machine"] == "vm" and kept[0]["sources"] == {"a": {"commit": "c"}} and "finished" in kept[0]
+    # a recipe with no history
+    assert buildhistory.load(tmp_path, "other") == []

@@ -679,6 +679,28 @@ api-tray:
      the build. `after_build` on this host.
   7. **Installing**: `install_on` installs the results found in `publish`
      (`install.in_machine` is `publish` as those machines reach it).
+- **Versions** (`omniacli/buildhistory.py`): every run of a recipe gets
+  the version `<year>.1.<n>`, `n` one above every number of that year in
+  the recipe's history, test and production together; a build that fails
+  keeps its number, so two builds never carry the same one. Every step,
+  `before_build` and `after_build` get it as **`OMNIA_BUILD_VERSION`**
+  (over a variable of the same name in `env`). The build scripts stamp it
+  into what they make: the program's file version, its installer, the
+  version its About shows; without it (a build by hand) they keep the
+  version written in git. The api tray does it with
+  `OmniaConfigurator3/Setup/stamp_version.py`, which writes it into
+  `APPLICATION_VERSION` of the exported `ApiClientUI.py` (an export
+  only: a git checkout is refused). **The history** of each recipe is in
+  `<builds_dir>/history/<build>.json`: per build its version, job, test or
+  production, start and end, status, machine, the commit of each
+  repository and the files made with size and sha256; the Jobs page shows
+  the last ten under the recipe's row (*Versions*), `GET
+  /api/builds/<name>/history` gives all. A recipe built by a linked
+  OmniaCLI is numbered here: the run sends its version there, which keeps
+  it in its own history as `numbered_by` the link and refuses to run that
+  recipe without one (Run there says to run it here); a run whose job
+  there comes back without the version fails (an OmniaCLI there from
+  before the versions: update it).
 
 **On the Jobs page** (admins): *Defined jobs* lists the builds, each
 with the machines it builds and installs on, its last run (built on
