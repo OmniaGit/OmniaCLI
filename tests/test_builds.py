@@ -246,3 +246,46 @@ def test_versions_are_numbered_by_year(tmp_path):
     assert kept[0]["machine"] == "vm" and kept[0]["sources"] == {"a": {"commit": "c"}} and "finished" in kept[0]
     # a recipe with no history
     assert buildhistory.load(tmp_path, "other") == []
+
+
+def test_a_build_expects_the_time_of_the_last_ones_on_its_machine():
+    """Each phase expects the median of the last successful builds on the
+    same machine; the job's percent and time left come from them; a phase
+    past its time is nearly done, never done."""
+    from types import SimpleNamespace as NS
+
+    from omniacli import buildhistory
+
+    recipe = NS(venv=None, steps=[NS(label="compile"), NS(label="")], publish="/pub")
+    phases = buildhistory.recipe_phases(recipe, remote="office")
+    assert [p["id"] for p in phases] == ["sources", "machine", "step1", "step2", "download", "publish"]
+    assert phases[2]["label"] == "compile" and phases[3]["label"] == "Step 2"
+    assert [p["id"] for p in buildhistory.recipe_phases(NS(venv=object(), steps=[], publish=""), install=True)] == [
+        "sources", "machine", "venv", "install"]
+
+    def entry(machine, status, step1):
+        return {"machine": machine, "status": status,
+                "phases": [{"id": "sources", "label": "Sources", "seconds": 10},
+                           {"id": "step1", "label": "compile", "seconds": step1}]}
+    entries = [entry("a", "success", 1000)] + [entry("a", "success", s) for s in (100, 200, 300, 400, 500)] + [
+        entry("a", "failed", 9), entry("b", "success", 50)]
+    # the last 5 successful on a: 100..500, the median 300; the oldest left out
+    assert buildhistory.expected(entries, "a") == {"sources": 10, "step1": 300}
+    assert buildhistory.expected(entries, "b") == {"sources": 10, "step1": 50}
+    assert buildhistory.expected(entries, "c") == {}
+
+    steps = [{"id": "sources", "label": "Sources"}, {"id": "step1", "label": "compile"}]
+    progress = buildhistory.plan(steps, {"sources": 10, "step1": 300})
+    assert progress["steps"][1]["expected"] == 300
+    buildhistory.enter(progress, "sources", now=1000)
+    assert buildhistory.estimate(progress, now=1005) == (1, 305)
+    buildhistory.enter(progress, "step1", now=1012)
+    assert progress["took"] == {"sources": 12}
+    assert buildhistory.estimate(progress, now=1012 + 150) == (51, 150)
+    # past its time: 99% of it, and the job never reaches 100
+    pct, left = buildhistory.estimate(progress, now=1012 + 900)
+    assert pct == 99 and left < 5
+    buildhistory.close(progress, now=1400)
+    assert progress["took"]["step1"] == 388 and progress["since"] is None
+    # a phase the history does not know: no percent
+    assert buildhistory.estimate(buildhistory.plan(steps, {"sources": 10})) is None

@@ -439,6 +439,14 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     assert first["files"] == [{"name": "app-setup.exe", "size": made.stat().st_size,
                                "sha256": hashlib.sha256(made.read_bytes()).hexdigest()}]
     assert first["published"] == [str(made)] and "made no result" in history[1]["error"]
+    # each phase of a build kept with its time; the next build on that machine expects it
+    assert [p["id"] for p in first["phases"]] == ["sources", "machine", "venv", "step1", "publish", "install"]
+    assert all(p["seconds"] >= 0 for p in first["phases"]) and first["phases"][3]["label"] == "compile"
+    assert "no successful build on builder yet" in "\n".join(
+        (await client.get(f"/api/jobs/{first['job']}", headers=auth())).json()["lines"])
+    third = (await client.get(f"/api/jobs/{history[0]['job']}", headers=auth())).json()
+    assert "--- expected on builder: about" in "\n".join(third["lines"])
+    assert [s.get("expected") is not None for s in third["result"]["progress"]["steps"]] == [True] * 6
     page = (await client.get("/jobs", headers=auth())).text
     assert f"Versions: last {year}.1.3" in page and f">{year}.1.1</a>" in page
     # a recipe of its own is numbered here: a version given is refused
@@ -562,6 +570,12 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
             (f"{year}.1.1", "success", "office")]
         mine = (await here.get("/api/builds/api-tray/history", headers=h)).json()["builds"]
         assert [(e["version"], e["status"]) for e in mine] == [(f"{year}.1.1", "success")]
+        # the phases there followed here, then the download and the publish here
+        # (a phase there shorter than a look at it is not seen here)
+        ids = [p["id"] for p in mine[0]["phases"]]
+        assert ids[-2:] == ["download", "publish"] and set(ids) <= {"sources", "machine", "step1", "download",
+                                                                    "publish"}
+        assert data["result"]["progress"]["steps"][-2]["where"] == "office → here"
         assert mine[0]["files"][0]["name"] == "app-setup.exe" and mine[0]["remote"]["job"] == there_job
         # there, a recipe the link numbers does not run without its version
         resp = await there.post("/api/builds/api-tray/run", headers=t, json={"test": True})

@@ -1998,6 +1998,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_404_NOT_FOUND, "No such job")
         data = asdict(job)
         data["duration"] = job.duration
+        progress = (data.get("result") or {}).get("progress")
+        if isinstance(progress, dict) and progress.get("since"):
+            # how long the running step has run, by this machine's clock
+            progress["elapsed"] = max(0.0, time.time() - progress["since"])
         data["lines"] = job.lines[since:]
         data["next"] = len(job.lines)
         return JSONResponse(data)
@@ -5395,6 +5399,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             error = str(exc)
             raise
         finally:
+            if (job.result or {}).get("progress"):
+                buildhistory.close(job.result["progress"])
             async with history_lock:
                 await asyncio.to_thread(buildhistory.finish, settings.builds_dir, build.name, version, status,
                                         job.result, error, files)
@@ -5415,13 +5421,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job.log(f"--- {'test' if test else 'production'} build")
         vm = await take_build_machine(job, dataclasses.replace(build, build_on=local), wait=not remote) \
             if local else None
+        progress = await build_progress(job, build, vm.name if vm is not None else builds.str_ref(remote[0]),
+                                        "" if vm is not None else remote[0].link)
         if vm is not None:
             try:
-                await build_recipe_here(job, build, vm, test, version)
+                await build_recipe_here(job, build, vm, test, version, progress)
             finally:
                 release_build_machine(job, vm)
         else:
-            await build_recipe_there(job, build, remote[0], test, version)
+            await build_recipe_there(job, build, remote[0], test, version, progress)
+        if recipe.publish:
+            buildhistory.enter(progress, "publish")
         output = buildsources.work_dir(settings.builds_dir, build.name) / "output"
         made = await asyncio.to_thread(buildsources.results, settings.builds_dir, build.name, recipe.results)
         if not made:
@@ -5435,12 +5445,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if "after_build" in build.host_actions:
             await run_host_program(job, build.host_actions["after_build"], "after_build", env)
         if build.install_on:
+            buildhistory.enter(progress, "install")
             installers = [p.name for p in made if fnmatch.fnmatchcase(p.name, build.install.installers)]
             await install_build(job, build, installers)
+        buildhistory.close(progress)
         return made
 
+    async def build_progress(job: Job, build: "builds.Build", machine: str, remote: str) -> dict:
+        """The progress of the build on machine (remote: the link that builds
+        it), each phase expecting its time from the recipe's history there."""
+        entries = await asyncio.to_thread(buildhistory.load, settings.builds_dir, build.name)
+        expect = buildhistory.expected(entries, machine)
+        phases = buildhistory.recipe_phases(build.recipe, remote, install=bool(build.install_on))
+        progress = job.result["progress"] = buildhistory.plan(phases, expect)
+        found = buildhistory.estimate(progress, 0)
+        job.log(f"--- expected on {machine}: about {round(found[1] / 60)} min (the last successful builds there)"
+                if found else f"--- no successful build on {machine} yet: no time expected")
+        return progress
+
     async def build_recipe_here(job: Job, build: "builds.Build", vm: "virtualmachines.VirtualMachine",
-                                test: bool, version: str) -> None:
+                                test: bool, version: str, progress: dict) -> None:
         """The recipe built on vm, a machine of this OmniaCLI held for it: the
         sources fetched and exported, work and output emptied; in the
         machine the recipe's folder checked, the virtualenv made and
@@ -5448,6 +5472,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         environment (buildhistory.ENV, over a variable of the recipe's env)."""
         recipe = build.recipe
         job.result = {**(job.result or {}), "machine": vm.name}
+        buildhistory.enter(progress, "sources")
         await build_sources(job, build, test)
         await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)
         missing = [t for t in recipe.tools if not (buildsources.tools_dir(settings.builds_dir) / t).exists()]
@@ -5461,6 +5486,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         cmd = "C:\\Windows\\System32\\cmd.exe"
         # the folder of the builds must be there: a machine that was
         # running before it was attached gets it at its next start
+        buildhistory.enter(progress, "machine")
         job.log(f"--- {vm.name} sees the build's folder on {settings.builds_letter}:")
         try:
             await run_in_machine(job, vm, vm_type, cmd, ["/c", "dir", "/b", where["sources"]], 120)
@@ -5468,6 +5494,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise JobFailed(f"{vm.name} does not see {where['sources']}: the builds' folder reaches a machine "
                             f"when OmniaCLI starts it (shut {vm.name} down, then run the build again)") from None
         if recipe.venv is not None:
+            buildhistory.enter(progress, "venv")
             venv = buildsources.venv_dir(build.name)
             job.log(f"--- the virtualenv {venv}")
             await run_in_machine(job, vm, vm_type, recipe.venv.python, ["-m", "venv", venv], 1800)
@@ -5476,13 +5503,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                      ["-m", "pip", "install", "--disable-pip-version-check", "-r",
                                       f"{where['sources']}\\{buildsources.in_machine(req)}"], 3600)
         for n, step in enumerate(recipe.steps, 1):
+            buildhistory.enter(progress, f"step{n}")
             job.log(f"--- step {n}" + (f": {step.label}" if step.label else ""))
             await run_in_machine(job, vm, vm_type, builds.fill(step.script, where),
                                  [builds.fill(a, where) for a in step.args], step.timeout,
                                  {**{k: builds.fill(v, where) for k, v in recipe.env.items()},
                                   buildhistory.ENV: version})
 
-    async def build_recipe_there(job: Job, build: "builds.Build", ref, test: bool, version: str) -> None:
+    async def build_recipe_there(job: Job, build: "builds.Build", ref, test: bool, version: str,
+                                 progress: dict) -> None:
         """The recipe built by the linked OmniaCLI of ref on its machine: the
         recipe (and the credentials that changed) sent first, the build
         run there as its job with this build's version, followed here line by line (stopped there
@@ -5506,7 +5535,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         remote_id = str(resp.json()["job"])
         job.result = {**(job.result or {}), "machine": builds.str_ref(ref),
                       "remote": {"link": link.name, "job": remote_id}}
-        data = await linkcopy.follow_job(job, client, link, headers, remote_id, "the build", stop_there=True)
+        phases = {s["id"] for s in progress["steps"]}
+
+        def follow(state: dict) -> None:
+            # the phase the job there is in, as this job's
+            there_now = ((state.get("result") or {}).get("progress") or {}).get("step")
+            if there_now in phases and there_now != progress.get("step"):
+                buildhistory.enter(progress, there_now)
+
+        data = await linkcopy.follow_job(job, client, link, headers, remote_id, "the build", stop_there=True,
+                                         on_state=follow)
         there = data.get("result") or {}
         if there.get("sources"):
             job.result["sources"] = there["sources"]
@@ -5515,6 +5553,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if there.get("version") != version:
             # an OmniaCLI before the versions ignores the one sent
             raise JobFailed(f"{link.name} built it without the version {version}: update OmniaCLI there")
+        buildhistory.enter(progress, "download")
         output = (await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)) / "output"
         for file in there.get("results") or []:
             await download_result(job, client, link, headers, build.name, str(file), output)
@@ -5766,6 +5805,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         "problems": [p.split(": ", 1)[1] for p in problems if p.startswith(f"{name}: ")],
                         "send": credentials_to_send(build),
                         "job": running.id if running else None,
+                        "estimate": buildhistory.estimate((running.result or {}).get("progress") or {})
+                        if running else None,
                         "last": {"id": last.id, "status": last.status, "finished": last.finished,
                                  "error": last.error, "machine": (last.result or {}).get("machine", ""),
                                  "installs": (last.result or {}).get("installs", {})} if last else None})

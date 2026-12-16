@@ -88,9 +88,10 @@ _TRANSIENT = (502, 503, 504)
 
 
 async def follow_job(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: dict, remote_id: str,
-                     what: str, stop_there: bool = False) -> dict:
+                     what: str, stop_there: bool = False, on_state=None) -> dict:
     """Follow the job remote_id there until it ends, its log into job's, each
-    line marked with the link's name; its last state. job stopped here:
+    line marked with the link's name (on_state: called with each state
+    read); its last state. job stopped here:
     with stop_there, the job there is asked to stop too (Stop there needs the
     admin role), else it goes on."""
     seen = 0
@@ -122,6 +123,8 @@ async def follow_job(job: Job, client: httpx.AsyncClient, link: LinkTarget, head
             for line in data.get("lines", []):
                 job.log(f"  {link.name}: {line}")
             seen = data.get("next", seen)
+            if on_state is not None:
+                on_state(data)
             if data.get("status") in _FINISHED:
                 return data
             await asyncio.sleep(POLL_EVERY)

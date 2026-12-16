@@ -42,7 +42,7 @@
     <td>Build<br><span class="muted">{{ "recipe" if b.steps else "script" }}</span></td>
     <td>{% for m in b.build_on %}<a href="{{ prefix }}/jobs?machine={{ m | urlencode }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td>
     <td>{% for m in b.install_on or [] %}<a href="{{ prefix }}/jobs?machine={{ m | urlencode }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">—</span>{% endfor %}</td>
-    <td>{% if b.job %}<a href="{{ prefix }}/jobs/{{ b.job }}" class="status running">{{ runner("mini") }}running</a>
+    <td>{% if b.job %}<a href="{{ prefix }}/jobs/{{ b.job }}" class="status running">{{ runner("mini") }}running{% if b.estimate %} {{ b.estimate[0] }}%{% endif %}</a>{% if b.estimate %} <span class="muted">about {{ (b.estimate[1] / 60) | round | int }} min left</span>{% endif %}
       {% elif b.last %}<a href="{{ prefix }}/jobs/{{ b.last.id }}" class="status {{ b.last.status }}">{{ b.last.status }}</a> <span class="muted mono">{{ b.last.finished or "" }}</span>
         {% if b.last.machine %}<br><span class="muted">built on {{ b.last.machine }}</span>{% endif %}
         {% for m, r in b.last.installs.items() %}<br>{{ m }}: {% if r == "ok" %}<span class="status success">OK</span>{% else %}<span class="error">{{ r }}</span>{% endif %}{% endfor %}

@@ -701,6 +701,17 @@ api-tray:
   recipe without one (Run there says to run it here); a run whose job
   there comes back without the version fails (an OmniaCLI there from
   before the versions: update it).
+- **Progress** (an order of magnitude): the history keeps how long each
+  phase of a build took (`phases`: sources, machine, virtualenv, each step,
+  the download from a link, publish, install), on which machine. A build
+  expects for each phase the median of the last 5 successful builds of
+  the recipe on the same machine: the job page shows each phase's share of
+  it (*12:30 of about 15:00*, or how much longer than usual) and the whole
+  job's percent and time left; the recipe's row on the Jobs page says
+  *running 45%, about 4 min left*. A phase past its time stays at 99%. A
+  machine with no successful build expects nothing: only the time passed
+  is shown. A build on a linked OmniaCLI follows the phase its job there
+  is in.
 
 **On the Jobs page** (admins): *Defined jobs* lists the builds, each
 with the machines it builds and installs on, its last run (built on

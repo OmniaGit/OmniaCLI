@@ -17,7 +17,14 @@ version, and the history here notes it as the link's.
 
 Kept in builds_dir/history/<recipe>.json, every build with its version,
 job, test or production, times, status, the machine, the commits of each
-repository and the files it made with their sha256.
+repository, the files it made with their sha256 and how long each phase
+took (phases).
+
+The phases also give a build its progress (result.progress, the steps the
+job page draws): each phase expects the median of its time in the last
+KEEP successful builds of the recipe on the same machine, an order of
+magnitude; a machine with none expects nothing, and only the time passed
+is shown.
 """
 
 from __future__ import annotations
@@ -27,9 +34,13 @@ import hashlib
 import json
 import os
 import re
+import statistics
+import time
 from pathlib import Path
 
 ENV = "OMNIA_BUILD_VERSION"
+# the successful builds on a machine a phase's expected time comes from
+KEEP = 5
 VERSION = re.compile(r"(\d{4})\.1\.(\d{1,5})")
 
 
@@ -99,6 +110,11 @@ def finish(builds_dir: Path, build: str, version: str, status: str, result: dict
     for key in ("machine", "remote", "sources", "published"):
         if result.get(key):
             entry[key] = result[key]
+    progress = result.get("progress") or {}
+    took = progress.get("took") or {}
+    if took:
+        entry["phases"] = [{"id": s["id"], "label": s["label"], "seconds": round(took[s["id"]], 1)}
+                           for s in progress.get("steps", []) if s["id"] in took]
     if error:
         entry["error"] = error
     if files:
@@ -112,3 +128,76 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def recipe_phases(recipe, remote: str = "", publish: bool = True, install: bool = False) -> list[dict]:
+    """The phases of a build of recipe, in order (remote: the link that
+    builds it, whose results are downloaded here)."""
+    where = remote or "the build machine"
+    phases = [{"id": "sources", "label": "Sources", "where": remote or "here"},
+              {"id": "machine", "label": "Machine", "where": where}]
+    if recipe.venv is not None:
+        phases.append({"id": "venv", "label": "Virtualenv", "where": where})
+    for n, step in enumerate(recipe.steps, 1):
+        phases.append({"id": f"step{n}", "label": step.label or f"Step {n}", "where": where})
+    if remote:
+        phases.append({"id": "download", "label": "Download", "where": f"{remote} → here"})
+    if publish and recipe.publish:
+        phases.append({"id": "publish", "label": "Publish", "where": "here"})
+    if install:
+        phases.append({"id": "install", "label": "Install", "where": "install_on"})
+    return phases
+
+
+def expected(entries: list[dict], machine: str, keep: int = KEEP) -> dict[str, float]:
+    """{phase: seconds}: the median of each phase in the last keep
+    successful builds on machine."""
+    done = [e for e in entries if e.get("status") == "success" and e.get("machine") == machine
+            and e.get("phases")][-keep:]
+    times: dict[str, list[float]] = {}
+    for entry in done:
+        for phase in entry["phases"]:
+            times.setdefault(phase["id"], []).append(float(phase["seconds"]))
+    return {phase: round(statistics.median(found), 1) for phase, found in times.items()}
+
+
+def plan(phases: list[dict], expect: dict[str, float]) -> dict:
+    """The progress of a build about to run: its phases, each with the time
+    it expects when the history knows it."""
+    steps = [{**p, **({"expected": expect[p["id"]]} if p["id"] in expect else {})} for p in phases]
+    return {"steps": steps, "step": None, "since": None, "took": {}}
+
+
+def enter(progress: dict, phase: str, now: float | None = None) -> None:
+    """phase starts: the one before it ends."""
+    now = time.time() if now is None else now
+    close(progress, now)
+    progress.update(step=phase, since=now)
+
+
+def close(progress: dict, now: float | None = None) -> None:
+    """The running phase ends: its time noted."""
+    now = time.time() if now is None else now
+    if progress.get("step") and progress.get("since"):
+        progress["took"][progress["step"]] = now - progress["since"]
+    progress["since"] = None
+
+
+def estimate(progress: dict, now: float | None = None) -> tuple[int, float] | None:
+    """(percent done, seconds left) of a running build, when every phase
+    has an expected time; a phase longer than expected counts as nearly
+    done (99%), never as finished."""
+    steps = progress.get("steps") or []
+    if not steps or any("expected" not in s for s in steps):
+        return None
+    now = time.time() if now is None else now
+    total = sum(s["expected"] for s in steps)
+    if total <= 0:
+        return None
+    done = 0.0
+    for s in steps:
+        if s["id"] in (progress.get("took") or {}) and s["id"] != progress.get("step"):
+            done += s["expected"]
+        elif s["id"] == progress.get("step") and progress.get("since"):
+            done += min(now - progress["since"], s["expected"] * 0.99)
+    return min(99, int(done / total * 100)), max(0.0, total - done)

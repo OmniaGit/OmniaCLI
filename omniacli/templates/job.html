@@ -42,8 +42,9 @@
   </div>
 </div>
 {# the steps of a job that has them (result.progress: a copy from a link, a backup for
-   a puller),
-   with the bytes of a transfer #}
+   a puller, a build of a recipe), with the bytes of a transfer, and for a step
+   that expects its time (a build: from the history) its share of it and the
+   whole job's percent #}
 <style>
 .steps { display: flex; align-items: stretch; margin: 0 0 14px; }
 .step { flex: 1 1 0; min-width: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--r);
@@ -89,6 +90,7 @@
   @keyframes step-flow-down { from { background-position: 0 0; } to { background-position: 0 12px; } }
 }
 </style>
+<p class="muted" id="steps-total" hidden style="margin: 0 0 6px"></p>
 <div class="steps" id="steps" hidden aria-live="polite"></div>
 {% if is_admin and job.status in ("queued", "running") %}
 <form method="post" action="{{ prefix }}/jobs/{{ job.id }}/stop" id="stop-form" class="actions"
@@ -168,6 +170,22 @@
   const clock = (s) => s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`
     : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   let lastBytes = null, speed = 0, stepSince = {};
+  // the whole job: percent and time left, when every step expects its time
+  // (as buildhistory.estimate); a step past its time counts as 99% of it
+  function showTotal(progress, ended) {
+    const box = document.getElementById("steps-total"), steps = progress.steps;
+    if (ended || !steps.every((s) => s.expected != null)) { box.hidden = true; return; }
+    const total = steps.reduce((sum, s) => sum + s.expected, 0);
+    let done = 0;
+    for (const s of steps) {
+      if (s.id === progress.step) done += Math.min(progress.elapsed || 0, s.expected * .99);
+      else if (progress.took && progress.took[s.id] != null) done += s.expected;
+    }
+    if (total <= 0) { box.hidden = true; return; }
+    box.hidden = false;
+    box.textContent = `About ${Math.min(99, Math.floor(done / total * 100))}% · about ${clock(Math.max(0, total - done))} left `
+      + "(the last successful builds on this machine: an order of magnitude)";
+  }
   function showSteps(progress, status) {
     const box = document.getElementById("steps");
     if (box.hidden) {
@@ -185,8 +203,9 @@
         box.appendChild(card);
       });
     }
-    const ids = progress.steps.map((s) => s.id);
+    const steps = progress.steps, ids = steps.map((s) => s.id);
     const ended = ["success", "failed", "interrupted", "stopped"].includes(status);
+    showTotal(progress, ended);
     const current = status === "success" ? ids.length : Math.max(0, ids.indexOf(progress.step));
     const cards = [...box.querySelectorAll(".step")], wires = [...box.querySelectorAll(".step-wire")];
     const now = Date.now();
@@ -213,12 +232,21 @@
         figures.textContent = total
           ? `${sizeText(done)} / ${sizeText(total)} · ${Math.floor(done / total * 100)}% · ${sizeText(speed)}/s${left}`
           : `${sizeText(done)} · ${sizeText(speed)}/s`;
+      } else if (state === "active" && steps[i].expected) {
+        // a share of the time it took the last times: an order of magnitude
+        const ran = progress.step === card.dataset.id && progress.elapsed != null ? progress.elapsed : elapsed;
+        const expected = steps[i].expected;
+        bar.className = "step-bar";
+        fill.style.width = Math.min(99, ran / expected * 100).toFixed(1) + "%";
+        figures.textContent = ran <= expected ? `${clock(ran)} of about ${clock(expected)}`
+          : `${clock(ran)} · ${clock(ran - expected)} more than usual`;
       } else if (state === "active") {
         bar.className = "step-bar unknown";
-        figures.textContent = clock(elapsed);
+        figures.textContent = clock(progress.step === card.dataset.id && progress.elapsed != null ? progress.elapsed : elapsed);
       } else if (state === "done") {
         bar.className = "step-bar";
         if (card.dataset.bytes && progress.total) figures.textContent = sizeText(progress.total);
+        else if (progress.took && progress.took[card.dataset.id] != null) figures.textContent = clock(progress.took[card.dataset.id]);
         else if (stepSince[card.dataset.id] && !card.dataset.took) {
           card.dataset.took = "1"; figures.textContent = clock(elapsed);
         }
