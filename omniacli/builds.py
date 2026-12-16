@@ -220,8 +220,9 @@ def parse_install(value, where: str) -> Install:
 @dataclass
 class Repository:
     """A git repository of a recipe's sources: cloned in a folder of its
-    name, built from branch, or from the newest of dev_branches and branch
-    in a test build."""
+    name, built from the newest of dev_branches and branch in a develop
+    build, from branch with dev_branches merged into it (and pushed) in a
+    test or production build (buildsources.py)."""
 
     name: str
     url: str

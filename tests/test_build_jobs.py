@@ -389,9 +389,9 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     client.settings.builds_file.write_text(yaml.safe_dump({"api-tray": recipe}))
 
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
-                                                     json={"test": True})).json()["job"])
+                                                     json={"kind": "develop"})).json()["job"])
     assert data["status"] == "success", "\n".join(data["lines"])
-    assert data["title"] == "Build api-tray (test)"
+    assert data["title"] == "Build api-tray (develop)" and data["result"]["kind"] == "develop"
     assert data["result"]["sources"]["api"]["branch"] == "dev_2026"
     assert data["result"]["results"] == ["app-setup.exe"] and data["result"]["installs"] == {"tester": "ok"}
     assert (publish / "app-setup.exe").read_text() == "made in the guest\n"
@@ -413,13 +413,17 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     assert (builds_vm / "api-tray" / "sources" / "api" / "sub" / "new.py").is_file()
     assert any("--- step 1: compile" in line for line in data["lines"])
 
-    # production: the branch; output emptied first, so a step that makes nothing fails
+    # production ({"test": false} before the kinds): dev_2026 merged into
+    # 2026 and pushed; output emptied first, so a step that makes nothing fails
     vm["scripts"]["C:\\tools\\make.exe"] = {"output": "nothing made"}
     fake_vbox(vms=[vm, *fake_vbox()["vms"][1:]])
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
                                                      json={"test": False})).json()["job"])
     assert data["status"] == "failed" and "made no result (*.exe)" in data["error"], data
-    assert data["result"]["sources"]["api"]["branch"] == "2026"
+    assert data["result"]["sources"]["api"]["branch"] == "2026" and data["result"]["kind"] == "production"
+    assert data["result"]["sources"]["api"]["merged"] == ["dev_2026"]
+    resp = await client.post("/api/builds/api-tray/run", headers=auth(), json={"kind": "release"})
+    assert resp.status_code == 400 and "develop, test, production" in resp.json()["error"]
 
     # the machine does not see W: (running before the folder was attached)
     vm = fake_vbox()["vms"][0]
@@ -427,12 +431,13 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     fake_vbox(vms=[vm, *fake_vbox()["vms"][1:]])
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth())).json()["job"])
     assert data["status"] == "failed" and "does not see W:\\api-tray\\sources" in data["error"], data
-    assert data["title"] == "Build api-tray (test)"
+    assert data["title"] == "Build api-tray (develop)"
 
     # every build kept with its version, failed ones too: never the same number twice
     history = (await client.get("/api/builds/api-tray/history", headers=auth())).json()["builds"]
-    assert [(h["version"], h["test"], h["status"]) for h in history] == [
-        (f"{year}.1.3", True, "failed"), (f"{year}.1.2", False, "failed"), (f"{year}.1.1", True, "success")]
+    assert [(h["version"], h["kind"], h["status"]) for h in history] == [
+        (f"{year}.1.3", "develop", "failed"), (f"{year}.1.2", "production", "failed"),
+        (f"{year}.1.1", "develop", "success")]
     first = history[-1]
     assert first["machine"] == "builder" and first["sources"]["api"]["branch"] == "dev_2026"
     made = publish / "app-setup.exe"
@@ -600,3 +605,31 @@ def builds_linked(recipe):
     from omniacli import builds
     return builds.linked_recipe(builds.parse_build(recipe["name"], {
         k: v for k, v in recipe.items() if k in builds.KEYS and v not in (None, "", [], {})}), "builder")
+
+
+async def test_omniacli_build_run_sends_the_kind():
+    """omniacli build run: develop by default, --kind test or production,
+    --production the same as --kind production."""
+    import argparse
+    import io
+    import json
+
+    import httpx
+
+    from omniacli import machinecli
+
+    sent = []
+
+    def answer(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"job": "j1"})
+
+    for argv, kind in ((["run", "api"], "develop"), (["run", "api", "--kind", "test"], "test"),
+                       (["run", "api", "--production"], "production"),
+                       (["run", "api", "--kind", "production"], "production")):
+        parser = argparse.ArgumentParser()
+        machinecli.add_parser(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["build", *argv])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://omniacli.test") as c:
+            assert await machinecli.run(c, args, io.StringIO(), io.StringIO()) == 0
+        assert sent[-1] == {"kind": kind}, argv

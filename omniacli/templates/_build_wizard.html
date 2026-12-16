@@ -40,7 +40,7 @@
       <div class="form-grid">
         <label for="bw-repos">Repositories</label>
         <div><textarea id="bw-repos" class="mono" rows="3" placeholder="api https://git.example.com/api.git 2026 matteo_dev_2026"></textarea>
-          <span class="muted">one per line: name, https address, branch, then the development branches a test build may take</span></div>
+          <span class="muted">one per line: name, https address, branch, then the development branches (develop: the newest is built; test and production: merged into the branch first)</span></div>
         <label for="bw-venv-python">Python virtualenv</label>
         <div><input type="text" id="bw-venv-python" class="mono" placeholder="C:\Python312\python.exe">
           <span class="muted">the base interpreter in the machine; empty: no virtualenv</span></div>
@@ -438,12 +438,16 @@
       return data;
     }
     row.querySelector("[data-build-edit]").onclick = () => open(JSON.parse(row.dataset.values));
-    // Run (a script's), or Run: test / Run: production (a recipe's)
+    // Run (a script's), or Run: develop / test / production (a recipe's):
+    // test and production merge and push, so they ask first
     for (const button of row.querySelectorAll("[data-build-run]")) button.onclick = async (ev) => {
+      const kind = button.dataset.buildRun || "develop";
+      if ((kind === "test" || kind === "production") &&
+          !confirm(`A ${kind} build merges the development branches into each repository's branch and pushes it, then builds from it. Go on?`)) return;
       ev.target.disabled = true;
       rowError.hidden = true;
       const resp = await fetch(url + "/run", {method: "POST", headers: {"Content-Type": "application/json"},
-                                              body: JSON.stringify({test: button.dataset.buildRun !== "production"})});
+                                              body: JSON.stringify({kind})});
       const data = await resp.json().catch(() => ({}));
       if (resp.ok) { location.href = prefix + "/jobs/" + data.job; return; }
       rowError.textContent = data.error || data.detail || ("Error " + resp.status); rowError.hidden = false;

@@ -49,8 +49,9 @@
         {% if b.last.error and not b.last.installs %}<br><span class="error">{{ b.last.error }}</span>{% endif %}
       {% else %}<span class="muted">never run</span>{% endif %}</td>
     <td><div class="actions" style="margin: 0">
-      {% if b.steps %}<button type="button" data-build-run="test" {% if b.job %}disabled title="It is running"{% else %}title="Built from the newest commit of each repository's branches"{% endif %}>Run: test</button>
-      <button type="button" data-build-run="production" {% if b.job %}disabled title="It is running"{% else %}title="Built from each repository's branch"{% endif %}>Run: production</button>
+      {% if b.steps %}<button type="button" data-build-run="develop" {% if b.job %}disabled title="It is running"{% else %}title="Built from the newest commit of each repository's branches, nothing merged"{% endif %}>Run: develop</button>
+      <button type="button" data-build-run="test" {% if b.job %}disabled title="It is running"{% else %}title="The development branches merged into each repository's branch and pushed, then built from it"{% endif %}>Run: test</button>
+      <button type="button" data-build-run="production" {% if b.job %}disabled title="It is running"{% else %}title="The development branches merged into each repository's branch and pushed, then built from it, for release"{% endif %}>Run: production</button>
       {% else %}<button type="button" data-build-run {% if b.job %}disabled title="It is running"{% endif %}>Run</button>{% endif %}
       <button type="button" data-build-edit {% if b.kept_by %}disabled title="Sent by the link {{ b.kept_by }}: change it there"{% endif %}>Change</button>
       <button type="button" data-build-delete {% if b.job %}disabled title="It is running"{% endif %}>Delete</button>
@@ -63,7 +64,7 @@
         <tr><th>Version</th><th>Kind</th><th>Status</th><th>Started</th><th>Finished</th></tr>
         {% for h in b.history %}
         <tr><td class="mono">{% if h.job %}<a href="{{ prefix }}/jobs/{{ h.job }}">{{ h.version }}</a>{% else %}{{ h.version }}{% endif %}</td>
-          <td>{{ "test" if h.test else "production" }}{% if h.numbered_by %} <span class="muted">numbered by {{ h.numbered_by }}</span>{% endif %}</td>
+          <td>{{ h.kind }}{% if h.numbered_by %} <span class="muted">numbered by {{ h.numbered_by }}</span>{% endif %}</td>
           <td><span class="status {{ h.status }}">{{ h.status }}</span></td>
           <td class="mono muted">{{ h.started or "" }}</td><td class="mono muted">{{ h.finished or "" }}</td></tr>
         {% endfor %}

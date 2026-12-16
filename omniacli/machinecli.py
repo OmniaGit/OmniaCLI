@@ -149,7 +149,8 @@ async def run_build(client: httpx.AsyncClient, args, out: TextIO = sys.stdout, e
                       f"\tinstalled on {', '.join(b.get('install_on') or []) or 'none'}{problems}", file=out)
             return OK
         resp = await _request(client, "POST", f"/api/builds/{args.name}/run",
-                              json={"test": not getattr(args, "production", False)})
+                              json={"kind": "production" if getattr(args, "production", False)
+                                    else getattr(args, "kind", None) or "develop"})
         if resp.status_code != 200:
             raise Refused(_error_of(resp))
         job_id = str(resp.json()["job"])
@@ -271,9 +272,11 @@ def add_parser(sub) -> None:
     run_build_cmd = what.add_parser("run", help="run a build: a free build machine builds it, then the "
                                                 "machines of install_on install it")
     run_build_cmd.add_argument("name")
-    run_build_cmd.add_argument("--production", action="store_true",
-                               help="a recipe's production build: each repository's branch (default: a test "
-                                    "build, the newest commit of each repository's branches)")
+    run_build_cmd.add_argument("--kind", choices=("develop", "test", "production"), default="develop",
+                               help="a recipe's kind of build: develop (the default) the newest commit of each "
+                                    "repository's branches, nothing merged; test and production the development "
+                                    "branches merged into each repository's branch and pushed, then built from it")
+    run_build_cmd.add_argument("--production", action="store_true", help="the same as --kind production")
     run_build_cmd.add_argument("--wait", action="store_true",
                                help="print its log as it comes and exit with its result (0 success, 1 failed); "
                                     "without: print the job's id")

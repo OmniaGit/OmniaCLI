@@ -4,7 +4,7 @@
 
 The OmniaCLI that keeps a recipe (one of its own, not one a link sent)
 numbers its builds: <year>.1.<n>, n one above every number of that year
-in the recipe's history, test and production builds together, so that two
+in the recipe's history, every kind of build together, so that two
 builds never carry the same version. A build that fails keeps its number.
 
 The steps get it in the environment as OMNIA_BUILD_VERSION: the build
@@ -16,7 +16,7 @@ A recipe a link sent is numbered by that link: its run carries the
 version, and the history here notes it as the link's.
 
 Kept in builds_dir/history/<recipe>.json, every build with its version,
-job, test or production, times, status, the machine, the commits of each
+job, its kind (develop, test or production; kind_of), times, status, the machine, the commits of each
 repository, the files it made with their sha256 and how long each phase
 took (phases).
 
@@ -81,7 +81,16 @@ def _now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
-def start(builds_dir: Path, build: str, job: str, test: bool, version: str | None = None,
+def kind_of(entry: dict) -> str:
+    """The kind of a build in the history: before the kinds, a test build
+    ({"test": true}) took the newest commits, as develop now does."""
+    kind = entry.get("kind")
+    if isinstance(kind, str) and kind:
+        return kind
+    return "develop" if entry.get("test") else "production"
+
+
+def start(builds_dir: Path, build: str, job: str, kind: str, version: str | None = None,
           numbered_by: str = "") -> str:
     """A new build in the history, running: its version, the next one when
     none is given (numbered_by: the link that gave it)."""
@@ -90,7 +99,7 @@ def start(builds_dir: Path, build: str, job: str, test: bool, version: str | Non
         version = next_version(entries, datetime.date.today().year)
     if any(e.get("version") == version for e in entries):
         raise ValueError(f"the recipe {build} already has a build {version}")
-    entry = {"version": version, "job": job, "test": test, "started": _now(), "status": "running"}
+    entry = {"version": version, "job": job, "kind": kind, "started": _now(), "status": "running"}
     if numbered_by:
         entry["numbered_by"] = numbered_by
     entries.append(entry)

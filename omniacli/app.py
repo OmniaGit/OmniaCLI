@@ -5376,21 +5376,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     history_lock = asyncio.Lock()
 
-    async def run_recipe(job: Job, build: "builds.Build", test: bool, version: str | None = None) -> None:
+    async def run_recipe(job: Job, build: "builds.Build", kind: str, version: str | None = None) -> None:
         """A build made by a recipe (buildsources.py), with its version
         (buildhistory.py: the next one of the recipe, or the one its link
         gave) and its line in the recipe's history, kept to its end."""
         async with history_lock:
             try:
                 version = await asyncio.to_thread(buildhistory.start, settings.builds_dir, build.name, job.id,
-                                                  test, version, build.kept_by)
+                                                  kind, version, build.kept_by)
             except ValueError as exc:
                 raise JobFailed(str(exc)) from None
         job.log(f"--- version {version} ({buildhistory.ENV})")
-        job.result = {**(job.result or {}), "version": version}
+        job.result = {**(job.result or {}), "version": version, "kind": kind}
         status, error, files = "failed", None, []
         try:
-            files = await build_recipe(job, build, test, version)
+            files = await build_recipe(job, build, kind, version)
             status = "success"
         except asyncio.CancelledError:
             status = "stopped"
@@ -5405,7 +5405,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await asyncio.to_thread(buildhistory.finish, settings.builds_dir, build.name, version, status,
                                         job.result, error, files)
 
-    async def build_recipe(job: Job, build: "builds.Build", test: bool, version: str) -> list[Path]:
+    async def build_recipe(job: Job, build: "builds.Build", kind: str, version: str) -> list[Path]:
         """before_build here; a build machine of build_on: one of this
         OmniaCLI free now (build_recipe_here), else the recipe built by the
         linked OmniaCLI of the first <link>:<machine> (build_recipe_there;
@@ -5418,18 +5418,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         env = ops.child_env({"OMNIACLI_BUILD": job.id, buildhistory.ENV: version})
         if "before_build" in build.host_actions:
             await run_host_program(job, build.host_actions["before_build"], "before_build", env)
-        job.log(f"--- {'test' if test else 'production'} build")
+        job.log(f"--- {kind} build")
         vm = await take_build_machine(job, dataclasses.replace(build, build_on=local), wait=not remote) \
             if local else None
         progress = await build_progress(job, build, vm.name if vm is not None else builds.str_ref(remote[0]),
                                         "" if vm is not None else remote[0].link)
         if vm is not None:
             try:
-                await build_recipe_here(job, build, vm, test, version, progress)
+                await build_recipe_here(job, build, vm, kind, version, progress)
             finally:
                 release_build_machine(job, vm)
         else:
-            await build_recipe_there(job, build, remote[0], test, version, progress)
+            await build_recipe_there(job, build, remote[0], kind, version, progress)
         if recipe.publish:
             buildhistory.enter(progress, "publish")
         output = buildsources.work_dir(settings.builds_dir, build.name) / "output"
@@ -5464,7 +5464,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return progress
 
     async def build_recipe_here(job: Job, build: "builds.Build", vm: "virtualmachines.VirtualMachine",
-                                test: bool, version: str, progress: dict) -> None:
+                                kind: str, version: str, progress: dict) -> None:
         """The recipe built on vm, a machine of this OmniaCLI held for it: the
         sources fetched and exported, work and output emptied; in the
         machine the recipe's folder checked, the virtualenv made and
@@ -5473,7 +5473,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         recipe = build.recipe
         job.result = {**(job.result or {}), "machine": vm.name}
         buildhistory.enter(progress, "sources")
-        await build_sources(job, build, test)
+        await build_sources(job, build, kind)
         await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)
         missing = [t for t in recipe.tools if not (buildsources.tools_dir(settings.builds_dir) / t).exists()]
         if missing:
@@ -5510,7 +5510,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                  {**{k: builds.fill(v, where) for k, v in recipe.env.items()},
                                   buildhistory.ENV: version})
 
-    async def build_recipe_there(job: Job, build: "builds.Build", ref, test: bool, version: str,
+    async def build_recipe_there(job: Job, build: "builds.Build", ref, kind: str, version: str,
                                  progress: dict) -> None:
         """The recipe built by the linked OmniaCLI of ref on its machine: the
         recipe (and the credentials that changed) sent first, the build
@@ -5526,7 +5526,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         client, headers = link_clients.client(link), link_headers(link, user, "admin")
         name = quote(build.name, safe="")
         try:
-            resp = await client.post(f"/api/builds/{name}/run", json={"test": test, "version": version},
+            resp = await client.post(f"/api/builds/{name}/run", json={"kind": kind, "version": version},
                                      headers=headers)
         except httpx.HTTPError as exc:
             raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
@@ -5553,6 +5553,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if there.get("version") != version:
             # an OmniaCLI before the versions ignores the one sent
             raise JobFailed(f"{link.name} built it without the version {version}: update OmniaCLI there")
+        if there.get("kind") != kind:
+            # an OmniaCLI before the kinds of build ignores the one sent
+            raise JobFailed(f"{link.name} did not make a {kind} build: update OmniaCLI there")
         buildhistory.enter(progress, "download")
         output = (await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)) / "output"
         for file in there.get("results") or []:
@@ -5747,10 +5750,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log("--- after_install")
             await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
 
-    def build_job(build: "builds.Build", source: str, test: bool = True, version: str | None = None) -> Job:
+    def build_job(build: "builds.Build", source: str, kind: str = "develop", version: str | None = None) -> Job:
         if build.recipe is not None:
-            return jobs.submit(f"Build {build.label or build.name} ({'test' if test else 'production'})",
-                               [build.key], source, lambda job: run_recipe(job, build, test, version), kind="build")
+            return jobs.submit(f"Build {build.label or build.name} ({kind})",
+                               [build.key], source, lambda job: run_recipe(job, build, kind, version), kind="build")
         return jobs.submit(f"Build {build.label or build.name}", [build.key], source,
                            lambda job: run_build(job, build), kind="build")
 
@@ -5799,8 +5802,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                          if j.kind == "build" and j.instances == [build.key]), None)
             history = buildhistory.load(settings.builds_dir, name) if build.recipe is not None else []
             out.append({"name": name, **builds.to_dict(build),
-                        "history": [{k: e.get(k) for k in ("version", "status", "test", "started", "finished", "job",
-                                                           "numbered_by")}
+                        "history": [{**{k: e.get(k) for k in ("version", "status", "started", "finished", "job",
+                                                              "numbered_by")}, "kind": buildhistory.kind_of(e)}
                                     for e in reversed(history[-HISTORY_ROWS:])],
                         "problems": [p.split(": ", 1)[1] for p in problems if p.startswith(f"{name}: ")],
                         "send": credentials_to_send(build),
@@ -5916,21 +5919,34 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except gitcredentials.CredentialError:
             return []
 
-    async def build_sources(job: Job, build: "builds.Build", test: bool) -> dict:
-        """The recipe's repositories fetched and exported (buildsources.py)."""
+    def build_kind(payload: dict) -> str | None:
+        """The kind of build a run asks for ({"kind": develop, test or
+        production}); before the kinds {"test": true} (the default) took the
+        newest commits, now a develop build, and {"test": false} the branch;
+        None: no such kind."""
+        kind = payload.get("kind")
+        if kind is None:
+            return "production" if payload.get("test", True) is False else "develop"
+        return kind if kind in buildsources.KINDS else None
+
+    async def build_sources(job: Job, build: "builds.Build", kind: str) -> dict:
+        """The recipe's repositories fetched (merged and pushed for a test or
+        production build) and exported (buildsources.py)."""
         try:
             options = await asyncio.to_thread(gitcredentials.builds_options, settings.credentials_file)
         except gitcredentials.CredentialError as exc:
             raise JobFailed(f"the builds' git credentials: {exc}") from None
-        found = await buildsources.prepare(job, build.recipe, build.name, settings.builds_dir, options, test)
-        job.result = {**(job.result or {}), "test": test, "sources": found}
+        found = await buildsources.prepare(job, build.recipe, build.name, settings.builds_dir, options, kind)
+        job.result = {**(job.result or {}), "kind": kind, "sources": found}
         return found
 
     @app.post("/api/builds/{name}/sources")
     async def build_sources_run(name: str, payload: dict = Body(default={}), me: Principal = Depends(admin)):
         """A recipe's sources made ready, as a job: its repositories fetched,
-        each one's commit chosen (test: the newest of its branches) and
-        exported to the build's sources folder."""
+        each one's commit chosen by the kind of build (develop: the newest
+        of its branches; test and production: its branch, the development
+        branches merged into it and pushed) and exported to the build's
+        sources folder."""
         if me.kind == "build":
             return refuse("A build cannot start a build")
         build = defined_builds().get(name)
@@ -5938,9 +5954,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"No build {name}", status.HTTP_404_NOT_FOUND)
         if build.recipe is None:
             return refuse(f"The build {name} is made by a script: its sources are the script's business")
-        test = bool(payload.get("test"))
-        job = jobs.submit(f"Sources of {build.label or build.name} ({'test' if test else 'production'})",
-                          [build.key], f"manual: {me}", lambda job: build_sources(job, build, test), kind="build")
+        kind = build_kind({"kind": "develop", **payload})
+        if kind is None:
+            return refuse(f"A build is {', '.join(buildsources.KINDS)}")
+        job = jobs.submit(f"Sources of {build.label or build.name} ({kind})",
+                          [build.key], f"manual: {me}", lambda job: build_sources(job, build, kind), kind="build")
         return {"job": job.id}
 
     @app.post("/api/builds/{name}/linked")
@@ -6006,8 +6024,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/builds/{name}/run")
     async def build_run(name: str, payload: dict = Body(default={}), me: Principal = Depends(admin)):
         """Run a build: a job, queued behind a build of the same that runs. A
-        recipe's: a test build ({"test": true}, the default) or a production
-        one; its version is the next of its history (buildhistory.py), or for
+        recipe's: {"kind": develop (the default), test or production}
+        (build_kind); its version is the next of its history (buildhistory.py), or for
         a recipe a link sent the one that link gives ({"version": ...})."""
         if me.kind == "build":
             return refuse("A build cannot start a build")
@@ -6015,14 +6033,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if build is None:
             return refuse(f"No build {name}", status.HTTP_404_NOT_FOUND)
         version = payload.get("version")
+        kind = build_kind(payload)
+        if kind is None:
+            return refuse(f"A build is {', '.join(buildsources.KINDS)}")
         if build.recipe is not None and build.kept_by:
             if not isinstance(version, str) or not buildhistory.valid(version):
                 return refuse(f"The recipe {name} was sent by the link {build.kept_by}, which numbers its builds: "
                               "run it there")
         elif version is not None:
             return refuse(f"{name} numbers its own builds: no version is given to it")
-        return {"job": build_job(build, f"manual: {me}", test=payload.get("test", True) is not False,
-                                 version=version).id}
+        return {"job": build_job(build, f"manual: {me}", kind=kind, version=version).id}
 
     @app.post("/api/virtual-machines/{name}/run/{command}")
     async def vm_run(name: str, command: str, backup: bool = True, me: Principal = Depends(admin)):

@@ -588,8 +588,9 @@ api-tray:
   repositories:                       # its sources, cloned and pulled by OmniaCLI
     api:                              # the folder of the repository in {sources}
       url: https://git.example.com/api.git    # https, no user or token in it
-      branch: '2026'                  # what a production build builds
-      dev_branches: [dev_2026]        # a test build takes the newest of these and branch
+      branch: '2026'                  # what test and production builds build
+      dev_branches: [dev_2026]        # develop: the newest of these and branch; test and
+                                      # production: merged into branch first
   venv:                               # Python code: the recipe's own virtualenv
     python: 'C:\Python312\python.exe' # the base interpreter in the machine
     requirements: [api/requirements_client.txt]   # files of the sources
@@ -630,13 +631,25 @@ api-tray:
 - `install_on` and `install` work as for a script; the installers are
   the results copied to `publish`, so `install_on` needs `publish`.
 - **The sources** (first part of a run; alone: `POST
-  /api/builds/<name>/sources` with `{"test": true}`, a job): OmniaCLI keeps one clone of each repository
+  /api/builds/<name>/sources` with `{"kind": "develop"}`, a job): OmniaCLI keeps one clone of each repository
   (`git clone --mirror`, in `<builds_dir>/git/<host>/<path>.git`, shared
   by every recipe that names it), fetches it, takes a commit and exports
   its files with `git archive` to `<builds_dir>/vm/<build>/sources/<repository>`,
-  with no git history, made again from nothing each time. A production
-  build takes `branch`; a test build the newest commit of `branch` and
-  `dev_branches` (a development branch missing is skipped and said). The
+  with no git history, made again from nothing each time. The commit
+  depends on the **kind of build**:
+  - **develop**: the newest commit of `branch` and `dev_branches`, nothing
+    merged or pushed (a development branch missing is skipped and said);
+  - **test** and **production**: each of `dev_branches` merged into
+    `branch`, then `branch` pushed and built. The merge is made in a
+    worktree of OmniaCLI's own clone, never in a developer's checkout; a
+    branch already in `branch` changes nothing; a conflict fails the job
+    before anything is pushed, naming the files (merge it by hand, push,
+    run again); a push refused (the branch moved there meanwhile) fails it
+    too. Merge commits carry the author `OmniaCLI <omniacli@localhost>`.
+    A recipe built by a linked OmniaCLI is merged and pushed there, with
+    its builds' credentials.
+
+  The
   commit of each repository is in the job's log and result. **Submodules**
   are exported too, each from a clone of its own at the commit the
   repository points to (as `git submodule update`), and those inside
@@ -649,9 +662,12 @@ api-tray:
   user and token per host, shared by every recipe: on the Jobs page under
   the defined jobs, and on the Git credentials page. A host without one is
   reached as OmniaCLI's user; git never asks for a password.
-- **Running it** (*Run: test* / *Run: production* on its row, `POST
-  /api/builds/<name>/run` with `{"test": false}` for production, `omniacli
-  build run <name> [--production]`), one job:
+- **Running it** (*Run: develop* / *Run: test* / *Run: production* on its
+  row, test and production asking first; `POST /api/builds/<name>/run`
+  with `{"kind": "develop"}` (the default), `"test"` or `"production"`;
+  `omniacli build run <name> [--kind test]`), one job. Its kind is in the
+  job's title and result and in the recipe's history; before the kinds,
+  `{"test": true}` meant develop and `{"test": false}` production:
   1. `before_build` on this host; the sources (above); `work` and
      `output` emptied; each of `tools` must be in `<builds_dir>/vm/tools`.
   2. A free build machine of this OmniaCLI is taken and started if
@@ -681,7 +697,7 @@ api-tray:
      (`install.in_machine` is `publish` as those machines reach it).
 - **Versions** (`omniacli/buildhistory.py`): every run of a recipe gets
   the version `<year>.1.<n>`, `n` one above every number of that year in
-  the recipe's history, test and production together; a build that fails
+  the recipe's history, every kind together; a build that fails
   keeps its number, so two builds never carry the same one. Every step,
   `before_build` and `after_build` get it as **`OMNIA_BUILD_VERSION`**
   (over a variable of the same name in `env`). The build scripts stamp it
@@ -691,8 +707,8 @@ api-tray:
   `OmniaConfigurator3/Setup/stamp_version.py`, which writes it into
   `APPLICATION_VERSION` of the exported `ApiClientUI.py` (an export
   only: a git checkout is refused). **The history** of each recipe is in
-  `<builds_dir>/history/<build>.json`: per build its version, job, test or
-  production, start and end, status, machine, the commit of each
+  `<builds_dir>/history/<build>.json`: per build its version, job, kind (develop, test or
+  production), start and end, status, machine, the commit of each
   repository and the files made with size and sha256; the Jobs page shows
   the last ten under the recipe's row (*Versions*), `GET
   /api/builds/<name>/history` gives all. A recipe built by a linked
