@@ -116,7 +116,7 @@ def finish(builds_dir: Path, build: str, version: str, status: str, result: dict
         return
     result = result or {}
     entry.update(status=status, finished=_now())
-    for key in ("machine", "remote", "sources", "published"):
+    for key in ("machine", "remote", "sources", "published", "uploaded"):
         if result.get(key):
             entry[key] = result[key]
     progress = result.get("progress") or {}
@@ -139,7 +139,8 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def recipe_phases(recipe, remote: str = "", publish: bool = True, install: bool = False) -> list[dict]:
+def recipe_phases(recipe, remote: str = "", publish: bool = True, install: bool = False,
+                  upload: str = "") -> list[dict]:
     """The phases of a build of recipe, in order (remote: the link that
     builds it, whose results are downloaded here)."""
     where = remote or "the build machine"
@@ -153,6 +154,8 @@ def recipe_phases(recipe, remote: str = "", publish: bool = True, install: bool 
         phases.append({"id": "download", "label": "Download", "where": f"{remote} → here"})
     if publish and recipe.publish:
         phases.append({"id": "publish", "label": "Publish", "where": "here"})
+    if upload:
+        phases.append({"id": "upload", "label": "Upload", "where": upload})
     if install:
         phases.append({"id": "install", "label": "Install", "where": "install_on"})
     return phases

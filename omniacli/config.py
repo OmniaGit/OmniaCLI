@@ -422,6 +422,9 @@ class Settings:
     vm_passwords_file: Path | None = None
     # the virtual machines (virtualmachines.py, Virtual machines page)
     virtual_machines_file: Path | None = None
+    # where the builds' results are uploaded (uploads.py), with their
+    # passwords: readable by its owner only
+    uploads_file: Path | None = None
     # the build definitions (builds.py)
     builds_file: Path | None = None
     # the builds' working folders: the clones of their repositories, the
@@ -1931,6 +1934,7 @@ def parse_settings(data: dict, base_dir: Path = Path(".")) -> Settings:
         vm_passwords_file=servers_file.parent / "vm_passwords.yaml",
         virtual_machines_file=servers_file.parent / "virtual_machines.yaml",
         builds_file=servers_file.parent / "builds.yaml",
+        uploads_file=servers_file.parent / "uploads.yaml",
         builds_dir=base_dir / data["builds_dir"] if data.get("builds_dir") else jobs_dir.parent / "builds",
         builds_letter=parse_builds_letter(data.get("builds_letter")),
         vm_shares_file=servers_file.parent / "vm_shares.yaml",

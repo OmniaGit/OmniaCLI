@@ -75,6 +75,12 @@
         <div><input type="text" id="bw-name-{{ kind }}" class="mono" data-build-name="{{ kind }}" data-default="{{ pattern }}" value="{{ pattern }}">
           {% if loop.first %}<span class="muted"><span class="mono">{product}</span>, <span class="mono">{version}</span> (<span class="mono">&lt;year&gt;.1.&lt;n&gt;</span>), <span class="mono">{ext}</span> (<span class="mono">.exe</span>) are filled in</span>{% endif %}</div>
         {% endfor %}
+        {% for kind in (build_names or {}).keys() %}
+        <label for="bw-upload-{{ kind }}">Upload, {{ kind }}</label>
+        <div><input type="text" id="bw-upload-{{ kind }}" class="mono" data-build-upload="{{ kind }}" list="bw-upload-targets" placeholder="none">
+          {% if loop.first %}<span class="muted"><span class="mono">destination:channel</span> (Upload destinations, below); empty: not uploaded</span>{% endif %}</div>
+        {% endfor %}
+        <datalist id="bw-upload-targets">{% for d in upload_destinations or [] %}{% for c in d.channels %}<option value="{{ d.name }}:{{ c }}">{% endfor %}{% endfor %}</datalist>
       </div>
       </div>
       <div data-made="script">
@@ -256,6 +262,8 @@
     $("bw-product").value = values.product || "";
     for (const input of document.querySelectorAll("[data-build-name]"))
       input.value = (values.names || {})[input.dataset.buildName] || input.dataset.default;
+    for (const input of document.querySelectorAll("[data-build-upload]"))
+      input.value = (values.upload || {})[input.dataset.buildUpload] || "";
     const script = values.script || {};
     $("bw-program").value = script.program || ""; $("bw-args").value = join(script.args);
     $("bw-cwd").value = script.cwd || ""; $("bw-timeout").value = minutes(script.timeout, 14400);
@@ -372,7 +380,9 @@
         product: $("bw-product").value.trim(),
         names: Object.fromEntries([...document.querySelectorAll("[data-build-name]")]
           .map((input) => [input.dataset.buildName, input.value.trim()])
-          .filter(([kind, name]) => name && name !== document.getElementById("bw-name-" + kind).dataset.default))};
+          .filter(([kind, name]) => name && name !== document.getElementById("bw-name-" + kind).dataset.default)),
+        upload: Object.fromEntries([...document.querySelectorAll("[data-build-upload]")]
+          .map((input) => [input.dataset.buildUpload, input.value.trim()]).filter(([, target]) => target))};
     }
     return {...common,
       sync: list($("bw-sync").value),
@@ -396,6 +406,7 @@
       item(`Keeps the files ${d.results} it made` + (d.publish ? ", copied to " + d.publish : "") +
            (d.publish && d.product ? ` as ${d.product}: ` + [...document.querySelectorAll("[data-build-name]")]
              .map((input) => `${input.dataset.buildName} ${input.value.trim() || input.dataset.default}`).join(", ") : ""));
+      for (const [kind, target] of Object.entries(d.upload || {})) item(`A ${kind} build uploads them to ${target}`);
     } else {
       if (d.build_on.some((r) => r.includes(":")))
         item(d.sync.length ? "On a linked machine, each step gets " + d.sync.join(", ") + " before it and brings it back after"
@@ -459,8 +470,11 @@
     // test and production merge and push, so they ask first
     for (const button of row.querySelectorAll("[data-build-run]")) button.onclick = async (ev) => {
       const kind = button.dataset.buildRun || "develop";
-      if ((kind === "test" || kind === "production") &&
-          !confirm(`A ${kind} build merges the development branches into each repository's branch and pushes it, then builds from it. Go on?`)) return;
+      const upload = (JSON.parse(row.dataset.values).upload || {})[kind];
+      const what = [];
+      if (kind === "test" || kind === "production") what.push("merges the development branches into each repository's branch and pushes it, then builds from it");
+      if (upload) what.push(`uploads its results to ${upload}`);
+      if (what.length && !confirm(`A ${kind} build ${what.join(", and ")}. Go on?`)) return;
       ev.target.disabled = true;
       rowError.hidden = true;
       const resp = await fetch(url + "/run", {method: "POST", headers: {"Content-Type": "application/json"},

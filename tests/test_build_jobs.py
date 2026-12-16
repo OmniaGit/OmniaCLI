@@ -368,7 +368,7 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         "C:\\omniacli\\venvs\\api-tray\\Scripts\\python.exe": {"output": "Requirement already satisfied"},
         "C:\\tools\\make.exe": {"output": "compiled", "creates_last_arg": True}})
     data["vms"][1].update(booted=True, guest_user="root", root_password="x",
-                          scripts={f"/mnt/pub/dev_Tray_{datetime.date.today().year}.1.1.exe":
+                          scripts={f"/mnt/pub/dev_Tray_{datetime.date.today().year}.1.2.exe":
                                    {"output": "installed"}})
     fake_vbox(vms=data["vms"])
     for body in ({"name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
@@ -386,22 +386,49 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         "steps": [{"script": "C:\\tools\\make.exe", "label": "compile",
                    "args": ["{sources}\\api\\README", "{python}", "{output}\\app-setup.exe"]}],
         "results": "*.exe", "publish": str(publish), "product": "Tray",
+        "upload": {"develop": "site:candidate"},
         "install": {"in_machine": "/mnt/pub"}}
     client.settings.builds_file.write_text(yaml.safe_dump({"api-tray": recipe}))
+    # a develop build uploads to site:candidate: first there is no such destination
+    data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
+                                                     json={"kind": "develop"})).json()["job"])
+    assert data["status"] == "failed" and "no upload destination site" in data["error"], data
+    rows = (await client.get("/api/builds", headers=auth())).json()["builds"]
+    assert "upload of a develop build: no upload destination site" in rows[0]["problems"]
+    resp = await client.post("/api/uploads/save", headers=auth(), json={
+        "name": "site", "protocol": "https", "host": "dl.example.com", "username": "up", "password": "pw",
+        "channels": {"candidate": {"path": "/upload", "download": "https://dl.example.com/candidate"}}})
+    assert resp.status_code == 200, resp.text
+    listed = (await client.get("/api/uploads", headers=auth())).json()["destinations"]
+    assert listed[0]["password_set"] is True and "pw" not in str(listed[0]).replace("password_set", "")
+    sent = []
+
+    async def upload(job, uploads_file, dest, channel, file, name):
+        sent.append((dest.name, channel, file.read_text(), name))
+        job.log(f"--- upload {name}")
+        return {"destination": dest.name, "channel": channel, "name": name, "size": 1, "url": "u", "checked": True}
+    from omniacli import uploads
+    monkeypatch.setattr(uploads, "upload", upload)
+    assert (await client.post("/api/uploads/delete", headers=auth(), json={"name": "site"})).status_code == 400
 
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
                                                      json={"kind": "develop"})).json()["job"])
     assert data["status"] == "success", "\n".join(data["lines"])
     assert data["title"] == "Build api-tray (develop)" and data["result"]["kind"] == "develop"
+    # the published file uploaded under its name, before installing
+    year = datetime.date.today().year
+    assert sent == [("site", "candidate", "made in the guest\n", f"dev_Tray_{year}.1.2.exe")]
+    assert data["result"]["uploaded"][0]["name"] == f"dev_Tray_{year}.1.2.exe"
+    assert "upload" in [s["id"] for s in data["result"]["progress"]["steps"]]
     assert data["result"]["sources"]["api"]["branch"] == "dev_2026"
     assert data["result"]["results"] == ["app-setup.exe"] and data["result"]["installs"] == {"tester": "ok"}
     # published under the name of its kind; installed by that name
     year = datetime.date.today().year
-    assert sorted(p.name for p in publish.iterdir()) == [f"dev_Tray_{year}.1.1.exe"]
-    assert (publish / f"dev_Tray_{year}.1.1.exe").read_text() == "made in the guest\n"
-    assert data["result"]["published"] == [str(publish / f"dev_Tray_{year}.1.1.exe")]
-    assert any(f"published in {publish}: app-setup.exe as dev_Tray_{year}.1.1.exe" in line for line in data["lines"])
-    assert fake_vbox()["vms"][1]["ran"] == [[f"/mnt/pub/dev_Tray_{year}.1.1.exe"]]
+    assert sorted(p.name for p in publish.iterdir()) == [f"dev_Tray_{year}.1.2.exe"]
+    assert (publish / f"dev_Tray_{year}.1.2.exe").read_text() == "made in the guest\n"
+    assert data["result"]["published"] == [str(publish / f"dev_Tray_{year}.1.2.exe")]
+    assert any(f"published in {publish}: app-setup.exe as dev_Tray_{year}.1.2.exe" in line for line in data["lines"])
+    assert fake_vbox()["vms"][1]["ran"] == [[f"/mnt/pub/dev_Tray_{year}.1.2.exe"]]
     vm = fake_vbox()["vms"][0]
     builds_vm = client.settings.builds_dir / "vm"
     assert {"name": "omniacli-builds", "path": str(builds_vm), "automount": True,
@@ -414,9 +441,9 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         ["C:\\tools\\make.exe", "W:\\api-tray\\sources\\api\\README",
          "C:\\omniacli\\venvs\\api-tray\\Scripts\\python.exe", "W:\\api-tray\\output\\app-setup.exe"]]
     year = datetime.date.today().year
-    assert data["result"]["version"] == f"{year}.1.1"
+    assert data["result"]["version"] == f"{year}.1.2"
     assert vm["envs"] == [["C:\\tools\\make.exe", "API_OUT=W:\\api-tray\\work\\tray",
-                           "API_VENV=C:\\omniacli\\venvs\\api-tray", f"OMNIA_BUILD_VERSION={year}.1.1"]]
+                           "API_VENV=C:\\omniacli\\venvs\\api-tray", f"OMNIA_BUILD_VERSION={year}.1.2"]]
     assert (builds_vm / "api-tray" / "sources" / "api" / "sub" / "new.py").is_file()
     assert any("--- step 1: compile" in line for line in data["lines"])
 
@@ -443,25 +470,25 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     # every build kept with its version, failed ones too: never the same number twice
     history = (await client.get("/api/builds/api-tray/history", headers=auth())).json()["builds"]
     assert [(h["version"], h["kind"], h["status"]) for h in history] == [
-        (f"{year}.1.3", "develop", "failed"), (f"{year}.1.2", "production", "failed"),
-        (f"{year}.1.1", "develop", "success")]
-    first = history[-1]
+        (f"{year}.1.4", "develop", "failed"), (f"{year}.1.3", "production", "failed"),
+        (f"{year}.1.2", "develop", "success"), (f"{year}.1.1", "develop", "failed")]
+    first = history[-2]
     assert first["machine"] == "builder" and first["sources"]["api"]["branch"] == "dev_2026"
-    made = publish / f"dev_Tray_{year}.1.1.exe"
+    made = publish / f"dev_Tray_{year}.1.2.exe"
     assert first["published"] == [str(made)]
     assert first["files"] == [{"name": "app-setup.exe", "size": made.stat().st_size,
                                "sha256": hashlib.sha256(made.read_bytes()).hexdigest()}]
     assert first["published"] == [str(made)] and "made no result" in history[1]["error"]
     # each phase of a build kept with its time; the next build on that machine expects it
-    assert [p["id"] for p in first["phases"]] == ["sources", "machine", "venv", "step1", "publish", "install"]
+    assert [p["id"] for p in first["phases"]] == ["sources", "machine", "venv", "step1", "publish", "upload", "install"]
     assert all(p["seconds"] >= 0 for p in first["phases"]) and first["phases"][3]["label"] == "compile"
     assert "no successful build on builder yet" in "\n".join(
         (await client.get(f"/api/jobs/{first['job']}", headers=auth())).json()["lines"])
     third = (await client.get(f"/api/jobs/{history[0]['job']}", headers=auth())).json()
     assert "--- expected on builder: about" in "\n".join(third["lines"])
-    assert [s.get("expected") is not None for s in third["result"]["progress"]["steps"]] == [True] * 6
+    assert [s.get("expected") is not None for s in third["result"]["progress"]["steps"]] == [True] * 7
     page = (await client.get("/jobs", headers=auth())).text
-    assert f"Versions: last {year}.1.3" in page and f">{year}.1.1</a>" in page
+    assert f"Versions: last {year}.1.4" in page and f">{year}.1.2</a>" in page
     # a recipe of its own is numbered here: a version given is refused
     resp = await client.post("/api/builds/api-tray/run", headers=auth(), json={"version": f"{year}.1.9"})
     assert resp.status_code == 400 and "numbers its own builds" in resp.json()["error"]

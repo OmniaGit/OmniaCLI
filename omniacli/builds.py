@@ -48,6 +48,8 @@ A build is made in one of two ways:
   - product: the name of the product (ApiCadTrayManager): with it, each
     result is copied to publish under the name its kind of build gives
     (names), not the one the build made;
+  - upload: by kind of build, where its published results are uploaded,
+    <destination>:<channel> (uploads.py; a kind left out is not uploaded);
   - names: by kind of build (develop, test, production), the name of a
     result in publish, with {product}, {version} (<year>.1.<n>) and {ext}
     (the result's extension, .exe, .tar.gz); a kind left out takes
@@ -96,6 +98,7 @@ They are kept in their own file (builds.yaml, next to the servers):
       publish: /home/build/share/Software/OmniaSolutions/api
       product: ApiCadTrayManager
       names: {test: 'candidate_{product}_{version}{ext}'}
+      upload: {test: 'download-omnia:candidate', production: 'download-omnia:stable'}
 """
 
 from __future__ import annotations
@@ -119,7 +122,7 @@ BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # the keys of a build made by a script, and of one made by a recipe
 SCRIPT_KEYS = ("script", "sync", "output")
 RECIPE_KEYS = ("repositories", "venv", "tools", "services", "env", "steps", "results", "publish", "product",
-               "names")
+               "names", "upload")
 # the kinds of a recipe's build (buildsources.py: which commit), and the
 # name each gives a result in publish when the recipe names its product
 KINDS = ("develop", "test", "production")
@@ -127,6 +130,8 @@ NAMES = {"develop": "dev_{product}_{version}{ext}", "test": "test_{product}_{ver
          "production": "{product}{ext}"}
 NAME_PLACES = ("product", "version", "ext")
 PRODUCT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# where a kind's results are uploaded (uploads.py): <destination>:<channel>
+UPLOAD_TARGET = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,31}")
 # extensions of two parts, kept whole in {ext}
 DOUBLE_EXT = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst")
 KEYS = ("label", "build_on", "install_on", "install", "actions", "kept_by", *SCRIPT_KEYS, *RECIPE_KEYS)
@@ -293,6 +298,8 @@ class Recipe:
     # their kind of build (names, over NAMES); "": the names they were made with
     product: str = ""
     names: dict[str, str] = field(default_factory=dict)
+    # by kind of build: <destination>:<channel> its published results go to
+    upload: dict[str, str] = field(default_factory=dict)
 
     def published_name(self, kind: str, version: str, made: str) -> str:
         """The name in publish of the result made, in a build of kind."""
@@ -544,9 +551,26 @@ def parse_recipe(data: dict, where: str) -> Recipe:
         raise ConfigError(f"{where}: names needs product (the name of the product)")
     if product and not publish:
         raise ConfigError(f"{where}: product names the results in publish: publish is needed")
+    upload_data = data.get("upload") or {}
+    if not isinstance(upload_data, dict):
+        raise ConfigError(f"{where}: upload is a mapping of kind of build to <destination>:<channel>")
+    unknown = set(upload_data) - set(KINDS)
+    if unknown:
+        raise ConfigError(f"{where}, upload: no kind of build {', '.join(sorted(map(str, unknown)))} "
+                          f"({', '.join(KINDS)})")
+    upload = {}
+    for kind in KINDS:
+        target = str(upload_data.get(kind) or "").strip()
+        if not target:
+            continue
+        if not UPLOAD_TARGET.fullmatch(target):
+            raise ConfigError(f"{where}, upload, {kind}: <destination>:<channel> (download-omnia:candidate)")
+        upload[kind] = target
+    if upload and not publish:
+        raise ConfigError(f"{where}: upload sends the results published: publish is needed")
     return Recipe(repositories=repositories, steps=steps, venv=venv, tools=list(dict.fromkeys(tools)),
                   services=list(dict.fromkeys(services)), results=results, publish=publish, env=env,
-                  product=product, names=names)
+                  product=product, names=names, upload=upload)
 
 
 def parse_build(name: str, data) -> Build:
@@ -661,6 +685,8 @@ def to_dict(build: Build) -> dict:
             out["product"] = recipe.product
         if recipe.names:
             out["names"] = dict(recipe.names)
+        if recipe.upload:
+            out["upload"] = dict(recipe.upload)
     if build.output:
         out["output"] = build.output
     if build.install is not None:

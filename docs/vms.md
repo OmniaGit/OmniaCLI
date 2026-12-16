@@ -610,6 +610,9 @@ api-tray:
     develop: 'dev_{product}_{version}{ext}'
     test: 'test_{product}_{version}{ext}'
     production: '{product}{ext}'     # the normalized name of the download
+  upload:                             # optional, by kind: <destination>:<channel>
+    test: download-omnia:candidate
+    production: download-omnia:stable
 ```
 
 - In a step's program and arguments `{sources}`, `{work}`, `{output}`,
@@ -705,10 +708,35 @@ api-tray:
      `ApiCadTrayManager.exe`. Without `product`, the names the build gave.
      Two results that would take the same name fail the build. The file
      as the build made it stays in `output`, and the history keeps its
-     sha256 and where it was published. `after_build` on this host.
+     sha256 and where it was published. With `upload` for the build's
+     kind, each published file is then **uploaded** to that destination's
+     channel (below), and read back from the channel's download address
+     when it has one: another size fails the build. A destination or
+     channel that does not exist fails the build before anything is
+     built, and shows on the recipe's row. `after_build` on this host.
   7. **Installing**: `install_on` installs the results found in `publish`,
      by their names there (`install.installers` matches those)
      (`install.in_machine` is `publish` as those machines reach it).
+- **Upload destinations** (`omniacli/uploads.py`, on the Jobs page, admins
+  only; `GET /api/uploads`, `POST /api/uploads/save|delete|scan`): kept in
+  `uploads.yaml` next to the servers file (0600). Each is a server, one
+  protocol, a user and its channels: per channel the folder on the server
+  (for https the path posted to) and, optionally, the https address its
+  files are downloaded from.
+  - **ftp**, **ftps** (TLS required): `curl -T`, the folder made when
+    missing; **https**: `curl` POSTs the file as the multipart field
+    `files` with basic auth (as uploadserver behind nginx takes it). The
+    password is passed on curl's standard input (`-K -`), never on its
+    command line, and never shown again.
+  - **sftp**: OpenSSH's `sftp` in batch mode, with a private key of this
+    host (no password) and the server's host key, kept with the
+    destination and checked strictly: *Read the host key* shows the keys
+    the server gives now with their SHA256 fingerprints, to compare with
+    the server's before saving. curl is not used for sftp: the libssh2 of
+    Debian 11 does not reach a current OpenSSH.
+  The job's result and the history keep what was uploaded (destination,
+  channel, name, size, download address, checked). The confirmation of
+  *Run* says where the build will upload.
 - **Versions** (`omniacli/buildhistory.py`): every run of a recipe gets
   the version `<year>.1.<n>`, `n` one above every number of that year in
   the recipe's history, every kind together; a build that fails

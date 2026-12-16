@@ -326,3 +326,19 @@ def test_a_recipe_names_its_results_by_kind_of_build():
             builds.parse_build("t", {**base, **more})
     # what goes to a linked OmniaCLI: no names (publishing stays here)
     assert "product" not in builds.linked_recipe(b, "vm") and "names" not in builds.linked_recipe(b, "vm")
+
+
+def test_a_recipe_says_where_each_kind_uploads():
+    base = {"build_on": ["b"], "steps": ["C:\\x.bat"], "publish": "/pub",
+            "repositories": {"api": {"url": "https://h/api.git", "branch": "2026"}}}
+    b = builds.parse_build("t", {**base, "upload": {"test": "download-omnia:candidate",
+                                                    "production": "download-omnia:stable", "develop": ""}})
+    assert b.recipe.upload == {"test": "download-omnia:candidate", "production": "download-omnia:stable"}
+    assert builds.parse_build("t", builds.to_dict(b)).recipe.upload == b.recipe.upload
+    assert "upload" not in builds.linked_recipe(b, "vm")
+    for more, why in (({"upload": {"test": "download-omnia"}}, "<destination>:<channel>"),
+                      ({"upload": {"release": "a:b"}}, "no kind of build release"),
+                      ({"upload": "a:b"}, "a mapping of kind"),
+                      ({"upload": {"test": "a:b"}, "publish": ""}, "publish is needed")):
+        with pytest.raises(ConfigError, match=why):
+            builds.parse_build("t", {**base, **more})

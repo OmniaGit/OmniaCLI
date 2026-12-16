@@ -42,7 +42,7 @@ from starlette.requests import ClientDisconnect, HTTPConnection
 
 from . import (backupchoices, buildhistory, builds, buildlinks, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
                sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, sharefiles, sharesync,
-               workspacehelper, workspaceops)
+               uploads, workspacehelper, workspaceops)
 from .accesslog import AccessLog
 from .diskhistory import DiskHistory, DiskRecorder
 from .auth import ROLES as ACCESS_ROLES
@@ -1955,7 +1955,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
              "machines": machines, "machine": machine, "kinds": KINDS, "kind": kind,
              "defined": defined, "defined_error": defined_error, "builds_file": settings.builds_file,
              "builds_credentials": builds_credentials() if defined is not None else [],
-             "build_names": builds.NAMES},
+             "build_names": builds.NAMES,
+             "upload_destinations": [d.public() for _, d in sorted(upload_destinations().items())]
+             if defined is not None else []},
         )
 
     @app.get("/jobs/{job_id}")
@@ -5417,13 +5419,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         local = [r for r in build.build_on if not r.link]
         remote = [r for r in build.build_on if r.link]
         env = ops.child_env({"OMNIACLI_BUILD": job.id, buildhistory.ENV: version})
+        # where this kind uploads, checked before anything is built
+        upload_to = None
+        if recipe.upload.get(kind):
+            try:
+                found = await asyncio.to_thread(uploads.load, settings.uploads_file)
+                upload_to = uploads.resolve(found, recipe.upload[kind])
+            except uploads.UploadError as exc:
+                raise JobFailed(f"the upload of a {kind} build: {exc}") from None
         if "before_build" in build.host_actions:
             await run_host_program(job, build.host_actions["before_build"], "before_build", env)
         job.log(f"--- {kind} build")
         vm = await take_build_machine(job, dataclasses.replace(build, build_on=local), wait=not remote) \
             if local else None
         progress = await build_progress(job, build, vm.name if vm is not None else builds.str_ref(remote[0]),
-                                        "" if vm is not None else remote[0].link)
+                                        "" if vm is not None else remote[0].link, recipe.upload.get(kind, ""))
         if vm is not None:
             try:
                 await build_recipe_here(job, build, vm, kind, version, progress)
@@ -5446,6 +5456,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log(f"--- published in {recipe.publish}: "
                     + ", ".join(n if n == p.name else f"{p.name} as {n}" for p, n in zip(made, names)))
             job.result["published"] = [str(p) for p in copied]
+        if upload_to is not None:
+            buildhistory.enter(progress, "upload")
+            dest, channel = upload_to
+            job.result["uploaded"] = []
+            for path in copied:
+                job.result["uploaded"].append(await uploads.upload(job, settings.uploads_file, dest, channel,
+                                                                   path, path.name))
         if "after_build" in build.host_actions:
             await run_host_program(job, build.host_actions["after_build"], "after_build", env)
         if build.install_on:
@@ -5456,12 +5473,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         buildhistory.close(progress)
         return made
 
-    async def build_progress(job: Job, build: "builds.Build", machine: str, remote: str) -> dict:
+    async def build_progress(job: Job, build: "builds.Build", machine: str, remote: str, upload: str = "") -> dict:
         """The progress of the build on machine (remote: the link that builds
         it), each phase expecting its time from the recipe's history there."""
         entries = await asyncio.to_thread(buildhistory.load, settings.builds_dir, build.name)
         expect = buildhistory.expected(entries, machine)
-        phases = buildhistory.recipe_phases(build.recipe, remote, install=bool(build.install_on))
+        phases = buildhistory.recipe_phases(build.recipe, remote, install=bool(build.install_on), upload=upload)
         progress = job.result["progress"] = buildhistory.plan(phases, expect)
         found = buildhistory.estimate(progress, 0)
         job.log(f"--- expected on {machine}: about {round(found[1] / 60)} min (the last successful builds there)"
@@ -5799,6 +5816,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except HTTPException:
             vms = {}
         problems = builds.check_machines(defined, vms, set(settings.link_targets))
+        destinations = upload_destinations()
+        for name, build in defined.items():
+            for kind, target in (build.recipe.upload.items() if build.recipe is not None else ()):
+                try:
+                    uploads.resolve(destinations, target)
+                except uploads.UploadError as exc:
+                    problems.append(f"{name}: upload of a {kind} build: {exc}")
         problems += [f"{name}: {p}" for name, build in defined.items() for p in sync_problems(build)]
         out = []
         for name, build in sorted(defined.items(), key=lambda kv: kv[0].lower()):
@@ -5851,6 +5875,76 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {"machines": out, "links": sorted(settings.link_targets)}
 
     builds_lock = asyncio.Lock()
+
+    def upload_destinations() -> dict[str, "uploads.Destination"]:
+        try:
+            return uploads.load(settings.uploads_file)
+        except uploads.UploadError:
+            return {}
+
+    @app.get("/api/uploads", dependencies=[Depends(admin)])
+    async def uploads_list():
+        """The upload destinations of the builds (uploads.py), without their
+        passwords."""
+        try:
+            found = await asyncio.to_thread(uploads.load, settings.uploads_file)
+        except uploads.UploadError as exc:
+            return refuse(str(exc), 500)
+        return {"destinations": [d.public() for _, d in sorted(found.items())]}
+
+    @app.post("/api/uploads/save")
+    async def uploads_save(payload: dict = Body(...), me: Principal = Depends(admin)):
+        """A destination added or changed ({name, protocol, host, port,
+        username, password, key, host_key, channels}); an empty password
+        keeps the saved one."""
+        if me.kind == "build":
+            return refuse("A build cannot change the upload destinations")
+        name = str(payload.get("name") or "").strip()
+        try:
+            found = await asyncio.to_thread(uploads.load, settings.uploads_file)
+            data = {k: payload.get(k) for k in ("protocol", "host", "port", "username", "password", "key",
+                                                  "host_key", "channels")}
+            old = found.get(name)
+            if not data.get("password") and old is not None and old.protocol == data.get("protocol") \
+                    and old.host == str(data.get("host") or "").strip():
+                data["password"] = old.password
+            found[name] = uploads.check(name, data)
+            await asyncio.to_thread(uploads.save, settings.uploads_file, found)
+        except uploads.UploadError as exc:
+            return refuse(str(exc))
+        except OSError as exc:
+            return refuse(f"Cannot write {settings.uploads_file}: {exc}", 500)
+        return {"ok": True, "destination": found[name].public()}
+
+    @app.post("/api/uploads/delete")
+    async def uploads_delete(payload: dict = Body(...), me: Principal = Depends(admin)):
+        if me.kind == "build":
+            return refuse("A build cannot change the upload destinations")
+        name = str(payload.get("name") or "").strip()
+        try:
+            found = await asyncio.to_thread(uploads.load, settings.uploads_file)
+        except uploads.UploadError as exc:
+            return refuse(str(exc), 500)
+        if name not in found:
+            return refuse(f"No upload destination {name}", status.HTTP_404_NOT_FOUND)
+        used = sorted(n for n, b in defined_builds().items()
+                      if b.recipe is not None and any(t.split(":")[0] == name for t in b.recipe.upload.values()))
+        if used:
+            return refuse(f"{name} is where {', '.join(used)} upload{'s' if len(used) == 1 else ''}: "
+                          f"change {'it' if len(used) == 1 else 'them'} first")
+        del found[name]
+        await asyncio.to_thread(uploads.save, settings.uploads_file, found)
+        return {"ok": True}
+
+    @app.post("/api/uploads/scan", dependencies=[Depends(admin)])
+    async def uploads_scan(payload: dict = Body(...)):
+        """The host keys an sftp server shows now, with their fingerprints:
+        the admin compares them with the server's before saving them."""
+        try:
+            return {"keys": await uploads.scan_host_key(str(payload.get("host") or "").strip(),
+                                                        int(payload["port"]) if payload.get("port") else None)}
+        except (uploads.UploadError, ValueError) as exc:
+            return refuse(str(exc))
 
     @app.post("/api/builds/save")
     async def build_save(payload: dict = Body(...), me: Principal = Depends(admin)):
