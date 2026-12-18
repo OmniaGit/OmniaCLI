@@ -1,5 +1,6 @@
 # Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import asyncio
 import json
 
 import pytest
@@ -8,8 +9,9 @@ pytest.importorskip("mcp")  # the SDK needs Python 3.10
 
 from omniacli.mcp_server import _errors_only, _public_url  # noqa: E402
 
-from .conftest import TOKEN, sh  # noqa: E402
+from .conftest import LINK_TOKEN, TOKEN, sh  # noqa: E402
 from .test_app import AUTH, HOST, POST, client, wait_job  # noqa: E402,F401
+from .test_links import as_user, mine, wait_remote_job  # noqa: E402,F401
 
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
 HEADERS = {**BEARER, "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -41,7 +43,7 @@ async def test_token_required(client):
     assert resp.status_code == 200 and resp.json()["result"]["serverInfo"]["name"] == "OmniaCLI"
     tools = {t["name"] for t in (await rpc(client, "tools/list")).json()["result"]["tools"]}
     assert tools == {"list_servers", "server_status", "pending_updates", "read_log", "list_jobs",
-                     "get_job", "update_test", "backup_test", "dev_setup"}
+                     "get_job", "list_links", "update_test", "backup_test", "dev_setup"}
     # the token reads pages but never acts on them
     assert (await client.get("/jobs", headers=BEARER)).status_code == 200
     assert (await client.post("/servers/srv/test/pull", headers={**BEARER, "Origin": f"http://{HOST}"})).status_code == 403
@@ -224,3 +226,85 @@ async def test_a_production_with_two_test_servers_says_which(client, env):
     settings.servers.pop("shop-b")
     found = await call(client, "pending_updates", server_name="shop", role="test")
     assert "name one of them" not in str(found)
+
+
+@pytest.fixture
+async def linked(mine):
+    """test_links' instance with its lifespan running: /mcp needs it."""
+    started, stop = asyncio.Event(), asyncio.Event()
+
+    async def lifespan():
+        async with mine.app.router.lifespan_context(mine.app):
+            started.set()
+            await stop.wait()
+    task = asyncio.create_task(lifespan())
+    await asyncio.wait({task, asyncio.ensure_future(started.wait())}, return_when=asyncio.FIRST_COMPLETED)
+    if task.done():
+        task.result()
+    yield mine
+    stop.set()
+    await task
+
+
+async def test_read_a_linked_instance(linked, env):
+    links = {row["name"]: row for row in await call(linked, "list_links")}
+    # the token is a developer here, the link a developer there
+    assert links["cliente"]["role"] == "developer" and links["cliente"]["version"]
+    assert "cannot connect" in links["down"]["error"]
+    assert LINK_TOKEN not in json.dumps(links)
+
+    # this instance has no server: the linked one's come only when asked
+    assert await call(linked, "list_servers") == []
+    servers = await call(linked, "list_servers", link="cliente")
+    assert [s["name"] for s in servers] == ["srv"]
+    assert servers[0]["instances"]["test"]["database"] == "DB_test"
+    log = await call(linked, "read_log", server_name="srv", lines=3, link="cliente")
+    assert log == {"link": "cliente", "lines": ["line 7", "line 8", "line 9"]}
+
+    resp = await linked.post("/links/cliente/servers/srv/test/pull", headers=as_user("dev", post=True))
+    job_id = resp.headers["location"].rsplit("/", 1)[1]
+    await wait_remote_job(linked, job_id)
+    assert await call(linked, "list_jobs") == []
+    found = await call(linked, "list_jobs", link="cliente", server_name="srv", query="link omnia")
+    assert [j["id"] for j in found] == [job_id]
+    assert await call(linked, "list_jobs", link="cliente", query="nothing like it") == []
+    job = await call(linked, "get_job", job_id=job_id, tail=1, link="cliente")
+    assert job["status"] == "success" and len(job["log"]) == 1
+
+    # only GETs, as the token's name and with its role as the cap
+    asked = [r for r in linked.network.requests if r.headers.get("x-omniacli-user") == "tester"]
+    assert asked and {r.method for r in asked} == {"GET"}
+    assert {r.headers["x-omniacli-role-cap"] for r in asked} == {"developer"}
+
+
+async def test_a_linked_log_is_read_back_past_its_first_lines(linked, env):
+    log = env["settings"].instance("srv", "test").log_file
+    old = "2026-12-18 15:31:49,378 7 ERROR db odoo.x: Missing model à\nTraceback\n"
+    log.write_text(old + "".join(f"2026-12-18 15:32:00,{i % 1000:03d} 7 INFO db odoo: line {i}\n"
+                                 for i in range(20000)))
+    got = (await call(linked, "read_log", server_name="srv", lines=5000, link="cliente"))["lines"]
+    assert len(got) == 5000 and got[-1].endswith("line 19999") and got[0].endswith("line 15000")
+    got = (await call(linked, "read_log", server_name="srv", lines=3000, errors_only=True, link="cliente"))["lines"]
+    assert got == old.splitlines()
+
+
+async def test_a_link_gives_the_role_it_has(linked):
+    # the lower of the two, whichever it is
+    linked.app.state.settings.token_roles["tester"] = "user"
+    assert (await call(linked, "list_links"))[0]["role"] == "user"
+    linked.app.state.settings.token_roles["tester"] = "admin"
+    assert (await call(linked, "list_links"))[0]["role"] == "developer"
+    # the pages of a link stay closed to a token
+    assert (await linked.get("/links/cliente/", headers=BEARER)).status_code == 403
+
+
+async def test_a_linked_instance_that_cannot_be_read(linked):
+    assert (await call(linked, "list_servers", link="nope"))["error"].endswith("No link nope")
+    assert "cannot connect" in (await call(linked, "list_jobs", link="down"))["error"]
+    assert "404" in (await call(linked, "read_log", server_name="nope", link="cliente"))["error"]
+    assert "404" in (await call(linked, "get_job", job_id="../servers", link="cliente"))["error"]
+    assert "not a name" in (await call(linked, "get_job", job_id="..", link="cliente"))["error"]
+    # actions stay on this instance: no link argument
+    tools = {t["name"]: t for t in (await rpc(linked, "tools/list")).json()["result"]["tools"]}
+    assert {n for n, t in tools.items() if "link" in t["inputSchema"]["properties"]} == {
+        "list_servers", "read_log", "list_jobs", "get_job"}

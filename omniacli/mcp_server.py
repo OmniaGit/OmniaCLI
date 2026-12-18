@@ -28,6 +28,8 @@ from .auth import ROLES as ACCESS_ROLES
 from .auth import Authenticator
 from .config import ConfigError, Instance, Settings, server_to_dict
 from .jobs import FINISHED, Job, JobFailed, JobManager, filter_jobs
+from .linkread import LinkReader, LinkReadError, filter_job_rows
+from .links import LinkClients
 from .logtail import last_lines
 from .metrics import Sampler
 from .scheduler import AutoUpdater
@@ -64,7 +66,11 @@ and run_machine_script (a program of the machine by its path, once). Each is
 a job of the machine, queued behind its other jobs: a command on a stopped
 machine starts it first, and it is shut down after 10 minutes with no
 command. Follow a job with
-get_job; it fails when the program exits with a code other than 0."""
+get_job; it fails when the program exits with a code other than 0.
+Other OmniaCLI instances linked to this one (its Links page): list_links
+names them; list_servers, read_log, list_jobs and get_job read one of them
+with link set to its name, and this instance without it. The other tools
+work on this instance only."""
 
 
 def _instructions() -> str:
@@ -147,11 +153,13 @@ def _rpc_summary(body: bytes) -> str:
 
 def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampler: Sampler,
                authenticator: Authenticator, access_log: AccessLog, add_draft,
-               machines_of=None, machine_job=None) -> tuple[Route, object]:
+               machines_of=None, machine_job=None,
+               link_clients: LinkClients | None = None) -> tuple[Route, object]:
     """The /mcp route and the session manager to run in the app's lifespan.
     add_draft(name, data): the app's own way to add a draft server.
     machines_of() and machine_job(name, what, source, payload, user): the
-    Virtual machines page's own (app.machine_job), raising MachineRefused."""
+    Virtual machines page's own (app.machine_job), raising MachineRefused.
+    link_clients: the app's own, for the tools that read a link."""
     server = MCPServer(name="OmniaCLI", instructions=_instructions())
 
     def caller(ctx: Context) -> str:
@@ -195,15 +203,46 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
                             else f"No active server {name} with a {role} instance")
         return found
 
+    def linked(name: str, ctx: Context) -> LinkReader:
+        """A link, read with the lower of the token's role and the link's own:
+        the role the other instance gave the link is what opens it."""
+        link = settings.link_targets.get(name)
+        if link is None or link_clients is None:
+            raise ToolError(f"No link {name}")
+        who = caller(ctx)
+        return LinkReader(link_clients, link, who, settings.token_role(who))
+
+    async def of_link(reading):
+        try:
+            return await reading
+        except LinkReadError as exc:
+            raise ToolError(str(exc)) from exc
+
     @server.tool()
-    def list_servers() -> list[dict]:
+    async def list_links(ctx: Context) -> list[dict]:
+        """The other OmniaCLI instances linked to this one: name, and the
+        version and the role you get there (the lower of your token's and the
+        link's), or the error of one that does not answer. Read one with the
+        link argument of list_servers, read_log, list_jobs and get_job."""
+        async def one(name: str) -> dict:
+            try:
+                return {"name": name, **await linked(name, ctx).info()}
+            except LinkReadError as exc:
+                return {"name": name, "error": str(exc)}
+        return list(await asyncio.gather(*(one(name) for name in settings.link_targets)))
+
+    @server.tool()
+    async def list_servers(ctx: Context, link: str = "") -> list[dict]:
         """Every configured server: type (odoo...), status (active or draft),
         stage (production, test, develop, demo), parent (the production of a
         test or develop server), demo (a demo server's cron, modules,
         demo_data, language), children (a production's test and develop
         servers), its instances with what its plugin tells (Odoo: database)
         and how the service is restarted, and the drafts' problems (or a
-        missing plugin)."""
+        missing plugin). With link, the active servers of that linked
+        instance (list_links), with whether each runs."""
+        if link:
+            return await of_link(linked(link, ctx).servers())
         return [
             {
                 "name": srv.name, "type": srv.type, "status": srv.status, "incomplete": srv.error,
@@ -262,14 +301,20 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
             raise ToolError(str(exc)) from exc
 
     @server.tool()
-    async def read_log(server_name: str, role: str = "test", lines: int = 200,
-                       errors_only: bool = False) -> dict:
+    async def read_log(server_name: str, ctx: Context, role: str = "test", lines: int = 200,
+                       errors_only: bool = False, link: str = "") -> dict:
         """The last lines of an instance's Odoo log; errors_only keeps the
-        ERROR and CRITICAL records with their tracebacks."""
-        inst = instance(server_name, role)
+        ERROR and CRITICAL records with their tracebacks. With link, of a
+        server of that linked instance (list_links)."""
         count = min(max(lines, 1), 5000)
         # read more when filtering, so that errors_only still finds some
         wanted = count * (10 if errors_only else 1)
+        if link:
+            read = await of_link(linked(link, ctx).log(server_name, role, wanted))
+            if errors_only:
+                read = _errors_only(read)
+            return {"link": link, "lines": read[-count:]}
+        inst = instance(server_name, role)
         if inst.log_file is None:
             try:
                 read = (await ops.compose_log(inst, None, min(wanted, 10000)))["lines"]
@@ -285,15 +330,23 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         return {"log_file": inst.log_label, "lines": read[-count:]}
 
     @server.tool()
-    def list_jobs(server_name: str = "", query: str = "", limit: int = 20) -> list[dict]:
+    async def list_jobs(ctx: Context, server_name: str = "", query: str = "", limit: int = 20,
+                        link: str = "") -> list[dict]:
         """The last jobs, newest first, of a server and/or containing every
-        word of query (title, started by, error, server/role)."""
+        word of query (title, started by, error, server/role). With link, of
+        that linked instance (list_links), among its last 200."""
+        if link:
+            rows = await of_link(linked(link, ctx).jobs())
+            return filter_job_rows(rows, server_name, query)[:min(max(limit, 1), 200)]
         found = filter_jobs(jobs.recent(len(jobs.jobs)), server_name, query)
         return [_job_dict(j) for j in found[:min(max(limit, 1), 200)]]
 
     @server.tool()
-    def get_job(job_id: str, tail: int = 200) -> dict:
-        """A job with the last lines of its log."""
+    async def get_job(job_id: str, ctx: Context, tail: int = 200, link: str = "") -> dict:
+        """A job with the last lines of its log; with link, of that linked
+        instance (list_links)."""
+        if link:
+            return await of_link(linked(link, ctx).job(job_id, min(max(tail, 1), 5000)))
         job = jobs.get(job_id)
         if job is None:
             raise ToolError(f"No job {job_id}")

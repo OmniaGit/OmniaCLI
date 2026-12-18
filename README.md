@@ -752,7 +752,8 @@ Users page, and a CA file when its certificate is from the customer's own CA.
   instance you are on: every action runs there, recorded as
   `manual: link <its name for you> (<your user>)`;
 - you act there with the lower of your role here and the link's role there.
-  Only users who log in here use links, not tokens;
+  Only users who log in here use links, not tokens, but for the MCP tools
+  that read one (see MCP interface);
 - an admin here uses every link; another user only a link that lists it
   (**Users** of the link on the Links page, `users:` in `links.yaml`): the
   others do not see it on the Dashboard nor among the tunnels, and get 403 on
@@ -1908,6 +1909,7 @@ provides: OmniaCLI installed by hand on Python 3.9 runs without it.
 | `pending_updates` | commits not yet pulled, per repository (`git fetch`) |
 | `read_log` | the last lines of an instance's log, optionally only ERROR/CRITICAL with their tracebacks |
 | `list_jobs`, `get_job` | the jobs, filtered by server and text, and a job's log |
+| `list_links` | the linked instances (Links page), with their version and the role the token gets there |
 | `update_test` | **the only action on Odoo**: git pull + update of the changed modules + restart of the **test** instance |
 | `backup_test` | a backup (database and filestore) of the **test** instance; `options: {"no_filestore": true}` for the database only, `{"no_binaries": true}` with the binary columns emptied (those ticked in the instance's last Backup dialog, or `"binary_columns": ["table.column", ...]`) |
 | `backup` | (admin token) a backup of any instance, **production** too; the same `options` |
@@ -1923,6 +1925,16 @@ provides: OmniaCLI installed by hand on Python 3.9 runs without it.
 With an admin token `dev_setup`, `backup` and `list_backups` also reach the
 draft servers (saved complete), and their backups download with that token;
 every other tool works on the active servers only.
+
+`list_servers`, `read_log`, `list_jobs` and `get_job` also read a linked
+instance, with `link` set to its name. The link is what gives access: the
+token acts there with the lower of its own role and of the role the other
+instance gave the link, on every link of this instance (the **Users** of a
+link are for those who log in). They read through the pages' JSON
+(`omniacli/linkread.py`), so the other instance needs no update; the link's
+token is never shown to the client. Of a linked log at most the last 8 MiB
+are read (a compose instance's: its last 300 lines), of the jobs the last
+200. The other tools work on this instance only.
 
 Access is by bearer token, never by the users' passwords. Create one per
 client on the **Users** page (the token is shown once), or by hand: add its

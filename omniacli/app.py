@@ -623,7 +623,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         mcp_route, mcp_manager = create_mcp(settings, jobs, updater, sampler, authenticator, access_log,
                                             lambda name, data: add_draft_server(name, data),
                                             machines_of=lambda: machines_for_mcp(),
-                                            machine_job=lambda *args, **kw: machine_job(*args, **kw))
+                                            machine_job=lambda *args, **kw: machine_job(*args, **kw),
+                                            link_clients=link_clients)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
