@@ -224,6 +224,10 @@ def test_places_are_filled():
     ({"services": ["bad name"]}, "not a server's name"),
     ({"results": "out/*.exe"}, "no folder"),
     ({"publish": "share/api"}, "publish is an absolute path"),
+    ({"first_number": 0}, "first_number is a whole number"),
+    ({"first_number": "seven"}, "first_number is a whole number"),
+    ({"first_number": 100000}, "first_number is a whole number"),
+    ({"first_number": True}, "first_number is a whole number"),
 ])
 def test_wrong_recipes_are_refused(change, message):
     with pytest.raises(ConfigError, match=message):
@@ -248,6 +252,10 @@ def test_versions_are_numbered_by_year(tmp_path):
     entries = [{"version": "2026.1.4"}, {"version": "2026.1.12"}, {"version": "2025.1.40"}, {"version": "x"}, {}]
     assert buildhistory.next_version(entries, 2026) == "2026.1.13"
     assert buildhistory.next_version(entries, 2027) == "2027.1.1"
+    # first_number: never below it, and above it the history goes on
+    assert buildhistory.next_version([], 2026, 7) == "2026.1.7"
+    assert buildhistory.next_version(entries, 2026, 7) == "2026.1.13"
+    assert buildhistory.next_version([{"version": "2026.1.7"}], 2026, 7) == "2026.1.8"
     assert buildhistory.valid("2026.1.7") and not buildhistory.valid("0.2.260") and not buildhistory.valid("2026.1.7a")
     first = buildhistory.start(tmp_path, "api", "job1", "develop")
     assert first.endswith(".1.1")
@@ -357,3 +365,20 @@ def test_a_recipe_says_where_each_kind_uploads():
                       ({"upload": {"test": "a:b"}, "publish": ""}, "publish is needed")):
         with pytest.raises(ConfigError, match=why):
             builds.parse_build("t", {**base, **more})
+
+
+def test_a_recipe_keeps_its_first_number(tmp_path):
+    """first_number: kept when it is not 1, read back, given to the first
+    build; a linked OmniaCLI does not get it (this one numbers the build)."""
+    from omniacli import buildhistory
+
+    b = builds.parse_build("mc", {**recipe(), "first_number": "7"})
+    assert b.recipe.first_number == 7
+    assert builds.to_dict(b)["first_number"] == 7
+    assert "first_number" not in builds.linked_recipe(b, "build-windows")
+    assert "first_number" not in builds.to_dict(builds.parse_build("mc", recipe()))
+    assert builds.parse_build("mc", {**recipe(), "first_number": None}).recipe.first_number == 1
+    path = tmp_path / "builds.yaml"
+    builds.save(path, {"mc": b})
+    assert builds.load(path)["mc"] == b
+    assert buildhistory.start(tmp_path, "mc", "job1", "develop", first=7) == f"{__import__('datetime').date.today().year}.1.7"

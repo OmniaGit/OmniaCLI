@@ -5390,7 +5390,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         async with history_lock:
             try:
                 version = await asyncio.to_thread(buildhistory.start, settings.builds_dir, build.name, job.id,
-                                                  kind, version, build.kept_by)
+                                                  kind, version, build.kept_by, build.recipe.first_number)
             except ValueError as exc:
                 raise JobFailed(str(exc)) from None
         job.log(f"--- version {version} ({buildhistory.ENV})")

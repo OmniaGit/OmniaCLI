@@ -66,11 +66,12 @@ def _save(builds_dir: Path, build: str, entries: list[dict]) -> None:
     os.replace(tmp, path)
 
 
-def next_version(entries: list[dict], year: int) -> str:
-    """<year>.1.<n>: n one above every number of that year in entries."""
+def next_version(entries: list[dict], year: int, first: int = 1) -> str:
+    """<year>.1.<n>: n one above every number of that year in entries, and
+    never below first (the recipe's first_number)."""
     numbers = [int(m.group(2)) for e in entries
                if (m := VERSION.fullmatch(str(e.get("version", "")))) and int(m.group(1)) == year]
-    return f"{year}.1.{max(numbers, default=0) + 1}"
+    return f"{year}.1.{max(max(numbers, default=0) + 1, first)}"
 
 
 def valid(version: str) -> bool:
@@ -91,12 +92,12 @@ def kind_of(entry: dict) -> str:
 
 
 def start(builds_dir: Path, build: str, job: str, kind: str, version: str | None = None,
-          numbered_by: str = "") -> str:
+          numbered_by: str = "", first: int = 1) -> str:
     """A new build in the history, running: its version, the next one when
-    none is given (numbered_by: the link that gave it)."""
+    none is given, never below first (numbered_by: the link that gave it)."""
     entries = load(builds_dir, build)
     if version is None:
-        version = next_version(entries, datetime.date.today().year)
+        version = next_version(entries, datetime.date.today().year, first)
     if any(e.get("version") == version for e in entries):
         raise ValueError(f"the recipe {build} already has a build {version}")
     entry = {"version": version, "job": job, "kind": kind, "started": _now(), "status": "running"}

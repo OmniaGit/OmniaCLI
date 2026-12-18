@@ -64,6 +64,9 @@ A build is made in one of two ways:
     (the result's extension, .exe, .tar.gz); a kind left out takes
     NAMES's: dev_{product}_{version}{ext}, test_{product}_{version}{ext},
     {product}{ext}.
+  - first_number: the lowest n of its versions (default 1), for a product
+    that already carried versions <year>.1.<n> before it was built by a
+    recipe: MultyCapture had 2026.1.1-2026.1.6, so its recipe has 7.
 
 Every run of a recipe carries a version, <year>.1.<n>, given to its steps
 as OMNIA_BUILD_VERSION and kept in the recipe's history (buildhistory.py).
@@ -131,7 +134,7 @@ BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # the keys of a build made by a script, and of one made by a recipe
 SCRIPT_KEYS = ("script", "sync", "output")
 RECIPE_KEYS = ("repositories", "venv", "tools", "services", "env", "steps", "results", "publish", "product",
-               "names", "upload", "inputs")
+               "names", "upload", "inputs", "first_number")
 # the kinds of a recipe's build (buildsources.py: which commit), and the
 # name each gives a result in publish when the recipe names its product
 KINDS = ("develop", "test", "production")
@@ -141,6 +144,8 @@ NAMES = {"develop": "dev_{product}_{version}{ext}", "test": "test_{product}_{ver
          "production": "{product}{ext}"}
 NAME_PLACES = ("product", "version", "ext")
 PRODUCT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# the highest number a recipe's first build may take (first_number)
+MAX_FIRST_NUMBER = 99999
 # the version a recipe's input may be fixed at (buildhistory.py)
 INPUT_VERSION = re.compile(r"\d{4}\.1\.\d{1,5}")
 # where a kind's results are uploaded (uploads.py): <destination>:<channel>
@@ -338,6 +343,9 @@ class Recipe:
     upload: dict[str, str] = field(default_factory=dict)
     # the published results of other recipes it builds with
     inputs: list[Input] = field(default_factory=list)
+    # the lowest n its builds take in <year>.1.<n>: above the versions a
+    # product already carried before it was built by a recipe
+    first_number: int = 1
 
     def published_name(self, kind: str, version: str, made: str) -> str:
         """The name in publish of the result made, in a build of kind."""
@@ -613,9 +621,16 @@ def parse_recipe(data: dict, where: str) -> Recipe:
         upload[kind] = target
     if upload and not publish:
         raise ConfigError(f"{where}: upload sends the results published: publish is needed")
+    first = data.get("first_number", 1)
+    if first in (None, ""):
+        first = 1
+    if isinstance(first, bool) or not isinstance(first, (int, str)) or not str(first).strip().isdigit() \
+            or not 1 <= int(first) <= MAX_FIRST_NUMBER:
+        raise ConfigError(f"{where}: first_number is a whole number from 1 to {MAX_FIRST_NUMBER}")
     return Recipe(repositories=repositories, steps=steps, venv=venv, tools=list(dict.fromkeys(tools)),
                   services=list(dict.fromkeys(services)), results=results, publish=publish, env=env,
-                  product=product, names=names, upload=upload, inputs=parse_inputs(data.get("inputs"), where))
+                  product=product, names=names, upload=upload, inputs=parse_inputs(data.get("inputs"), where),
+                  first_number=int(first))
 
 
 def parse_inputs(value, where: str) -> list[Input]:
@@ -765,6 +780,8 @@ def to_dict(build: Build) -> dict:
             out["upload"] = dict(recipe.upload)
         if recipe.inputs:
             out["inputs"] = {i.name: i.to_dict() for i in recipe.inputs}
+        if recipe.first_number != 1:
+            out["first_number"] = recipe.first_number
     if build.output:
         out["output"] = build.output
     if build.install is not None:
