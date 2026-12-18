@@ -9,6 +9,7 @@ import json
 
 import yaml
 
+from .conftest import sh
 from .test_vbox import auth, client, fake_vbox, wait_job  # noqa: F401 (fixtures)
 from .test_virtualmachines import short_idle  # noqa: F401 (fixture)
 
@@ -360,7 +361,7 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     W:, the virtualenv made and filled, the steps run with their places,
     the results published and installed."""
     from .test_buildsources import remotes
-    remotes(tmp_path, monkeypatch)
+    base = remotes(tmp_path, monkeypatch)
     data = fake_vbox()
     data["vms"][0].update(guest_user="uomnia", root_password="s3cret", scripts={
         "C:\\Windows\\System32\\cmd.exe": {"output": "sources"},
@@ -422,6 +423,14 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     assert "upload" in [s["id"] for s in data["result"]["progress"]["steps"]]
     assert data["result"]["sources"]["api"]["branch"] == "dev_2026"
     assert data["result"]["results"] == ["app-setup.exe"] and data["result"]["installs"] == {"tester": "ok"}
+    # what it built tagged <stage>_<product>_<version>, pushed, and kept in the history
+    tag = f"dev_Tray_{year}.1.2"
+    assert data["result"]["tagged"] == tag
+    assert sh("git", "-C", str(base / "api.git"), "rev-parse", f"{tag}^{{commit}}") == \
+        data["result"]["sources"]["api"]["commit"]
+    assert any(f"api: {data['result']['sources']['api']['commit']} tagged {tag}" in line for line in data["lines"])
+    history = (await client.get("/api/builds/api-tray/history", headers=auth())).json()["builds"]
+    assert history[0]["tagged"] == tag
     # published under the name of its kind; installed by that name
     year = datetime.date.today().year
     assert sorted(p.name for p in publish.iterdir()) == [f"dev_Tray_{year}.1.2.exe"]
@@ -511,7 +520,7 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
     from .test_buildsources import remotes
 
     monkeypatch.setattr(linkcopy, "POLL_EVERY", 0.02)
-    remotes(tmp_path, monkeypatch)
+    base = remotes(tmp_path, monkeypatch)
     data = fake_vbox()
     data["vms"][0].update(guest_user="uomnia", root_password="s3cret", scripts={
         "C:\\Windows\\System32\\cmd.exe": {"output": "sources"},
@@ -599,6 +608,12 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
             "git.example.com"].token == "t2"
         assert "  office: " in log and "--- step 1" in log and "t2" not in log
         assert data["result"]["machine"] == "office:builder" and data["result"]["results"] == ["app-setup.exe"]
+        # tagged there, by the OmniaCLI that fetched the sources, with the
+        # name made here (no product: the recipe's name)
+        tag = f"dev_api-tray_{datetime.date.today().year}.1.1"
+        assert data["result"]["tagged"] == tag
+        assert sh("git", "-C", str(base / "api.git"), "rev-parse", f"{tag}^{{commit}}") == \
+            data["result"]["sources"]["api"]["commit"]
         # numbered here, built there with that version, kept in both histories
         year = datetime.date.today().year
         assert data["result"]["version"] == f"{year}.1.1"
@@ -622,6 +637,13 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
         # there, a recipe the link numbers does not run without its version
         resp = await there.post("/api/builds/api-tray/run", headers=t, json={"test": True})
         assert resp.status_code == 400 and "which numbers its builds" in resp.json()["error"]
+        # a tag that is not this build's is refused
+        resp = await there.post("/api/builds/api-tray/run", headers=t,
+                                json={"version": f"{year}.1.9", "tag": f"prod_api-tray_{year}.1.9"})
+        assert resp.status_code == 400 and "is not the tag of a develop build" in resp.json()["error"]
+        resp = await there.post("/api/builds/api-tray/run", headers=t,
+                                json={"version": f"{year}.1.9", "tag": "dev_x_2026.1.8"})
+        assert resp.status_code == 400
         # the same version twice is refused
         resp = await there.post("/api/builds/api-tray/run", headers=t, json={"version": f"{year}.1.1"})
         again = await wait_job(there, resp.json()["job"])

@@ -661,7 +661,18 @@ api-tray:
   (merge it by hand, push, run again); a push refused (the branch moved
   there meanwhile) fails it too. Merge commits carry the author
   `OmniaCLI <omniacli@localhost>`. A recipe built by a linked OmniaCLI is
-  merged and pushed there, with its builds' credentials. The
+  merged and pushed there, with its builds' credentials.
+
+  **Tags**: a build that succeeds tags the commit it built in every
+  repository of the recipe `<stage>_<product>_<version>` (`dev_`, `test_`,
+  `prod_`; the recipe's name when it names no product), a lightweight tag
+  pushed to the repository, develop builds too: the same repository is in
+  several recipes, each numbering its own builds, hence the product in it.
+  The tag is put last, after the publish, the upload and the installs
+  here; a recipe built by a linked OmniaCLI is tagged there, with the name
+  this OmniaCLI gives, when its steps are done. A tag already on another
+  commit, or a push refused, fails the build. The tag is in the job's
+  result and the history (`tagged`). The
   commit of each repository is in the job's log and result. **Submodules**
   are exported too, each from a clone of its own at the commit the
   repository points to (as `git submodule update`), and those inside

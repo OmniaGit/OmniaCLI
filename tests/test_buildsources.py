@@ -391,3 +391,41 @@ def test_two_results_never_take_the_same_name(tmp_path):
     copied = buildsources.publish(made, tmp_path / "pub", ["dev_P_1.exe", "dev_Q_1.exe"])
     assert [p.read_text() for p in copied] == ["a.exe", "b.exe"]
     assert sorted(p.name for p in (tmp_path / "pub").iterdir()) == ["dev_P_1.exe", "dev_Q_1.exe"]
+
+
+async def test_the_commits_built_are_tagged_and_pushed(tmp_path, monkeypatch):
+    base = remotes(tmp_path, monkeypatch)
+    builds_dir = tmp_path / "builds"
+    build = recipe()
+    assert buildsources.tag_name("develop", "ApiCadTrayManager", "2026.1.6") == "dev_ApiCadTrayManager_2026.1.6"
+    assert buildsources.tag_name("production", "api-tray", "2026.1.8") == "prod_api-tray_2026.1.8"
+    assert buildsources.tag_of("test", "2026.1.7", "test_ApiCadTrayManager_2026.1.7")
+    assert not buildsources.tag_of("test", "2026.1.7", "prod_ApiCadTrayManager_2026.1.7")
+    assert not buildsources.tag_of("test", "2026.1.7", "test_ApiCadTrayManager_2026.1.8")
+    assert not buildsources.tag_of("test", "2026.1.7", "test_a b_2026.1.7")
+    found = await buildsources.prepare(a_job(), build.recipe, build.name, builds_dir, (), kind="develop")
+    job = a_job()
+    tagged = await buildsources.tag_sources(job, builds_dir, build.recipe, found, "dev_Tray_2026.1.6", ())
+    assert tagged == {"api": found["api"]["commit"], "tools": found["tools"]["commit"]}
+    for name in ("api", "tools"):
+        assert sh("git", "-C", str(base / f"{name}.git"), "rev-parse", "dev_Tray_2026.1.6^{commit}") == \
+            found[name]["commit"]
+    # again on the same commits: nothing changes
+    await buildsources.tag_sources(a_job(), builds_dir, build.recipe, found, "dev_Tray_2026.1.6", ())
+    # the tag on another commit: refused, nothing moved
+    other = {**found, "api": {**found["api"], "commit": sh("git", "-C", str(base / "api.git"), "rev-parse", "2026")}}
+    try:
+        await buildsources.tag_sources(a_job(), builds_dir, build.recipe, other, "dev_Tray_2026.1.6", ())
+        raise AssertionError("not refused")
+    except buildsources.JobFailed as exc:
+        assert "the tag dev_Tray_2026.1.6 is already on" in str(exc)
+    assert sh("git", "-C", str(base / "api.git"), "rev-parse", "dev_Tray_2026.1.6^{commit}") == found["api"]["commit"]
+    # the remote refuses the push: the build fails
+    hook = base / "api.git" / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    try:
+        await buildsources.tag_sources(a_job(), builds_dir, build.recipe, found, "dev_Tray_2026.1.7", ())
+        raise AssertionError("not failed")
+    except buildsources.JobFailed as exc:
+        assert "git exited" in str(exc)

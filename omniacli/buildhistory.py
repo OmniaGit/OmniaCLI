@@ -116,7 +116,7 @@ def finish(builds_dir: Path, build: str, version: str, status: str, result: dict
         return
     result = result or {}
     entry.update(status=status, finished=_now())
-    for key in ("machine", "remote", "sources", "published", "uploaded"):
+    for key in ("machine", "remote", "sources", "published", "uploaded", "tagged"):
         if result.get(key):
             entry[key] = result[key]
     progress = result.get("progress") or {}

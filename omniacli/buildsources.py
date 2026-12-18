@@ -60,6 +60,12 @@ from .ops import capture, child_env, run
 FETCH_TIMEOUT = 1800
 # develop: local, nothing merged; test and production: merged and pushed
 KINDS = builds.KINDS
+# the tag a successful build puts on what it built, in every repository of
+# its recipe: <stage>_<product>_<version> (the build rule of 2026-12-18);
+# the product in it because the same repository is in several recipes,
+# each numbering its own builds
+TAG_PREFIX = {"develop": "dev", "test": "test", "production": "prod"}
+TAG = re.compile(r"(dev|test|prod)_[A-Za-z0-9][A-Za-z0-9._-]{0,63}_\d{4}\.1\.\d{1,5}")
 # the author of the merge commits OmniaCLI makes
 MERGER = ("OmniaCLI", "omniacli@localhost")
 # submodules inside submodules: so deep at most
@@ -352,6 +358,49 @@ async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path, o
     finally:
         shutil.rmtree(tree, ignore_errors=True)
         await capture(["git", "-C", str(path), "worktree", "prune"])
+
+
+def tag_name(kind: str, product: str, version: str) -> str:
+    """The tag of a build: dev_ApiCadTrayManager_2026.1.6."""
+    name = f"{TAG_PREFIX[kind]}_{product}_{version}"
+    if not TAG.fullmatch(name):
+        raise JobFailed(f"{name!r} is not a tag of a build (<stage>_<product>_<year>.1.<n>)")
+    return name
+
+
+def tag_of(kind: str, version: str, name: str) -> bool:
+    """Whether name is the tag of a build of that kind and version (a link
+    sends the tag its build puts)."""
+    return bool(TAG.fullmatch(name)) and name.startswith(f"{TAG_PREFIX.get(kind, '?')}_") \
+        and name.endswith(f"_{version}")
+
+
+async def tag_sources(job: Job, builds_dir: Path, recipe, found: dict, name: str,
+                      options: tuple[str, ...]) -> dict[str, str]:
+    """The commit each repository of the recipe built (found, as prepare
+    gave it) tagged name in OmniaCLI's clone, then each tag pushed: a
+    lightweight tag, the same commit already tagged so changing nothing.
+    {repository: commit}. JobFailed when the tag is on another commit
+    (here or there) or the push is refused."""
+    tagged: dict[str, str] = {}
+    for repo in recipe.repositories:
+        commit = (found.get(repo.name) or {}).get("commit")
+        if not commit:
+            raise JobFailed(f"{repo.name}: no commit built to tag")
+        path = mirror_path(builds_dir, repo.url)
+        code, out = await capture(["git", "-C", str(path), "rev-parse", "--verify", "-q",
+                                   f"refs/tags/{name}^{{commit}}"])
+        if code == 0 and out.strip():
+            if out.strip() != commit:
+                raise JobFailed(f"{repo.name}: the tag {name} is already on {out.strip()}, not on {commit}")
+        else:
+            await run(job, ["git", "-C", str(path), "tag", name, commit])
+        tagged[repo.name] = commit
+    for repo in recipe.repositories:
+        await run(job, ["git", *options, "-C", str(mirror_path(builds_dir, repo.url)), "push", repo.url,
+                        f"refs/tags/{name}:refs/tags/{name}"], timeout=FETCH_TIMEOUT, env=child_env(GIT_ENV))
+        job.log(f"{repo.name}: {tagged[repo.name]} tagged {name}")
+    return tagged
 
 
 async def develop_commit(job: Job, repo, path: Path) -> tuple[str, str]:
