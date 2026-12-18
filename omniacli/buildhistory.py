@@ -116,7 +116,7 @@ def finish(builds_dir: Path, build: str, version: str, status: str, result: dict
         return
     result = result or {}
     entry.update(status=status, finished=_now())
-    for key in ("machine", "remote", "sources", "published", "uploaded", "tagged"):
+    for key in ("machine", "remote", "sources", "inputs", "published", "uploaded", "tagged"):
         if result.get(key):
             entry[key] = result[key]
     progress = result.get("progress") or {}
@@ -144,8 +144,10 @@ def recipe_phases(recipe, remote: str = "", publish: bool = True, install: bool 
     """The phases of a build of recipe, in order (remote: the link that
     builds it, whose results are downloaded here)."""
     where = remote or "the build machine"
-    phases = [{"id": "sources", "label": "Sources", "where": remote or "here"},
-              {"id": "machine", "label": "Machine", "where": where}]
+    phases = [{"id": "inputs", "label": "Inputs", "where": f"here → {remote}" if remote else "here"}] \
+        if getattr(recipe, "inputs", None) else []
+    phases += [{"id": "sources", "label": "Sources", "where": remote or "here"},
+               {"id": "machine", "label": "Machine", "where": where}]
     if recipe.venv is not None:
         phases.append({"id": "venv", "label": "Virtualenv", "where": where})
     for n, step in enumerate(recipe.steps, 1):

@@ -50,6 +50,9 @@
         <label for="bw-tools">Tools</label>
         <div><input type="text" id="bw-tools" class="mono" placeholder="vc_runtime_14.44">
           <span class="muted">folders of the tools folder, separated by commas</span></div>
+        <label for="bw-inputs">Inputs</label>
+        <div><textarea id="bw-inputs" class="mono" rows="2" placeholder="pycombridge pycombridge"></textarea>
+          <span class="muted">one per line: name, the recipe of this OmniaCLI whose published results it takes, and a version to fix it (left out: the last successful build of the same stage); in <span class="mono">{inputs}\&lt;name&gt;</span>, a .zip unpacked</span></div>
         <label for="bw-services">Services</label>
         <div><input type="text" id="bw-services" class="mono" placeholder="plm-build">
           <span class="muted">servers of the OmniaCLI that runs it, running while it builds, separated by commas</span></div>
@@ -254,6 +257,7 @@
     $("bw-venv-python").value = (values.venv || {}).python || "";
     $("bw-requirements").value = ((values.venv || {}).requirements || []).join(", ");
     $("bw-tools").value = (values.tools || []).join(", "); $("bw-services").value = (values.services || []).join(", ");
+    $("bw-inputs").value = Object.entries(values.inputs || {}).map(([n, i]) => [n, i.recipe, i.version || ""].join(" ").trim()).join("\n");
     $("bw-env").value = Object.entries(values.env || {}).map(([k, v]) => `${k}=${v}`).join("\n");
     keptSteps = values.steps || [];
     $("bw-steps").value = keptSteps.map((st) => join([st.script, ...(st.args || [])])).join("\n");
@@ -378,6 +382,8 @@
       return {...common, repositories: repositories() || {},
         venv: python ? {python, requirements: list($("bw-requirements").value)} : null,
         tools: list($("bw-tools").value), services: list($("bw-services").value), steps: steps(),
+        inputs: Object.fromEntries($("bw-inputs").value.split("\n").map((l) => l.trim().split(/\s+/))
+          .filter((w) => w[0]).map(([name, recipe, version]) => [name, {recipe: recipe || "", ...(version ? {version} : {})}])),
         env: Object.fromEntries($("bw-env").value.split("\n").map((l) => l.trim()).filter(Boolean)
           .map((l) => [l.split("=")[0].trim(), l.slice(l.indexOf("=") + 1)])),
         results: $("bw-results").value.trim() || "*", publish: $("bw-publish").value.trim(),

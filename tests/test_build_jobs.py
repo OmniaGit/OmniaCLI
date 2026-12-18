@@ -387,9 +387,10 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         "steps": [{"script": "C:\\tools\\make.exe", "label": "compile",
                    "args": ["{sources}\\api\\README", "{python}", "{output}\\app-setup.exe"]}],
         "results": "*.exe", "publish": str(publish), "product": "Tray",
-        "upload": {"develop": "site:candidate"},
+        "upload": {"develop": "site:candidate"}, "inputs": {"bridge": "pycombridge"},
         "install": {"in_machine": "/mnt/pub"}}
     client.settings.builds_file.write_text(yaml.safe_dump({"api-tray": recipe}))
+    bridge_version = bridge_built(client.settings.builds_dir, tmp_path / "bridge")
     # a develop build uploads to site:candidate: first there is no such destination
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
                                                      json={"kind": "develop"})).json()["job"])
@@ -423,6 +424,15 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     assert "upload" in [s["id"] for s in data["result"]["progress"]["steps"]]
     assert data["result"]["sources"]["api"]["branch"] == "dev_2026"
     assert data["result"]["results"] == ["app-setup.exe"] and data["result"]["installs"] == {"tester": "ok"}
+    # the input: pycombridge's develop build, in {inputs}\bridge, kept in the history
+    inputs = client.settings.builds_dir / "vm" / "api-tray" / "inputs"
+    assert (inputs / "bridge" / "dev_PyComBridge.exe").read_text() == "the bridge\n"
+    assert [(i["name"], i["version"]) for i in data["result"]["inputs"]] == [("bridge", bridge_version)]
+    assert data["result"]["progress"]["steps"][0]["id"] == "inputs"
+    assert any(f"--- input bridge: pycombridge {bridge_version} (develop): dev_PyComBridge.exe" in line
+               for line in data["lines"])
+    rows = (await client.get("/api/builds", headers=auth())).json()["builds"]
+    assert "input bridge: no recipe pycombridge" in rows[0]["problems"]
     # what it built tagged <stage>_<product>_<version>, pushed, and kept in the history
     tag = f"dev_Tray_{year}.1.2"
     assert data["result"]["tagged"] == tag
@@ -430,7 +440,7 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         data["result"]["sources"]["api"]["commit"]
     assert any(f"api: {data['result']['sources']['api']['commit']} tagged {tag}" in line for line in data["lines"])
     history = (await client.get("/api/builds/api-tray/history", headers=auth())).json()["builds"]
-    assert history[0]["tagged"] == tag
+    assert history[0]["tagged"] == tag and history[0]["inputs"][0]["recipe"] == "pycombridge"
     # published under the name of its kind; installed by that name
     year = datetime.date.today().year
     assert sorted(p.name for p in publish.iterdir()) == [f"dev_Tray_{year}.1.2.exe"]
@@ -461,9 +471,15 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     # first, so a step that makes nothing fails
     vm["scripts"]["C:\\tools\\make.exe"] = {"output": "nothing made"}
     fake_vbox(vms=[vm, *fake_vbox()["vms"][1:]])
+    # a production build takes pycombridge's production build: none yet
+    data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
+                                                     json={"test": False})).json()["job"])
+    assert data["status"] == "failed" and "no successful production build of pycombridge" in data["error"], data
+    bridge_built(client.settings.builds_dir, tmp_path / "bridge", "production")
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
                                                      json={"test": False})).json()["job"])
     assert data["status"] == "failed" and "made no result (*.exe)" in data["error"], data
+    assert (inputs / "bridge" / "prod_PyComBridge.exe").is_file() and not (inputs / "bridge" / "dev_PyComBridge.exe").exists()
     assert data["result"]["sources"]["api"]["branch"] == "2026" and data["result"]["kind"] == "production"
     assert "merged" not in data["result"]["sources"]["api"]
     assert any("api: no branch 2026_candidate (skipped)" in line for line in data["lines"])
@@ -481,8 +497,9 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     # every build kept with its version, failed ones too: never the same number twice
     history = (await client.get("/api/builds/api-tray/history", headers=auth())).json()["builds"]
     assert [(h["version"], h["kind"], h["status"]) for h in history] == [
-        (f"{year}.1.4", "develop", "failed"), (f"{year}.1.3", "production", "failed"),
-        (f"{year}.1.2", "develop", "success"), (f"{year}.1.1", "develop", "failed")]
+        (f"{year}.1.5", "develop", "failed"), (f"{year}.1.4", "production", "failed"),
+        (f"{year}.1.3", "production", "failed"), (f"{year}.1.2", "develop", "success"),
+        (f"{year}.1.1", "develop", "failed")]
     first = history[-2]
     assert first["machine"] == "builder" and first["sources"]["api"]["branch"] == "dev_2026"
     made = publish / f"dev_Tray_{year}.1.2.exe"
@@ -491,15 +508,15 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
                                "sha256": hashlib.sha256(made.read_bytes()).hexdigest()}]
     assert first["published"] == [str(made)] and "made no result" in history[1]["error"]
     # each phase of a build kept with its time; the next build on that machine expects it
-    assert [p["id"] for p in first["phases"]] == ["sources", "machine", "venv", "step1", "publish", "upload", "install"]
-    assert all(p["seconds"] >= 0 for p in first["phases"]) and first["phases"][3]["label"] == "compile"
+    assert [p["id"] for p in first["phases"]] == ["inputs", "sources", "machine", "venv", "step1", "publish", "upload", "install"]
+    assert all(p["seconds"] >= 0 for p in first["phases"]) and first["phases"][4]["label"] == "compile"
     assert "no successful build on builder yet" in "\n".join(
         (await client.get(f"/api/jobs/{first['job']}", headers=auth())).json()["lines"])
     third = (await client.get(f"/api/jobs/{history[0]['job']}", headers=auth())).json()
     assert "--- expected on builder: about" in "\n".join(third["lines"])
-    assert [s.get("expected") is not None for s in third["result"]["progress"]["steps"]] == [True] * 7
+    assert [s.get("expected") is not None for s in third["result"]["progress"]["steps"]] == [True] * 8
     page = (await client.get("/jobs", headers=auth())).text
-    assert f"Versions: last {year}.1.4" in page and f">{year}.1.2</a>" in page
+    assert f"Versions: last {year}.1.5" in page and f">{year}.1.2</a>" in page
     # a recipe of its own is numbered here: a version given is refused
     resp = await client.post("/api/builds/api-tray/run", headers=auth(), json={"version": f"{year}.1.9"})
     assert resp.status_code == 400 and "numbers its own builds" in resp.json()["error"]
@@ -549,7 +566,8 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
               "repositories": {"api": {"url": "https://git.example.com/api.git", "branch": "2026",
                                        "dev_branches": ["dev_2026"]}},
               "steps": [{"script": "C:\\tools\\make.exe", "args": ["{output}\\app-setup.exe"]}],
-              "results": "*.exe", "publish": str(publish)}
+              "results": "*.exe", "publish": str(publish), "inputs": {"bridge": "pycombridge"}}
+    bridge_built(here_settings.builds_dir, tmp_path / "bridge")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(there_app)),
                                  base_url="http://there.test") as there, \
             httpx.AsyncClient(transport=httpx.ASGITransport(app=BasicAsSession(here_app)),
@@ -608,6 +626,13 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
             "git.example.com"].token == "t2"
         assert "  office: " in log and "--- step 1" in log and "t2" not in log
         assert data["result"]["machine"] == "office:builder" and data["result"]["results"] == ["app-setup.exe"]
+        # the input sent there, in its inputs folder; only that link sends them
+        there_inputs = there_settings.builds_dir / "vm" / "api-tray" / "inputs"
+        assert (there_inputs / "bridge" / "dev_PyComBridge.exe").read_text() == "the bridge\n"
+        assert "--- input bridge: dev_PyComBridge.exe to office" in log
+        assert "inputs" not in kept
+        resp = await there.post("/api/builds/api-tray/inputs/clear", headers=t)
+        assert resp.status_code == 400 and "Only the linked OmniaCLI" in resp.json()["error"]
         # tagged there, by the OmniaCLI that fetched the sources, with the
         # name made here (no product: the recipe's name)
         tag = f"dev_api-tray_{datetime.date.today().year}.1.1"
@@ -630,7 +655,7 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
         # the phases there followed here, then the download and the publish here
         # (a phase there shorter than a look at it is not seen here)
         ids = [p["id"] for p in mine[0]["phases"]]
-        assert ids[-2:] == ["download", "publish"] and set(ids) <= {"sources", "machine", "step1", "download",
+        assert ids[-2:] == ["download", "publish"] and set(ids) <= {"inputs", "sources", "machine", "step1", "download",
                                                                     "publish"}
         assert data["result"]["progress"]["steps"][-2]["where"] == "office → here"
         assert mine[0]["files"][0]["name"] == "app-setup.exe" and mine[0]["remote"]["job"] == there_job
@@ -658,6 +683,22 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
         # a result there is reached by its name only
         bad = await there.get("/api/builds/api-tray/results/..%2Fsources", headers=t)
         assert bad.status_code == 404
+
+
+def bridge_built(builds_dir, publish, kind="develop"):
+    """A build of the recipe pycombridge in its history, of that kind, with
+    <dev|prod>_PyComBridge.exe published: its version."""
+    from omniacli import buildhistory, buildsources
+    publish.mkdir(parents=True, exist_ok=True)
+    made = publish.parent / "bridge-made" / "PyComBridge-1.1.20-x64.exe"
+    made.parent.mkdir(parents=True, exist_ok=True)
+    made.write_text("the bridge\n")
+    name = f"{buildsources.TAG_PREFIX[kind]}_PyComBridge.exe"
+    (publish / name).write_text("the bridge\n")
+    version = buildhistory.start(builds_dir, "pycombridge", "job", kind)
+    buildhistory.finish(builds_dir, "pycombridge", version, "success", {"published": [str(publish / name)]},
+                        files=[made])
+    return version
 
 
 def builds_linked(recipe):

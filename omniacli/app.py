@@ -10,6 +10,7 @@ import dataclasses
 import datetime
 import fnmatch
 import functools
+import hashlib
 import hmac
 import importlib.metadata
 import importlib.util
@@ -40,7 +41,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
-from . import (backupchoices, buildhistory, builds, buildlinks, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
+from . import (backupchoices, buildhistory, buildinputs, builds, buildlinks, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
                sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, sharefiles, sharesync,
                uploads, workspacehelper, workspaceops)
 from .accesslog import AccessLog
@@ -5433,6 +5434,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 upload_to = uploads.resolve(found, recipe.upload[kind])
             except uploads.UploadError as exc:
                 raise JobFailed(f"the upload of a {kind} build: {exc}") from None
+        # the builds of other recipes it takes, checked before anything is built
+        resolved = await asyncio.to_thread(buildinputs.resolve, settings.builds_dir, recipe, kind)
+        if resolved:
+            job.result = {**(job.result or {}), "inputs": resolved}
+            for given in resolved:
+                job.log(f"--- input {given['name']}: {given['recipe']} {given['version']} ({given['kind']}): "
+                        + ", ".join(f["name"] for f in given["files"]))
         if "before_build" in build.host_actions:
             await run_host_program(job, build.host_actions["before_build"], "before_build", env)
         job.log(f"--- {kind} build")
@@ -5442,11 +5450,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                         "" if vm is not None else remote[0].link, recipe.upload.get(kind, ""))
         if vm is not None:
             try:
+                if not build.kept_by:
+                    # a linked OmniaCLI's recipe has its inputs from it (build_input_file)
+                    if resolved:
+                        buildhistory.enter(progress, "inputs")
+                    await asyncio.to_thread(buildinputs.copy_in, settings.builds_dir, build.name, resolved)
                 await build_recipe_here(job, build, vm, kind, version, progress)
             finally:
                 release_build_machine(job, vm)
         else:
-            await build_recipe_there(job, build, remote[0], kind, version, progress, tag)
+            await build_recipe_there(job, build, remote[0], kind, version, progress, tag, resolved)
         if recipe.publish:
             buildhistory.enter(progress, "publish")
         output = buildsources.work_dir(settings.builds_dir, build.name) / "output"
@@ -5550,7 +5563,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                   buildhistory.ENV: version})
 
     async def build_recipe_there(job: Job, build: "builds.Build", ref, kind: str, version: str,
-                                 progress: dict, tag: str) -> None:
+                                 progress: dict, tag: str, resolved: list[dict] | None = None) -> None:
         """The recipe built by the linked OmniaCLI of ref on its machine: the
         recipe (and the credentials that changed) sent first, the build
         run there as its job with this build's version, followed here line by line (stopped there
@@ -5564,6 +5577,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log(note)
         client, headers = link_clients.client(link), link_headers(link, user, "admin")
         name = quote(build.name, safe="")
+        if resolved:
+            buildhistory.enter(progress, "inputs")
+            await send_inputs(job, client, link, headers, build.name, resolved)
         try:
             resp = await client.post(f"/api/builds/{name}/run", json={"kind": kind, "version": version, "tag": tag},
                                      headers=headers)
@@ -5603,6 +5619,35 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         output = (await asyncio.to_thread(buildsources.clean_folders, settings.builds_dir, build.name)) / "output"
         for file in there.get("results") or []:
             await download_result(job, client, link, headers, build.name, str(file), output)
+
+    async def send_inputs(job: Job, client, link, headers: dict, build: str, resolved: list[dict]) -> None:
+        """The inputs of the build to the linked OmniaCLI that builds it:
+        its inputs folder emptied there, then each file sent with its
+        sha256, which it checks."""
+        name = quote(build, safe="")
+        try:
+            resp = await client.post(f"/api/builds/{name}/inputs/clear", headers=headers)
+            if resp.status_code == 404 and "No build" not in resp.text:
+                raise JobFailed(f"{link.name} takes no inputs of a build: update OmniaCLI there")
+            if resp.status_code != 200:
+                raise linkcopy.refused(link, resp, f"the inputs of {build}", needs="admin")
+            for given in resolved:
+                for file in given["files"]:
+                    job.log(f"--- input {given['name']}: {file['name']} to {link.name} ({file['size'] >> 10} KiB)")
+
+                    async def chunks(path=file["path"]):
+                        with open(path, "rb") as fh:
+                            while block := await asyncio.to_thread(fh.read, 1 << 20):
+                                yield block
+
+                    resp = await client.post(
+                        f"/api/builds/{name}/inputs/{quote(given['name'], safe='')}/{quote(file['name'], safe='')}",
+                        params={"sha256": file["sha256"]}, content=chunks(),
+                        headers={**headers, "Content-Type": "application/octet-stream"})
+                    if resp.status_code != 200:
+                        raise linkcopy.refused(link, resp, f"the input {given['name']}/{file['name']}", needs="admin")
+        except httpx.HTTPError as exc:
+            raise JobFailed(f"{link.name}: {describe_error(exc)} while sending the inputs") from exc
 
     async def download_result(job: Job, client, link, headers: dict, build: str, file: str, output: Path) -> None:
         """A result of the build there into output, through a .part file."""
@@ -5845,6 +5890,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     uploads.resolve(destinations, target)
                 except uploads.UploadError as exc:
                     problems.append(f"{name}: upload of a {kind} build: {exc}")
+            for given in (build.recipe.inputs if build.recipe is not None else ()):
+                other = defined.get(given.recipe)
+                if other is None or other.recipe is None:
+                    problems.append(f"{name}: input {given.name}: no recipe {given.recipe}")
+                elif not other.recipe.publish:
+                    problems.append(f"{name}: input {given.name}: the recipe {given.recipe} publishes nothing")
         problems += [f"{name}: {p}" for name, build in defined.items() for p in sync_problems(build)]
         out = []
         for name, build in sorted(defined.items(), key=lambda kv: kv[0].lower()):
@@ -6114,6 +6165,61 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             except OSError as exc:
                 return refuse(f"Cannot write {settings.builds_file}: {exc}", 500)
         return {"ok": True, "changed": True}
+
+    def build_kept_for(name: str, me: Principal):
+        """The recipe a linked OmniaCLI keeps here (it sends its inputs),
+        or the refusal."""
+        if me.kind != "link":
+            return None, refuse("Only the linked OmniaCLI that keeps a recipe sends its inputs")
+        build = defined_builds().get(name)
+        if build is None or build.kept_by != me.name:
+            return None, refuse(f"No build {name} kept by {me.name}", status.HTTP_404_NOT_FOUND)
+        if jobs.is_busy(build.key):
+            return None, refuse(f"The build {name} is running here", status.HTTP_409_CONFLICT)
+        return build, None
+
+    @app.post("/api/builds/{name}/inputs/clear")
+    async def build_inputs_clear(name: str, me: Principal = Depends(admin)):
+        """The inputs folder of a linked OmniaCLI's recipe made again empty,
+        before it sends them (send_inputs)."""
+        build, refused = build_kept_for(name, me)
+        if refused is not None:
+            return refused
+        await asyncio.to_thread(buildinputs.clear, settings.builds_dir, build.name)
+        return {"ok": True}
+
+    @app.post("/api/builds/{name}/inputs/{given}/{file}")
+    async def build_input_file(request: Request, name: str, given: str, file: str, sha256: str = "",
+                               me: Principal = Depends(admin)):
+        """A file of an input of a linked OmniaCLI's recipe (the raw body),
+        checked against its sha256, then put in {inputs}\\<given> (a .zip
+        unpacked there: buildinputs.place)."""
+        build, refused = build_kept_for(name, me)
+        if refused is not None:
+            return refused
+        if not builds.REPOSITORY_NAME.fullmatch(given) or not buildinputs.FILE_NAME.fullmatch(file) \
+                or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            return refuse("An input's name, a file name and its sha256 are needed")
+        root = buildinputs.folder(settings.builds_dir, build.name)
+        root.mkdir(parents=True, exist_ok=True)
+        part = root / f".{given}.{file}.part"
+        digest = hashlib.sha256()
+        try:
+            with open(part, "wb") as fh:
+                async for chunk in request.stream():
+                    digest.update(chunk)
+                    await asyncio.to_thread(fh.write, chunk)
+        except ClientDisconnect:
+            part.unlink(missing_ok=True)
+            return refuse(f"{file}: the transfer was interrupted")
+        if digest.hexdigest() != sha256:
+            part.unlink(missing_ok=True)
+            return refuse(f"{file}: its sha256 is {digest.hexdigest()}, not {sha256}")
+        try:
+            await asyncio.to_thread(buildinputs.place, root / given, file, part)
+        except JobFailed as exc:
+            return refuse(str(exc))
+        return {"ok": True}
 
     @app.get("/api/builds/{name}/results/{file}", dependencies=[Depends(admin)])
     async def build_result_file(name: str, file: str):

@@ -38,11 +38,18 @@ A build is made in one of two ways:
     libraries come from;
   - tools: what the build needs that is not in git (runtimes, SDKs): paths
     in this OmniaCLI's tools folder;
+  - inputs: the results of other recipes of this OmniaCLI it builds with
+    (the installer of PyComBridge inside the add-in's), each by name: the
+    files the last successful build of the same stage of that recipe
+    published (or of the version given), checked against its history, in
+    {inputs}\\<name>, a .zip unpacked there; sent to the linked OmniaCLI
+    that builds it;
   - services: servers of this OmniaCLI that must run while it builds
     (an Odoo the program connects to);
   - steps: the programs run in the machine, in order, each a path there
-    with its arguments; {sources}, {work}, {output}, {tools}, {venv} and
-    {python} (the recipe's virtualenv) become their paths in the machine;
+    with its arguments; {sources}, {work}, {output}, {tools}, {inputs},
+    {venv} and {python} (the recipe's virtualenv) become their paths in the
+    machine;
   - env: variables added to the environment of every step, with the same
     {places} in their values;
   - results: which files of {output} it made (*.exe);
@@ -124,7 +131,7 @@ BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # the keys of a build made by a script, and of one made by a recipe
 SCRIPT_KEYS = ("script", "sync", "output")
 RECIPE_KEYS = ("repositories", "venv", "tools", "services", "env", "steps", "results", "publish", "product",
-               "names", "upload")
+               "names", "upload", "inputs")
 # the kinds of a recipe's build (buildsources.py: which commit), and the
 # name each gives a result in publish when the recipe names its product
 KINDS = ("develop", "test", "production")
@@ -134,6 +141,8 @@ NAMES = {"develop": "dev_{product}_{version}{ext}", "test": "test_{product}_{ver
          "production": "{product}{ext}"}
 NAME_PLACES = ("product", "version", "ext")
 PRODUCT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# the version a recipe's input may be fixed at (buildhistory.py)
+INPUT_VERSION = re.compile(r"\d{4}\.1\.\d{1,5}")
 # where a kind's results are uploaded (uploads.py): <destination>:<channel>
 UPLOAD_TARGET = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,31}")
 # extensions of two parts, kept whole in {ext}
@@ -142,7 +151,7 @@ KEYS = ("label", "build_on", "install_on", "install", "actions", "kept_by", *SCR
 # what of a recipe goes to a linked OmniaCLI that builds it (linked_recipe)
 LINKED_KEYS = ("label", "repositories", "venv", "tools", "services", "env", "steps", "results")
 # what a step's script and arguments may name: its paths in the machine
-PLACES = ("sources", "work", "output", "tools", "venv", "python")
+PLACES = ("sources", "work", "output", "tools", "inputs", "venv", "python")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 PLACE = re.compile(r"\{([a-z_]+)\}")
 STEP_NAME = "step"
@@ -291,6 +300,20 @@ class Venv:
 
 
 @dataclass
+class Input:
+    """What a recipe takes from another recipe of this OmniaCLI: the files
+    its last successful build of the same stage published (a version
+    given: that build), in {inputs}\\<name> (a .zip unpacked there)."""
+
+    name: str
+    recipe: str
+    version: str = ""
+
+    def to_dict(self) -> dict:
+        return {"recipe": self.recipe, **({"version": self.version} if self.version else {})}
+
+
+@dataclass
 class Recipe:
     """Everything a build needs, so that any OmniaCLI can run it."""
 
@@ -313,6 +336,8 @@ class Recipe:
     names: dict[str, str] = field(default_factory=dict)
     # by kind of build: <destination>:<channel> its published results go to
     upload: dict[str, str] = field(default_factory=dict)
+    # the published results of other recipes it builds with
+    inputs: list[Input] = field(default_factory=list)
 
     def published_name(self, kind: str, version: str, made: str) -> str:
         """The name in publish of the result made, in a build of kind."""
@@ -590,7 +615,36 @@ def parse_recipe(data: dict, where: str) -> Recipe:
         raise ConfigError(f"{where}: upload sends the results published: publish is needed")
     return Recipe(repositories=repositories, steps=steps, venv=venv, tools=list(dict.fromkeys(tools)),
                   services=list(dict.fromkeys(services)), results=results, publish=publish, env=env,
-                  product=product, names=names, upload=upload)
+                  product=product, names=names, upload=upload, inputs=parse_inputs(data.get("inputs"), where))
+
+
+def parse_inputs(value, where: str) -> list[Input]:
+    """inputs: {name: {recipe, version}} (or {name: recipe})."""
+    where = f"{where}, inputs"
+    if value in (None, "", {}):
+        return []
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: a mapping of inputs by name {{recipe, version}} is needed")
+    found = []
+    for name, data in value.items():
+        name, here = str(name), f"{where}, {name}"
+        if not REPOSITORY_NAME.fullmatch(name):
+            raise ConfigError(f"{here}: an input's name is letters, digits and . _ - , at most 64")
+        if isinstance(data, str):
+            data = {"recipe": data}
+        if not isinstance(data, dict):
+            raise ConfigError(f"{here}: a mapping {{recipe, version}} is needed")
+        unknown = set(data) - {"recipe", "version"}
+        if unknown:
+            raise ConfigError(f"{here}: no key {', '.join(sorted(unknown))}")
+        recipe = str(data.get("recipe") or "").strip()
+        if not BUILD_NAME.fullmatch(recipe):
+            raise ConfigError(f"{here}: recipe is the name of a recipe of this OmniaCLI")
+        version = str(data.get("version") or "").strip()
+        if version and not INPUT_VERSION.fullmatch(version):
+            raise ConfigError(f"{here}: version is <year>.1.<n>, or left out for the last build")
+        found.append(Input(name=name, recipe=recipe, version=version))
+    return found
 
 
 def parse_build(name: str, data) -> Build:
@@ -610,6 +664,8 @@ def parse_build(name: str, data) -> Build:
     script, recipe = None, None
     if recipe_keys:
         recipe = parse_recipe(data, where)
+        if any(i.recipe == name for i in recipe.inputs):
+            raise ConfigError(f"{where}, inputs: a recipe does not take its own results")
     elif data.get("script") in (None, ""):
         raise ConfigError(f"{where}: no script, and no recipe (repositories and steps)")
     else:
@@ -707,6 +763,8 @@ def to_dict(build: Build) -> dict:
             out["names"] = dict(recipe.names)
         if recipe.upload:
             out["upload"] = dict(recipe.upload)
+        if recipe.inputs:
+            out["inputs"] = {i.name: i.to_dict() for i in recipe.inputs}
     if build.output:
         out["output"] = build.output
     if build.install is not None:

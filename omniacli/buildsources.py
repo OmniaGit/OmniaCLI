@@ -114,9 +114,10 @@ def venv_dir(build: str) -> str:
 
 
 def places(build: str, letter: str) -> dict[str, str]:
-    """{sources}, {work}, {output}, {tools} and {python} in a Windows build machine."""
+    """{sources}, {work}, {output}, {tools}, {inputs} and {python} in a Windows build machine."""
     root = f"{letter}:\\{build}"
     return {"sources": f"{root}\\sources", "work": f"{root}\\work", "output": f"{root}\\output",
+            "inputs": f"{root}\\inputs",
             "tools": f"{letter}:\\tools", "venv": venv_dir(build),
             "python": f"{venv_dir(build)}\\Scripts\\python.exe"}
 

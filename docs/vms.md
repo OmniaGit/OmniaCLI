@@ -596,6 +596,8 @@ api-tray:
     python: 'C:\Python312\python.exe' # the base interpreter in the machine
     requirements: [api/requirements_client.txt]   # files of the sources
   tools: [vc_runtime/14.44]           # folders of the tools folder (not in git)
+  inputs:                             # results of other recipes of this OmniaCLI
+    bridge: {recipe: pycombridge}     # in {inputs}\bridge; version: 2026.1.3 fixes it
   services: [plm-build]               # servers running while it builds
   env:                                # variables of every step's environment
     API_VENV: '{venv}'                # the same {places} as the steps
@@ -639,6 +641,22 @@ api-tray:
   - The link's token needs the admin role there.
 - `install_on` and `install` work as for a script; the installers are
   the results copied to `publish`, so `install_on` needs `publish`.
+- **The inputs** (`inputs`, before the sources): what a recipe takes from
+  the builds of other recipes of this OmniaCLI, as the add-in's installer
+  carries PyComBridge's. For each input the last successful build of the
+  **same stage** (develop, test, production) of the recipe it names, read
+  from that recipe's history, or the build of the `version` given, whatever
+  its stage; none fails the build before anything is built ("build it
+  first"). The files that build published are checked against the sha256
+  its history keeps (a file gone or changed since fails it), then copied
+  to `<builds_dir>/vm/<build>/inputs/<name>`, `{inputs}\<name>` in the
+  machine, made again at each build; a `.zip` is unpacked there instead
+  (a program made of a folder is published as a .zip), refused when a
+  file of it would land outside the folder or is a link. A recipe built
+  by a linked OmniaCLI gets them over the link before its run, each file
+  with its sha256, checked there. Which build of each input a build took
+  is in its result and its history (`inputs`); the Jobs page names an
+  input whose recipe is missing or publishes nothing.
 - **The sources** (first part of a run; alone: `POST
   /api/builds/<name>/sources` with `{"kind": "develop"}`, a job): OmniaCLI keeps one clone of each repository
   (`git clone --mirror`, in `<builds_dir>/git/<host>/<path>.git`, shared
