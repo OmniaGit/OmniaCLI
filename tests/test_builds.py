@@ -157,6 +157,15 @@ def test_a_recipe_is_read_and_written_back(tmp_path):
     r = b.recipe
     assert [x.name for x in r.repositories] == ["api", "OdooQtUi"]
     assert r.repositories[0].dev_branches == ["dev_2026"] and r.repositories[1].dev_branches == []
+    # the test branch: <branch>_candidate unless named
+    assert r.repositories[0].candidate == "2026_candidate" and "candidate_branch" not in r.repositories[0].to_dict()
+    named = builds.parse_repositories({"api": {"url": "https://h/a.git", "branch": "2026",
+                                               "candidate_branch": "rc_2026"}}, "t")[0]
+    assert named.candidate == "rc_2026" and named.to_dict()["candidate_branch"] == "rc_2026"
+    # naming the default keeps nothing
+    same = builds.parse_repositories({"api": {"url": "https://h/a.git", "branch": "2026",
+                                              "candidate_branch": "2026_candidate"}}, "t")[0]
+    assert same.candidate == "2026_candidate" and "candidate_branch" not in same.to_dict()
     assert r.venv.requirements == ["api/requirements_client.txt"]
     assert r.steps[0].args[1] == "{sources}\\api\\Setup\\build_tray.bat" and r.steps[0].timeout == 7200
     assert r.steps[1].script == "{python}" and r.results == "*.exe"
@@ -195,6 +204,12 @@ def test_places_are_filled():
     ({"repositories": {"api": {"url": "git@h:a.git", "branch": "x"}}}, "https://"),
     ({"repositories": {"api": {"url": "https://h/a.git", "branch": ""}}}, "not a branch name"),
     ({"repositories": {"api": {"url": "https://h/a.git", "branch": "x", "dev_branches": ["x"]}}}, "branch named twice"),
+    ({"repositories": {"api": {"url": "https://h/a.git", "branch": "x", "dev_branches": ["x_candidate"]}}},
+     "test x_candidate, develop x_candidate"),
+    ({"repositories": {"api": {"url": "https://h/a.git", "branch": "x", "candidate_branch": "x"}}},
+     "branch named twice"),
+    ({"repositories": {"api": {"url": "https://h/a.git", "branch": "x", "candidate_branch": "a..b"}}},
+     "not a branch name"),
     ({"repositories": {"api": {"url": "https://h/a.git", "branch": "x", "tag": "y"}}}, "no key tag"),
     ({"venv": {"python": ""}}, "no python"),
     ({"venv": {"python": "py", "requirements": ["other/req.txt"]}}, "not in a repository of the recipe"),

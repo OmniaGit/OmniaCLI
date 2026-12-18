@@ -39,8 +39,8 @@
       <p>What the build needs, and what runs in the machine. The machine keeps nothing: the sources, the work folder and the output are folders of the OmniaCLI that runs it.</p>
       <div class="form-grid">
         <label for="bw-repos">Repositories</label>
-        <div><textarea id="bw-repos" class="mono" rows="3" placeholder="api https://git.example.com/api.git 2026 matteo_dev_2026"></textarea>
-          <span class="muted">one per line: name, https address, branch, then the development branches (develop: the newest is built; test and production: merged into the branch first)</span></div>
+        <div><textarea id="bw-repos" class="mono" rows="3" placeholder="api https://git.example.com/api.git 2026 2026_dev_matteo"></textarea>
+          <span class="muted">one per line: name, https address, branch (production), candidate=&lt;branch&gt; when the test branch is not &lt;branch&gt;_candidate, then the development branches (develop: the newest is built; test: merged into the candidate branch first; production: the candidate branch merged into the branch first)</span></div>
         <label for="bw-venv-python">Python virtualenv</label>
         <div><input type="text" id="bw-venv-python" class="mono" placeholder="C:\Python312\python.exe">
           <span class="muted">the base interpreter in the machine; empty: no virtualenv</span></div>
@@ -249,7 +249,8 @@
     $("bw-sync").value = (values.sync || []).join(", ");
     dialog.querySelector(`input[name="bw-made"][value="${values.script ? "script" : "recipe"}"]`).checked = true;
     const repos = values.repositories || {};
-    $("bw-repos").value = Object.entries(repos).map(([n, r]) => [n, r.url, r.branch, ...(r.dev_branches || [])].join(" ")).join("\n");
+    $("bw-repos").value = Object.entries(repos).map(([n, r]) => [n, r.url, r.branch,
+      ...(r.candidate_branch ? ["candidate=" + r.candidate_branch] : []), ...(r.dev_branches || [])].join(" ")).join("\n");
     $("bw-venv-python").value = (values.venv || {}).python || "";
     $("bw-requirements").value = ((values.venv || {}).requirements || []).join(", ");
     $("bw-tools").value = (values.tools || []).join(", "); $("bw-services").value = (values.services || []).join(", ");
@@ -330,9 +331,12 @@
   function repositories() {
     const out = {};
     for (const line of $("bw-repos").value.split("\n").map((l) => l.trim()).filter(Boolean)) {
-      const [name, url, branch, ...dev] = line.split(/\s+/);
+      const [name, url, branch, ...rest] = line.split(/\s+/);
       if (!branch) return null;
-      out[name] = {url, branch, ...(dev.length ? {dev_branches: dev} : {})};
+      const candidate = rest.filter((w) => w.startsWith("candidate=")).map((w) => w.slice(10));
+      const dev = rest.filter((w) => !w.startsWith("candidate="));
+      out[name] = {url, branch, ...(candidate.length ? {candidate_branch: candidate[0]} : {}),
+                   ...(dev.length ? {dev_branches: dev} : {})};
     }
     return Object.keys(out).length ? out : null;
   }
@@ -472,7 +476,8 @@
       const kind = button.dataset.buildRun || "develop";
       const upload = (JSON.parse(row.dataset.values).upload || {})[kind];
       const what = [];
-      if (kind === "test" || kind === "production") what.push("merges the development branches into each repository's branch and pushes it, then builds from it");
+      if (kind === "test") what.push("merges the development branches into each repository's candidate branch and pushes it, then builds from it");
+      if (kind === "production") what.push("merges each repository's candidate branch into its branch and pushes it, then builds from it");
       if (upload) what.push(`uploads its results to ${upload}`);
       if (what.length && !confirm(`A ${kind} build ${what.join(", and ")}. Go on?`)) return;
       ev.target.disabled = true;

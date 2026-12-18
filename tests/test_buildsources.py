@@ -55,7 +55,7 @@ def a_job():
     return Job(id="t", title="t", instances=[], source="test")
 
 
-async def test_develop_takes_the_newest_and_merges_nothing(tmp_path, monkeypatch):
+async def test_develop_takes_the_development_branch_and_merges_nothing(tmp_path, monkeypatch):
     base = remotes(tmp_path, monkeypatch)
     builds_dir = tmp_path / "builds"
     build = recipe()
@@ -63,30 +63,54 @@ async def test_develop_takes_the_newest_and_merges_nothing(tmp_path, monkeypatch
     sources = builds_dir / "vm" / "api-tray" / "sources"
     (sources / "api").mkdir(parents=True)
 
-    # the newest of 2026 and dev_2026; gone_2026 does not exist
+    # dev_2026; gone_2026 does not exist; tools names no development branch
     (sources / "api" / "left.txt").write_text("from before")
     job = a_job()
     found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), kind="develop")
     assert found["api"]["branch"] == "dev_2026" and found["tools"]["branch"] == "main"
+    assert any("tools: main " in line and "(it names no development branch)" in line for line in job.lines)
     assert not (sources / "api" / ".git").exists()
     assert (builds_dir / "git" / "git.example.com" / "api.git" / "HEAD").is_file()
     # nothing merged nor pushed
     assert sh("git", "-C", str(base / "api.git"), "rev-parse", "2026") == api_2026
+    assert sh("git", "-C", str(base / "api.git"), "branch", "--list", "2026_candidate") == ""
     assert "merged" not in found["api"]
     assert (sources / "api" / "README").read_text() == "api dev\n"
     assert (sources / "api" / "sub" / "new.py").is_file() and not (sources / "api" / "left.txt").exists()
     assert any("no branch gone_2026 (skipped)" in line for line in job.lines)
 
-    # a new commit on 2026 makes it the newest; the clone is fetched, not made again
+    # a newer commit on 2026 changes nothing: develop builds the development
+    # branch; the clone is fetched, not made again
     seed = base / "api_seed"
     sh("git", "checkout", "-q", "2026", cwd=seed)
     time.sleep(1.1)
-    newer = commit(seed, "README", "api fix\n", "a fix")
+    commit(seed, "README", "api fix\n", "a fix")
     sh("git", "push", "-q", "origin", "HEAD:2026", cwd=seed)
     job = a_job()
     found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), kind="develop")
-    assert found["api"] == {"branch": "2026", "commit": newer}
+    assert found["api"] == {"branch": "dev_2026", "commit": sh("git", "-C", str(base / "api.git"), "rev-parse",
+                                                                "dev_2026")}
     assert any(" fetch --prune origin" in line for line in job.lines)
+
+    # several development branches: the newest
+    sh("git", "checkout", "-q", "-b", "other_dev", cwd=seed)
+    time.sleep(1.1)
+    newer = commit(seed, "other.txt", "other\n", "other work")
+    sh("git", "push", "-q", "origin", "HEAD:other_dev", cwd=seed)
+    two = recipe(repositories={"api": {"url": "https://git.example.com/api.git", "branch": "2026",
+                                       "dev_branches": ["dev_2026", "other_dev"]}})
+    found = await buildsources.prepare(a_job(), two.recipe, build.name, builds_dir, (), kind="develop")
+    assert found["api"] == {"branch": "other_dev", "commit": newer}
+
+    # no development branch there: the candidate branch, else the branch
+    none = recipe(repositories={"api": {"url": "https://git.example.com/api.git", "branch": "2026",
+                                        "dev_branches": ["gone_2026"]}})
+    job = a_job()
+    found = await buildsources.prepare(job, none.recipe, build.name, builds_dir, (), kind="develop")
+    assert found["api"]["branch"] == "2026" and any("(no development branch)" in line for line in job.lines)
+    sh("git", "-C", str(base / "api.git"), "branch", "2026_candidate", "dev_2026")
+    found = await buildsources.prepare(a_job(), none.recipe, build.name, builds_dir, (), kind="develop")
+    assert found["api"]["branch"] == "2026_candidate"
 
     # a repository taken off the recipe leaves the sources
     smaller = builds.parse_build("api-tray", {**builds.to_dict(build), "repositories": {
@@ -95,7 +119,7 @@ async def test_develop_takes_the_newest_and_merges_nothing(tmp_path, monkeypatch
     assert sorted(p.name for p in sources.iterdir()) == ["tools"]
 
 
-async def test_test_and_production_merge_into_the_branch_and_push(tmp_path, monkeypatch):
+async def test_test_merges_into_the_candidate_and_production_into_the_branch(tmp_path, monkeypatch):
     base = remotes(tmp_path, monkeypatch)
     builds_dir = tmp_path / "builds"
     build = recipe()
@@ -106,31 +130,54 @@ async def test_test_and_production_merge_into_the_branch_and_push(tmp_path, monk
     sh("git", "checkout", "-q", "2026", cwd=seed)
     commit(seed, "other.txt", "on 2026\n", "a fix on 2026")
     sh("git", "push", "-q", "origin", "HEAD:2026", cwd=seed)
+    on_2026 = sh("git", "-C", str(remote), "rev-parse", "2026")
+
+    # test: 2026_candidate made from 2026, dev_2026 merged into it, pushed
     job = a_job()
     found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), kind="test")
-    pushed = sh("git", "-C", str(remote), "rev-parse", "2026")
-    assert found["api"] == {"branch": "2026", "commit": pushed, "merged": ["dev_2026"]}
-    assert sh("git", "-C", str(remote), "log", "-1", "--format=%an <%ae>|%s", "2026") == \
-        "OmniaCLI <omniacli@localhost>|Merge dev_2026 into 2026"
-    sh("git", "-C", str(remote), "merge-base", "--is-ancestor", dev, "2026")
+    candidate = sh("git", "-C", str(remote), "rev-parse", "2026_candidate")
+    assert found["api"] == {"branch": "2026_candidate", "commit": candidate, "merged": ["dev_2026"]}
+    assert any("api: no branch 2026_candidate yet: made from 2026" in line for line in job.lines)
+    assert sh("git", "-C", str(remote), "log", "-1", "--format=%an <%ae>|%s", "2026_candidate") == \
+        "OmniaCLI <omniacli@localhost>|Merge dev_2026 into 2026_candidate"
+    sh("git", "-C", str(remote), "merge-base", "--is-ancestor", dev, "2026_candidate")
+    sh("git", "-C", str(remote), "merge-base", "--is-ancestor", on_2026, "2026_candidate")
+    assert sh("git", "-C", str(remote), "rev-parse", "2026") == on_2026
     api = builds_dir / "vm" / "api-tray" / "sources" / "api"
     assert (api / "README").read_text() == "api dev\n" and (api / "other.txt").is_file()
     assert (api / "sub" / "new.py").is_file()
     assert any("no branch gone_2026 (skipped)" in line for line in job.lines)
-    assert found["tools"] == {"branch": "main", "commit": sh("git", "-C", str(base / "tools.git"), "rev-parse", "main")}
+    # tools has no development branch: main_candidate made from main, pushed
+    tools = sh("git", "-C", str(base / "tools.git"), "rev-parse", "main")
+    assert found["tools"] == {"branch": "main_candidate", "commit": tools}
+    assert sh("git", "-C", str(base / "tools.git"), "rev-parse", "main_candidate") == tools
     # the worktree is gone; the clone stays bare
     assert not (builds_dir / "merge" / "api-tray" / "api").exists()
     mirror = builds_dir / "git" / "git.example.com" / "api.git"
     assert sh("git", "-C", str(mirror), "worktree", "list").count("\n") == 0
-    assert sh("git", "-C", str(mirror), "rev-parse", "2026") == pushed
+    assert sh("git", "-C", str(mirror), "rev-parse", "2026_candidate") == candidate
 
-    # production with dev_2026 already in 2026: nothing merged, nothing pushed
+    # test again, dev_2026 already there: nothing merged, nothing pushed
+    job = a_job()
+    found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), kind="test")
+    assert found["api"] == {"branch": "2026_candidate", "commit": candidate}
+    assert any("dev_2026 is already in 2026_candidate" in line for line in job.lines)
+    assert not any(" push " in line for line in job.lines)
+
+    # production: 2026_candidate merged into 2026 (a fast-forward), pushed
     job = a_job()
     found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), kind="production")
-    assert found["api"] == {"branch": "2026", "commit": pushed}
-    assert sh("git", "-C", str(remote), "rev-parse", "2026") == pushed
-    assert any("dev_2026 is already in 2026" in line for line in job.lines)
-    assert not any(" push " in line for line in job.lines)
+    assert found["api"] == {"branch": "2026", "commit": candidate, "merged": ["2026_candidate"]}
+    assert sh("git", "-C", str(remote), "rev-parse", "2026") == candidate
+    assert found["tools"] == {"branch": "main", "commit": tools}
+    assert any("2026_candidate merged into 2026" in line for line in job.lines)
+
+    # a candidate branch of its own name
+    named = recipe(repositories={"api": {"url": "https://git.example.com/api.git", "branch": "2026",
+                                         "candidate_branch": "rc_2026", "dev_branches": ["dev_2026"]}})
+    found = await buildsources.prepare(a_job(), named.recipe, build.name, builds_dir, (), kind="test")
+    assert found["api"]["branch"] == "rc_2026"
+    assert sh("git", "-C", str(remote), "rev-parse", "rc_2026") == found["api"]["commit"]
 
 
 async def test_a_conflict_fails_before_anything_is_pushed(tmp_path, monkeypatch):
@@ -146,8 +193,10 @@ async def test_a_conflict_fails_before_anything_is_pushed(tmp_path, monkeypatch)
         await buildsources.prepare(a_job(), recipe().recipe, "api-tray", builds_dir, (), kind="test")
         raise AssertionError("not failed")
     except buildsources.JobFailed as exc:
-        assert "merging dev_2026 into 2026 conflicts (README)" in str(exc) and "nothing was pushed" in str(exc)
+        assert "merging dev_2026 into 2026_candidate conflicts (README)" in str(exc)
+        assert "nothing was pushed" in str(exc)
     assert sh("git", "-C", str(remote), "rev-parse", "2026") == before
+    assert sh("git", "-C", str(remote), "branch", "--list", "2026_candidate") == ""
     assert not (builds_dir / "merge" / "api-tray" / "api").exists()
     try:
         await buildsources.prepare(a_job(), recipe().recipe, "api-tray", builds_dir, (), kind="release")
@@ -160,19 +209,18 @@ async def test_a_push_refused_fails_the_build(tmp_path, monkeypatch):
     base = remotes(tmp_path, monkeypatch)
     builds_dir = tmp_path / "builds"
     remote = base / "api.git"
-    # the remote takes no push: as when 2026 moved there in the meantime
+    # the remote takes no push: as when the branch moved there in the meantime
     hook = remote / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\necho refused by the remote >&2\nexit 1\n")
     hook.chmod(0o755)
-    before = sh("git", "-C", str(remote), "rev-parse", "2026")
     try:
-        await buildsources.prepare(a_job(), recipe().recipe, "api-tray", builds_dir, (), kind="production")
+        await buildsources.prepare(a_job(), recipe().recipe, "api-tray", builds_dir, (), kind="test")
         raise AssertionError("not failed")
     except buildsources.JobFailed as exc:
         assert "git exited" in str(exc)
-    assert sh("git", "-C", str(remote), "rev-parse", "2026") == before
+    assert sh("git", "-C", str(remote), "branch", "--list", "2026_candidate") == ""
     mirror = builds_dir / "git" / "git.example.com" / "api.git"
-    assert sh("git", "-C", str(mirror), "rev-parse", "2026") == before
+    assert sh("git", "-C", str(mirror), "branch", "--list", "2026_candidate") == ""
 
 
 async def test_a_missing_branch_or_repository_fails(tmp_path, monkeypatch):
@@ -284,7 +332,9 @@ async def test_submodules_are_exported_at_their_commits(tmp_path, monkeypatch):
     sh("git", "push", "-q", "origin", "HEAD:2026", cwd=api_seed)
 
     builds_dir = tmp_path / "builds"
-    build = recipe()
+    # api's 2026 is built: no development branch named
+    build = recipe(repositories={"api": {"url": "https://git.example.com/api.git", "branch": "2026"},
+                                 "tools": {"url": "https://git.example.com/tools.git", "branch": "main"}})
     job = a_job()
     found = await buildsources.prepare(job, build.recipe, build.name, builds_dir, (), kind="develop")
     api = builds_dir / "vm" / "api-tray" / "sources" / "api"

@@ -7,14 +7,16 @@ clone of each repository and exports from it what the build compiles.
   <builds_dir>/git/<host>/<path>.git, shared by every recipe that names
   it. Before a build it is fetched, with the builds' git credentials
   (gitcredentials.BUILDS_SCOPE).
-- **The commit**, by the kind of build (KINDS): a develop build takes the
-  newest commit (committer date) of the branch and its development
-  branches, merging nothing; a test and a production build first merge
-  the development branches into the branch, push it, and take it (the
-  build rule of 2026-12-16: "a test build and a production build first
-  merge the dev branches ... into <year>, push it, and build from it").
+- **The commit**, by the stage (KINDS), each with its own branch (the
+  build rule of 2026-12-18): a develop
+  build takes the newest of the development branches (2026_dev_matteo;
+  with none, the candidate branch, then the branch), merging nothing; a
+  test build first merges the development branches into the candidate
+  branch (2026_candidate, made from the branch the first time) and pushes
+  it; a production build first merges the candidate branch into the
+  branch (2026) and pushes it. Each builds what it pushed.
 - **The merge** is made in a worktree of OmniaCLI's own clone (never in a
-  developer's checkout), one development branch after the other: one
+  developer's checkout), one branch after the other: one
   already in the branch changes nothing, a conflict fails the build
   before anything is pushed, naming the files; a merge commit carries
   MERGER as its author. The push is a plain one: a branch that moved
@@ -285,27 +287,38 @@ async def export_tree(job: Job, builds_dir: Path, url: str, path: Path, commit: 
     return found
 
 
-async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path,
-                     options: tuple[str, ...]) -> tuple[str, list[str]]:
-    """repo's development branches merged into its branch and pushed: the
-    branch's commit after it, and the branches that brought something.
-    JobFailed on a conflict (nothing pushed) or a push refused."""
+async def tip(path: Path, branch: str) -> str | None:
+    """The commit of branch in the clone at path; None: no such branch."""
     code, out = await capture(["git", "-C", str(path), "rev-parse", "--verify", "-q",
-                               f"refs/heads/{repo.branch}^{{commit}}"])
-    if code or not out:
-        raise JobFailed(f"{repo.name}: no branch {repo.branch} in {repo.url}")
-    before = out.strip()
-    present = [b for b in repo.dev_branches if await newest(path, [b]) is not None]
-    gone = [b for b in repo.dev_branches if b not in present]
+                               f"refs/heads/{branch}^{{commit}}"])
+    return out.strip() if code == 0 and out.strip() else None
+
+
+async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path, options: tuple[str, ...],
+                     into: str, sources: list[str], start: str | None = None) -> tuple[str, list[str]]:
+    """sources (branches of repo) merged into its branch into and pushed:
+    into's commit after it, and the branches that brought something. An
+    into the repository has not yet is made from the branch start (and
+    pushed, even with nothing merged). JobFailed on a conflict (nothing
+    pushed) or a push refused."""
+    before = await tip(path, into)
+    base = before
+    if before is None:
+        base = await tip(path, start) if start else None
+        if base is None:
+            raise JobFailed(f"{repo.name}: no branch {into} in {repo.url}")
+        job.log(f"{repo.name}: no branch {into} yet: made from {start}")
+    present = [b for b in sources if await tip(path, b) is not None]
+    gone = [b for b in sources if b not in present]
     if gone:
         job.log(f"{repo.name}: no branch {', '.join(gone)} (skipped)")
-    if not present:
+    if not present and before is not None:
         return before, []
     tree = builds_dir / "merge" / build / repo.name
     shutil.rmtree(tree, ignore_errors=True)
     tree.parent.mkdir(parents=True, exist_ok=True)
     await run(job, ["git", "-C", str(path), "worktree", "prune"])
-    await run(job, ["git", "-C", str(path), "worktree", "add", "-q", "--detach", str(tree), before])
+    await run(job, ["git", "-C", str(path), "worktree", "add", "-q", "--detach", str(tree), base])
     # the environment, not -c user.*: a GIT_AUTHOR_* OmniaCLI runs with wins over -c
     who = child_env({**GIT_ENV, "GIT_AUTHOR_NAME": MERGER[0], "GIT_AUTHOR_EMAIL": MERGER[1],
                      "GIT_COMMITTER_NAME": MERGER[0], "GIT_COMMITTER_EMAIL": MERGER[1]})
@@ -315,35 +328,59 @@ async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path,
             code, _ = await capture(["git", "-C", str(tree), "merge-base", "--is-ancestor",
                                      f"refs/heads/{dev}", "HEAD"])
             if code == 0:
-                job.log(f"{repo.name}: {dev} is already in {repo.branch}")
+                job.log(f"{repo.name}: {dev} is already in {into}")
                 continue
             code, out = await capture(["git", "-C", str(tree), "merge", "--no-edit",
-                                       "-m", f"Merge {dev} into {repo.branch}", f"refs/heads/{dev}"], env=who)
+                                       "-m", f"Merge {dev} into {into}", f"refs/heads/{dev}"], env=who)
             if code:
                 _, files = await capture(["git", "-C", str(tree), "diff", "--name-only", "--diff-filter=U"])
                 conflicts = ", ".join(files.split()) or out.strip()[-500:]
-                raise JobFailed(f"{repo.name}: merging {dev} into {repo.branch} conflicts ({conflicts}): "
-                                f"nothing was pushed; merge it by hand, push {repo.branch}, then run the build again")
-            job.log(f"{repo.name}: {dev} merged into {repo.branch}")
+                raise JobFailed(f"{repo.name}: merging {dev} into {into} conflicts ({conflicts}): "
+                                f"nothing was pushed; merge it by hand, push {into}, then run the build again")
+            job.log(f"{repo.name}: {dev} merged into {into}")
             merged.append(dev)
         _, after = await capture(["git", "-C", str(tree), "rev-parse", "HEAD"])
         after = after.strip()
         if after != before:
-            job.log(f"{repo.name}: {repo.branch} pushed")
+            job.log(f"{repo.name}: {into} pushed")
             await run(job, ["git", *options, "-C", str(tree), "push", repo.url,
-                            f"{after}:refs/heads/{repo.branch}"], timeout=FETCH_TIMEOUT, env=child_env(GIT_ENV))
-            await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{repo.branch}", after, before])
+                            f"{after}:refs/heads/{into}"], timeout=FETCH_TIMEOUT, env=child_env(GIT_ENV))
+            # a branch made here has no old value to check
+            await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{into}", after,
+                            *([before] if before else [])])
         return after, merged
     finally:
         shutil.rmtree(tree, ignore_errors=True)
         await capture(["git", "-C", str(path), "worktree", "prune"])
 
 
+async def develop_commit(job: Job, repo, path: Path) -> tuple[str, str]:
+    """(branch, commit) a develop build takes: the newest of the
+    development branches; with none of them in the repository, its
+    candidate branch, then its branch. Nothing merged or pushed."""
+    present = await newest(path, repo.dev_branches) if repo.dev_branches else None
+    gone = [b for b in repo.dev_branches if (present is None or b != present[0]) and await tip(path, b) is None]
+    if gone:
+        job.log(f"{repo.name}: no branch {', '.join(gone)} (skipped)")
+    if present is not None:
+        if len(repo.dev_branches) > 1:
+            job.log(f"{repo.name}: {present[0]} {present[1]} (the newest of {', '.join(repo.dev_branches)})")
+        else:
+            job.log(f"{repo.name}: {present[0]} {present[1]}")
+        return present
+    for branch in (repo.candidate, repo.branch):
+        commit = await tip(path, branch)
+        if commit is not None:
+            why = "no development branch" if repo.dev_branches else "it names no development branch"
+            job.log(f"{repo.name}: {branch} {commit} ({why})")
+            return branch, commit
+    raise JobFailed(f"{repo.name}: no branch {repo.branch} in {repo.url}")
+
+
 async def prepare(job: Job, recipe, build: str, builds_dir: Path, options: tuple[str, ...],
                   kind: str) -> dict[str, dict[str, str]]:
-    """Every repository of the recipe fetched (for a test or production
-    build its development branches merged into its branch and pushed)
-    and exported into the build's sources, its submodules inside:
+    """Every repository of the recipe fetched (merged and pushed by the
+    stage of a test or production build) and exported into the build's sources, its submodules inside:
     {repository: {branch, commit, merged, submodules: {path: {url,
     commit}}}}."""
     if kind not in KINDS:
@@ -355,19 +392,15 @@ async def prepare(job: Job, recipe, build: str, builds_dir: Path, options: tuple
         path = await update_mirror(job, builds_dir, repo.url, options)
         merged: list[str] = []
         if kind == "develop":
-            branches = [repo.branch, *repo.dev_branches]
-            chosen = await newest(path, branches)
-            if chosen is None:
-                raise JobFailed(f"{repo.name}: no branch {repo.branch} in {repo.url}")
-            missing = [b for b in branches if b != chosen[0] and await newest(path, [b]) is None]
-            if missing:
-                job.log(f"{repo.name}: no branch {', '.join(missing)} (skipped)")
-            branch, commit = chosen
-            job.log(f"{repo.name}: {branch} {commit} (the newest of " + ", ".join(branches) + ")")
+            branch, commit = await develop_commit(job, repo, path)
         else:
+            # test: the development branches into candidate (made from
+            # branch the first time); production: candidate into branch
+            into, merging, start = (repo.candidate, repo.dev_branches, repo.branch) if kind == "test" \
+                else (repo.branch, [repo.candidate], None)
             async with _locks.setdefault(path, asyncio.Lock()):
-                commit, merged = await merge_into(job, builds_dir, build, repo, path, options)
-            branch = repo.branch
+                commit, merged = await merge_into(job, builds_dir, build, repo, path, options, into, merging, start)
+            branch = into
             job.log(f"{repo.name}: {branch} {commit}")
         subs = await export_tree(job, builds_dir, repo.url, path, commit, sources / repo.name, options, repo.name)
         found[repo.name] = {"branch": branch, "commit": commit, **({"merged": merged} if merged else {}),

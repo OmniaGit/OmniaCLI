@@ -588,9 +588,10 @@ api-tray:
   repositories:                       # its sources, cloned and pulled by OmniaCLI
     api:                              # the folder of the repository in {sources}
       url: https://git.example.com/api.git    # https, no user or token in it
-      branch: '2026'                  # what test and production builds build
-      dev_branches: [dev_2026]        # develop: the newest of these and branch; test and
-                                      # production: merged into branch first
+      branch: '2026'                  # production: candidate_branch merged into it first
+      candidate_branch: 2026_candidate  # test: dev_branches merged into it first
+                                      # (left out: <branch>_candidate)
+      dev_branches: [2026_dev_matteo] # develop: the newest of these
   venv:                               # Python code: the recipe's own virtualenv
     python: 'C:\Python312\python.exe' # the base interpreter in the machine
     requirements: [api/requirements_client.txt]   # files of the sources
@@ -644,20 +645,23 @@ api-tray:
   by every recipe that names it), fetches it, takes a commit and exports
   its files with `git archive` to `<builds_dir>/vm/<build>/sources/<repository>`,
   with no git history, made again from nothing each time. The commit
-  depends on the **kind of build**:
-  - **develop**: the newest commit of `branch` and `dev_branches`, nothing
-    merged or pushed (a development branch missing is skipped and said);
-  - **test** and **production**: each of `dev_branches` merged into
-    `branch`, then `branch` pushed and built. The merge is made in a
-    worktree of OmniaCLI's own clone, never in a developer's checkout; a
-    branch already in `branch` changes nothing; a conflict fails the job
-    before anything is pushed, naming the files (merge it by hand, push,
-    run again); a push refused (the branch moved there meanwhile) fails it
-    too. Merge commits carry the author `OmniaCLI <omniacli@localhost>`.
-    A recipe built by a linked OmniaCLI is merged and pushed there, with
-    its builds' credentials.
+  depends on the **kind of build**, each with its own branch:
+  - **develop**: the newest of `dev_branches`, nothing merged or pushed (a
+    development branch missing is skipped and said; with none of them,
+    `candidate_branch`, then `branch`);
+  - **test**: each of `dev_branches` merged into `candidate_branch`, then
+    `candidate_branch` pushed and built; a repository without it yet gets
+    it made from `branch`;
+  - **production**: `candidate_branch` merged into `branch`, then `branch`
+    pushed and built.
 
-  The
+  The merge is made in a worktree of OmniaCLI's own clone, never in a
+  developer's checkout; a branch already merged changes nothing; a
+  conflict fails the job before anything is pushed, naming the files
+  (merge it by hand, push, run again); a push refused (the branch moved
+  there meanwhile) fails it too. Merge commits carry the author
+  `OmniaCLI <omniacli@localhost>`. A recipe built by a linked OmniaCLI is
+  merged and pushed there, with its builds' credentials. The
   commit of each repository is in the job's log and result. **Submodules**
   are exported too, each from a clone of its own at the commit the
   repository points to (as `git submodule update`), and those inside

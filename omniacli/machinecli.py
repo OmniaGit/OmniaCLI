@@ -273,9 +273,10 @@ def add_parser(sub) -> None:
                                                 "machines of install_on install it")
     run_build_cmd.add_argument("name")
     run_build_cmd.add_argument("--kind", choices=("develop", "test", "production"), default="develop",
-                               help="a recipe's kind of build: develop (the default) the newest commit of each "
-                                    "repository's branches, nothing merged; test and production the development "
-                                    "branches merged into each repository's branch and pushed, then built from it")
+                               help="a recipe's kind of build: develop (the default) each repository's "
+                                    "development branch, nothing merged; test its candidate branch, the "
+                                    "development branches merged into it and pushed; production its branch, the "
+                                    "candidate branch merged into it and pushed")
     run_build_cmd.add_argument("--production", action="store_true", help="the same as --kind production")
     run_build_cmd.add_argument("--wait", action="store_true",
                                help="print its log as it comes and exit with its result (0 success, 1 failed); "

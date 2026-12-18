@@ -6042,10 +6042,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.post("/api/builds/{name}/sources")
     async def build_sources_run(name: str, payload: dict = Body(default={}), me: Principal = Depends(admin)):
         """A recipe's sources made ready, as a job: its repositories fetched,
-        each one's commit chosen by the kind of build (develop: the newest
-        of its branches; test and production: its branch, the development
-        branches merged into it and pushed) and exported to the build's
-        sources folder."""
+        each one's commit chosen by the kind of build (develop: its
+        development branch; test: its candidate branch, the development
+        branches merged into it and pushed; production: its branch, the
+        candidate branch merged into it and pushed) and exported to the
+        build's sources folder."""
         if me.kind == "build":
             return refuse("A build cannot start a build")
         build = defined_builds().get(name)

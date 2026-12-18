@@ -28,7 +28,9 @@ A build is made in one of two ways:
 - a recipe: everything the build needs, said in the definition, so that
   any OmniaCLI can run it (docs/vms.md, "Recipes"):
   - repositories: the git repositories of its sources, each with its
-    url, its branch and its development branches; this OmniaCLI clones
+    url and a branch for each stage: branch (production, 2026),
+    candidate_branch (test, <branch>_candidate when not named) and its
+    development branches (develop, 2026_dev_matteo); this OmniaCLI clones
     and pulls them with its own git credentials;
   - venv: when the code is Python, the virtualenv of this recipe in the
     machine: the base interpreter there (its full path: no %VARIABLE% is
@@ -85,7 +87,7 @@ They are kept in their own file (builds.yaml, next to the servers):
         OmniaConfigurator3:
           url: https://git.example.com/api.git
           branch: '2026'
-          dev_branches: [matteo_dev_2026]
+          dev_branches: [2026_dev_matteo]
       venv:
         python: 'C:\\Python312\\python.exe'
         requirements: [OmniaConfigurator3/requirements_client.txt]
@@ -126,6 +128,8 @@ RECIPE_KEYS = ("repositories", "venv", "tools", "services", "env", "steps", "res
 # the kinds of a recipe's build (buildsources.py: which commit), and the
 # name each gives a result in publish when the recipe names its product
 KINDS = ("develop", "test", "production")
+# the branch of a test build, after the production one when the recipe names none
+CANDIDATE_SUFFIX = "_candidate"
 NAMES = {"develop": "dev_{product}_{version}{ext}", "test": "test_{product}_{version}{ext}",
          "production": "{product}{ext}"}
 NAME_PLACES = ("product", "version", "ext")
@@ -244,18 +248,27 @@ def parse_install(value, where: str) -> Install:
 
 @dataclass
 class Repository:
-    """A git repository of a recipe's sources: cloned in a folder of its
-    name, built from the newest of dev_branches and branch in a develop
-    build, from branch with dev_branches merged into it (and pushed) in a
-    test or production build (buildsources.py)."""
+    """A git repository of a recipe's sources, cloned in a folder of its
+    name, with a branch for each stage (buildsources.py; the rule of
+    2026-12-18): a develop build takes the newest of dev_branches, a test
+    build candidate with dev_branches merged into it (and pushed), a
+    production build branch with candidate merged into it (and pushed).
+    candidate_branch empty: <branch>_candidate."""
 
     name: str
     url: str
     branch: str
     dev_branches: list[str] = field(default_factory=list)
+    candidate_branch: str = ""
+
+    @property
+    def candidate(self) -> str:
+        return self.candidate_branch or f"{self.branch}{CANDIDATE_SUFFIX}"
 
     def to_dict(self) -> dict:
         out: dict = {"url": self.url, "branch": self.branch}
+        if self.candidate_branch:
+            out["candidate_branch"] = self.candidate_branch
         if self.dev_branches:
             out["dev_branches"] = list(self.dev_branches)
         return out
@@ -432,7 +445,8 @@ def _relative(path: str, where: str) -> str:
 def parse_repositories(value, where: str) -> list[Repository]:
     where = f"{where}, repositories"
     if not isinstance(value, dict) or not value:
-        raise ConfigError(f"{where}: a mapping of repositories by name {{url, branch, dev_branches}} is needed")
+        raise ConfigError(f"{where}: a mapping of repositories by name {{url, branch, candidate_branch, "
+                          "dev_branches}} is needed")
     found = []
     for name, data in value.items():
         name = str(name)
@@ -440,21 +454,27 @@ def parse_repositories(value, where: str) -> list[Repository]:
         if not REPOSITORY_NAME.fullmatch(name):
             raise ConfigError(f"{here}: a repository's name is letters, digits and . _ - , at most 64")
         if not isinstance(data, dict):
-            raise ConfigError(f"{here}: a mapping {{url, branch, dev_branches}} is needed")
-        unknown = set(data) - {"url", "branch", "dev_branches"}
+            raise ConfigError(f"{here}: a mapping {{url, branch, candidate_branch, dev_branches}} is needed")
+        unknown = set(data) - {"url", "branch", "candidate_branch", "dev_branches"}
         if unknown:
             raise ConfigError(f"{here}: no key {', '.join(sorted(unknown))}")
         url = str(data.get("url") or "").strip()
         if not REPOSITORY_URL.fullmatch(url) or ".." in url:
             raise ConfigError(f"{here}: {url!r} is not an https:// address of a repository (no user or token "
                               "in it: those are the git credentials of OmniaCLI)")
-        branches = [str(data.get("branch") or "").strip(), *_names(data.get("dev_branches"), here, "dev_branches")]
-        for branch in branches:
-            if not BRANCH.fullmatch(branch) or branch.startswith(("-", "/")) or ".." in branch:
-                raise ConfigError(f"{here}: {branch!r} is not a branch name")
-        if len(set(branches)) != len(branches):
-            raise ConfigError(f"{here}: a branch named twice")
-        found.append(Repository(name=name, url=url, branch=branches[0], dev_branches=branches[1:]))
+        branch = str(data.get("branch") or "").strip()
+        candidate = str(data.get("candidate_branch") or "").strip()
+        dev = _names(data.get("dev_branches"), here, "dev_branches")
+        for one in [branch, *([candidate] if candidate else []), *dev]:
+            if not BRANCH.fullmatch(one) or one.startswith(("-", "/")) or ".." in one:
+                raise ConfigError(f"{here}: {one!r} is not a branch name")
+        repo = Repository(name=name, url=url, branch=branch, dev_branches=dev,
+                          candidate_branch="" if candidate == f"{branch}{CANDIDATE_SUFFIX}" else candidate)
+        named = [repo.branch, repo.candidate, *repo.dev_branches]
+        if len(set(named)) != len(named):
+            raise ConfigError(f"{here}: a branch named twice (production {repo.branch}, test {repo.candidate}, "
+                              f"develop {', '.join(repo.dev_branches) or 'none'})")
+        found.append(repo)
     return found
 
 

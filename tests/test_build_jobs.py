@@ -447,15 +447,17 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     assert (builds_vm / "api-tray" / "sources" / "api" / "sub" / "new.py").is_file()
     assert any("--- step 1: compile" in line for line in data["lines"])
 
-    # production ({"test": false} before the kinds): dev_2026 merged into
-    # 2026 and pushed; output emptied first, so a step that makes nothing fails
+    # production ({"test": false} before the kinds): the candidate branch
+    # merged into 2026 (there is none yet: nothing merged); output emptied
+    # first, so a step that makes nothing fails
     vm["scripts"]["C:\\tools\\make.exe"] = {"output": "nothing made"}
     fake_vbox(vms=[vm, *fake_vbox()["vms"][1:]])
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
                                                      json={"test": False})).json()["job"])
     assert data["status"] == "failed" and "made no result (*.exe)" in data["error"], data
     assert data["result"]["sources"]["api"]["branch"] == "2026" and data["result"]["kind"] == "production"
-    assert data["result"]["sources"]["api"]["merged"] == ["dev_2026"]
+    assert "merged" not in data["result"]["sources"]["api"]
+    assert any("api: no branch 2026_candidate (skipped)" in line for line in data["lines"])
     resp = await client.post("/api/builds/api-tray/run", headers=auth(), json={"kind": "release"})
     assert resp.status_code == 400 and "develop, test, production" in resp.json()["error"]
 
