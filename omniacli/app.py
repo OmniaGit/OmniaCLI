@@ -97,7 +97,7 @@ from .config import (
     server_to_dict,
 )
 from . import vmcopy
-from . import desktopstep
+from . import desktopstep, flows
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
 from .jobs import KINDS, QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
@@ -1937,12 +1937,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         machines = sorted({m for j in found for m in j.on_machines}, key=str.lower)
         found = filter_jobs(found, server, q, machine, kind)
         # the jobs defined (builds): an admin's
-        defined, defined_error = None, ""
+        defined, defined_error, flow_list = None, "", []
         if me.role == "admin" and not me.scoped:
             try:
                 defined = build_rows()
+                flow_list = flow_rows()
             except HTTPException as exc:
-                defined, defined_error = [], str(exc.detail)
+                defined, defined_error = defined or [], str(exc.detail)
             if machine:
                 defined = [b for b in defined
                            if machine in b["build_on"] + b.get("install_on", [])]
@@ -1957,6 +1958,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             {"jobs": found[:200], "total": len(found), "servers": names, "server": server, "q": q,
              "machines": machines, "machine": machine, "kinds": KINDS, "kind": kind,
              "defined": defined, "defined_error": defined_error, "builds_file": settings.builds_file,
+             "flows": flow_list, "flows_file": flows_file(),
              "builds_credentials": builds_credentials() if defined is not None else [],
              "build_names": builds.NAMES,
              "upload_destinations": [d.public() for _, d in sorted(upload_destinations().items())]
@@ -5234,7 +5236,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     def build_user(job: Job) -> str:
         """Who started the build, as its link requests tell the other side."""
-        return job.source.removeprefix("manual: ") if job.source.startswith("manual: ") else "build"
+        # a block of a flow: "flow <name>: manual: <user>"
+        return job.source.split("manual: ", 1)[1] if "manual: " in job.source else "build"
 
     async def take_remote_machine(job: Job, build: "builds.Build", ref) -> tuple[str, bool]:
         """A machine of a linked OmniaCLI held for the build (its hold
@@ -5383,24 +5386,34 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     history_lock = asyncio.Lock()
 
     async def run_recipe(job: Job, build: "builds.Build", kind: str, version: str | None = None,
-                         tag: str | None = None, commits: dict[str, dict] | None = None) -> None:
+                         tag: str | None = None, commits: dict[str, dict] | None = None,
+                         flow: dict | None = None) -> None:
         """A build made by a recipe (buildsources.py), with its version
         (buildhistory.py: the next one of the recipe, or the one its link
         gave) and its line in the recipe's history, kept to its end; tag:
         the tag its link puts on what it builds. A test or an install
         recipe carries the version of the build it takes (its inputs,
         resolved first) and builds from the commits that build was made
-        from (commits: the ones its link chose)."""
+        from (commits: the ones its link chose). flow: a block of a run of a
+        flow (flows.py), {commits: by repository_key, versions: {recipe:
+        version}}: its repositories at the commits the run took, its inputs
+        the builds the run made."""
         recipe = build.recipe
         resolved = pinned = None
+        fixed = (flow or {}).get("versions") or {}
+        if not build.kept_by and (recipe.type != "build" or flow):
+            resolved = await asyncio.to_thread(buildinputs.resolve, settings.builds_dir, recipe, kind, fixed)
         if recipe.type != "build" and not build.kept_by:
-            resolved = await asyncio.to_thread(buildinputs.resolve, settings.builds_dir, recipe, kind)
             tested = next((g for g in resolved if g["name"] == recipe.tested_input()), None)
             version = tested["version"] if tested else ""
             recipes = {n: b.recipe for n, b in defined_builds().items() if b.recipe is not None}
             pinned = buildinputs.pinned_commits(recipe, resolved, recipes)
+        elif build.kept_by and commits:
+            pinned = commits
         elif recipe.type != "build":
-            pinned = commits or {}
+            pinned = {}
+        if flow and not build.kept_by:
+            pinned = {**(pinned or {}), **buildsources.flow_pins(recipe, flow.get("commits") or {})}
         async with history_lock:
             try:
                 version = await asyncio.to_thread(buildhistory.start, settings.builds_dir, build.name, job.id,
@@ -5699,8 +5712,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             buildhistory.enter(progress, "inputs")
             await send_inputs(job, client, link, headers, build.name, resolved)
         try:
-            run = {"kind": kind, "version": version, "tag": tag} if tag is not None else \
-                {"kind": kind, "version": version, "commits": pinned or {}}
+            run = {"kind": kind, "version": version, **({"tag": tag} if tag is not None else {}),
+                   **({"commits": pinned} if pinned else {})}
             resp = await client.post(f"/api/builds/{name}/run", json=run, headers=headers)
         except httpx.HTTPError as exc:
             raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
@@ -5962,11 +5975,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
 
     def build_job(build: "builds.Build", source: str, kind: str = "develop", version: str | None = None,
-                  tag: str | None = None, commits: dict[str, dict] | None = None) -> Job:
+                  tag: str | None = None, commits: dict[str, dict] | None = None, flow: dict | None = None) -> Job:
         if build.recipe is not None:
             what = {"build": "Build", "test": "Test", "install": "Install"}[build.recipe.type]
             return jobs.submit(f"{what} {build.label or build.name} ({kind})", [build.key], source,
-                               lambda job: run_recipe(job, build, kind, version, tag, commits), kind="build")
+                               lambda job: run_recipe(job, build, kind, version, tag, commits, flow), kind="build")
         return jobs.submit(f"Build {build.label or build.name}", [build.key], source,
                            lambda job: run_build(job, build), kind="build")
 
@@ -6407,14 +6420,173 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"{tag!r} is not the tag of a {kind} build {version}")
         commits = payload.get("commits")
         if commits is not None:
-            # the commits a link's test or install takes, by repository
+            # the commits a link chose: a test's or an install's, or a flow's
             names = {r.name for r in build.recipe.repositories} if build.recipe is not None else set()
-            if builds_it or not build.kept_by or not isinstance(commits, dict) or any(
+            if not build.kept_by or not isinstance(commits, dict) or any(
                     n not in names or not isinstance(c, dict) or not re.fullmatch(r"[0-9a-f]{40}", str(c.get("commit")))
                     for n, c in commits.items()):
-                return refuse("commits are the commits of a linked OmniaCLI's test or install, by repository")
-            commits = {n: {"commit": c["commit"], "from": str(c.get("from") or "")[:200]} for n, c in commits.items()}
+                return refuse("commits are the commits a linked OmniaCLI chose, by repository")
+            commits = {n: {"commit": c["commit"], "from": str(c.get("from") or "")[:200],
+                           "branch": str(c.get("branch") or "")[:200]} for n, c in commits.items()}
         return {"job": build_job(build, f"manual: {me}", kind=kind, version=version, tag=tag, commits=commits).id}
+
+    # --- flows (flows.py) ----------------------------------------------------------
+
+    flows_lock = asyncio.Lock()
+
+    def flows_file() -> Path:
+        return settings.builds_file.parent / "flows.yaml"
+
+    def defined_flows() -> dict[str, "flows.Flow"]:
+        try:
+            return flows.load(flows_file())
+        except ConfigError as exc:
+            raise HTTPException(500, str(exc)) from None
+
+    def flow_rows() -> list[dict]:
+        """The flows defined, as the Jobs page shows them: blocks, lines,
+        columns in time, what keeps one from running, its running and last run."""
+        recipes = {n for n, b in defined_builds().items() if b.recipe is not None}
+        out = []
+        for name, flow in sorted(defined_flows().items(), key=lambda kv: kv[0].lower()):
+            key = f"flow/{name}"
+            running = jobs.running_on(key)
+            last = next((j for j in reversed(jobs.jobs.values()) if j.kind == "flow" and j.instances == [key]), None)
+            out.append({"name": name, **flows.to_dict(flow), "columns": flow.columns(),
+                        "problems": flows.problems(flow, recipes),
+                        "job": running.id if running else None,
+                        "last": {"id": last.id, "status": last.status, "finished": last.finished,
+                                 "error": last.error, "blocks": (last.result or {}).get("blocks", {})} if last else None})
+        return out
+
+    async def run_flow(job: Job, flow: "flows.Flow", kind: str) -> None:
+        """A run of the flow: the sources of every recipe taken once
+        (buildsources.flow_sources), then each block's recipe run as its own
+        job when every block before it succeeded, with the commits taken and
+        the versions the blocks before it made; blocks with nothing between
+        them at the same time; a block after one that did not succeed
+        skipped. Stopping the flow stops its blocks' jobs."""
+        defined = defined_builds()
+        missing = flows.problems(flow, {n for n, b in defined.items() if b.recipe is not None})
+        if missing:
+            raise JobFailed("; ".join(missing))
+        recipes = {block: defined[recipe] for block, recipe in flow.blocks.items()}
+        state = {block: {"recipe": recipe, "status": "waiting"} for block, recipe in flow.blocks.items()}
+        job.result = {"kind": kind, "flow": flow.name, "blocks": state}
+        job.log(f"--- {kind} run of the flow {flow.name}: "
+                + " | ".join(", ".join(column) for column in flow.columns()))
+        try:
+            options = await asyncio.to_thread(gitcredentials.builds_options, settings.credentials_file)
+        except gitcredentials.CredentialError as exc:
+            raise JobFailed(f"the builds' git credentials: {exc}") from None
+        job.log("--- the sources, taken once for the whole run")
+        taken = await buildsources.flow_sources(job, [b.recipe for b in recipes.values()], f"flow-{flow.name}",
+                                                settings.builds_dir, options, kind)
+        job.result["sources"] = taken
+        versions: dict[str, str] = {}
+        waiting: dict[asyncio.Future, str] = {}
+        try:
+            while True:
+                for block in flows.order(flow):
+                    entry = state[block]
+                    if entry["status"] != "waiting":
+                        continue
+                    before = flow.before(block)
+                    bad = [a for a in before if state[a]["status"] in ("failed", "stopped", "skipped", "interrupted")]
+                    if bad:
+                        entry["status"] = "skipped"
+                        job.log(f"--- {block}: skipped ({', '.join(bad)} did not succeed)")
+                        continue
+                    if all(state[a]["status"] == "success" for a in before):
+                        child = build_job(recipes[block], f"flow {flow.name}: {job.source}", kind=kind,
+                                          flow={"commits": taken, "versions": dict(versions)})
+                        entry.update(status="running", job=child.id)
+                        job.log(f"--- {block}: {flow.blocks[block]} started (job {child.id})")
+                        waiting[asyncio.ensure_future(jobs.wait(child))] = block
+                if not waiting:
+                    break
+                done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                for future in done:
+                    block = waiting.pop(future)
+                    child = future.result()
+                    entry = state[block]
+                    result = child.result or {}
+                    entry.update(status=child.status, version=result.get("version", ""))
+                    if child.status == SUCCESS and recipes[block].recipe.type == "build" and result.get("version"):
+                        versions[flow.blocks[block]] = result["version"]
+                    job.log(f"--- {block}: {child.status}"
+                            + (f", version {result['version']}" if result.get("version") else "")
+                            + (f": {child.error}" if child.error else ""))
+        except asyncio.CancelledError:
+            for block, entry in state.items():
+                if entry["status"] == "running":
+                    jobs.stop(entry["job"], f"the flow {flow.name}")
+                    entry["status"] = "stopped"
+            raise
+        bad = [b for b, entry in state.items() if entry["status"] != SUCCESS]
+        if bad:
+            raise JobFailed("blocks that did not succeed: "
+                            + ", ".join(f"{b} ({state[b]['status']})" for b in bad))
+
+    @app.get("/api/flows", dependencies=[Depends(admin)])
+    async def flows_list():
+        return {"flows": flow_rows()}
+
+    @app.post("/api/flows/save", dependencies=[Depends(admin)])
+    async def flow_save(payload: dict = Body(...)):
+        """Add a flow, or change one (original: its name before)."""
+        original = str(payload.get("original") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        try:
+            flow = flows.parse(name, {k: payload[k] for k in ("label", "blocks", "links") if k in payload})
+        except ConfigError as exc:
+            return refuse(str(exc))
+        async with flows_lock:
+            found = defined_flows()
+            if original and original not in found:
+                return refuse(f"No flow {original}", status.HTTP_404_NOT_FOUND)
+            if name != original and name in found:
+                return refuse(f"A flow named {name} already exists")
+            if original and jobs.is_busy(f"flow/{original}"):
+                return refuse(f"The flow {original} is running: change it when it ends")
+            found.pop(original, None)
+            found[name] = flow
+            try:
+                await asyncio.to_thread(flows.save, flows_file(), found)
+            except OSError as exc:
+                return refuse(f"Cannot write {flows_file()}: {exc}", 500)
+        row = next(r for r in flow_rows() if r["name"] == name)
+        return {"ok": True, "problems": row["problems"], "columns": row["columns"]}
+
+    @app.post("/api/flows/{name}/delete", dependencies=[Depends(admin)])
+    async def flow_delete(name: str):
+        async with flows_lock:
+            found = defined_flows()
+            if name not in found:
+                return refuse(f"No flow {name}", status.HTTP_404_NOT_FOUND)
+            if jobs.is_busy(f"flow/{name}"):
+                return refuse(f"The flow {name} is running: delete it when it ends")
+            del found[name]
+            try:
+                await asyncio.to_thread(flows.save, flows_file(), found)
+            except OSError as exc:
+                return refuse(f"Cannot write {flows_file()}: {exc}", 500)
+        return {"ok": True}
+
+    @app.post("/api/flows/{name}/run")
+    async def flow_run(name: str, payload: dict = Body(default={}), me: Principal = Depends(admin)):
+        """Run a flow: {"kind": develop (the default), test or production}, a job."""
+        if me.kind == "build":
+            return refuse("A build cannot start a flow")
+        flow = defined_flows().get(name)
+        if flow is None:
+            return refuse(f"No flow {name}", status.HTTP_404_NOT_FOUND)
+        kind = build_kind({"kind": "develop", **payload})
+        if kind is None:
+            return refuse(f"A run is {', '.join(buildsources.KINDS)}")
+        job = jobs.submit(f"Flow {flow.label or name} ({kind})", [f"flow/{name}"], f"manual: {me}",
+                          lambda job: run_flow(job, flow, kind), kind="flow")
+        return {"job": job.id}
 
     @app.post("/api/virtual-machines/{name}/run/{command}")
     async def vm_run(name: str, command: str, backup: bool = True, me: Principal = Depends(admin)):

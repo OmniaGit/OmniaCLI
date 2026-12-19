@@ -867,6 +867,49 @@ install, virtual machine, shared space); each machine's row on the
 Virtual machines page links to its jobs. Every job keeps its kind and
 the machines it ran on.
 
+### Flows
+
+A **flow** runs recipes in an order, as one job (*Flows* on the Jobs
+page; `flows.yaml` next to `builds.yaml`; `GET /api/flows`, `POST
+/api/flows/save`, `POST /api/flows/<name>/delete`, `POST
+/api/flows/<name>/run` with `{"kind": "develop"}`, `"test"` or
+`"production"`):
+
+```yaml
+multycapture:
+  label: MultyCapture, tested then built
+  blocks:                      # a block: its name, then the recipe it runs
+    unit: multycapture-unit    # a test of the sources
+    build: multycapture        # a build
+    ui: multycapture-ui        # a test of what the build made (its input)
+  links:
+    - unit -> build            # build starts when unit ended well
+    - build -> ui              # ui takes the build of this run as its input
+```
+
+- **A line** `a -> b`: b starts when a ended well, and an input of b that
+  names a's recipe takes the build a made in this run (not the last
+  successful one). Blocks with no line between them start together. A
+  block after one that failed, stopped or was skipped is skipped; the
+  other branches go on. A loop is refused.
+- **The stage** is chosen when the flow is run, for every block.
+- **The sources are taken once** at the start: every repository the
+  recipes name is fetched once and its commit chosen by the stage
+  (develop: the newest development branch; test and production: merged
+  and pushed as a build recipe does, when a build recipe of the flow has
+  it, else the stage's branch as it is); every block builds or tests that
+  commit, even when one comes meanwhile. Two recipes naming one
+  repository with other branches fail the run. A block built by a linked
+  OmniaCLI gets the commits with its run.
+- **Each block is a job of its own** (its recipe's run, with its history),
+  started by the flow's job, which follows them and keeps, for each block,
+  its job, status and version (`result.blocks`). Stopping the flow stops
+  the blocks running.
+- The Jobs page shows each flow's blocks column by column in time, with
+  the status of each in the last run. Not done yet: lines with a
+  condition (on failure, always), decision blocks, repository blocks, the
+  drawing.
+
 ## Not done yet
 
 - Start and shut down from the Dashboard's row: on the Virtual machines

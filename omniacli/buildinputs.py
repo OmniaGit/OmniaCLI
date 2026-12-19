@@ -49,18 +49,21 @@ def clear(builds_dir: Path, build: str) -> Path:
     return path
 
 
-def resolve(builds_dir: Path, recipe: "builds.Recipe", kind: str) -> list[dict]:
+def resolve(builds_dir: Path, recipe: "builds.Recipe", kind: str, fixed: dict[str, str] | None = None) -> list[dict]:
     """The build each input takes, and its files: [{name, recipe, version,
-    kind, files: [{name, path, size, sha256}]}]. JobFailed when one has
-    no such build, published nothing, or a file is gone or changed."""
+    kind, files: [{name, path, size, sha256}]}]. fixed: {recipe: version}
+    an input of that recipe takes (the build a flow made in this run).
+    JobFailed when one has no such build, published nothing, or a file is
+    gone or changed."""
     out = []
     for given in recipe.inputs:
         here = f"the input {given.name} (recipe {given.recipe})"
         entries = buildhistory.load(builds_dir, given.recipe)
+        version = (fixed or {}).get(given.recipe) or given.version
         good = [e for e in entries if e.get("status") == "success"
-                and (e.get("version") == given.version if given.version else buildhistory.kind_of(e) == kind)]
+                and (e.get("version") == version if version else buildhistory.kind_of(e) == kind)]
         if not good:
-            what = f"build {given.version}" if given.version else f"{kind} build"
+            what = f"build {version}" if version else f"{kind} build"
             raise JobFailed(f"{here}: no successful {what} of {given.recipe}: build it first")
         entry = good[-1]
         published = entry.get("published") or []
@@ -88,10 +91,8 @@ def resolve(builds_dir: Path, recipe: "builds.Recipe", kind: str) -> list[dict]:
 
 def same_repository(a: str, b: str) -> bool:
     """Two addresses of the same repository (case, a final / or .git aside)."""
-    def norm(url: str) -> str:
-        url = url.strip().rstrip("/").lower()
-        return url[:-4] if url.endswith(".git") else url
-    return norm(a) == norm(b)
+    from .buildsources import repository_key
+    return repository_key(a) == repository_key(b)
 
 
 def pinned_commits(recipe: "builds.Recipe", resolved: list[dict], recipes: dict) -> dict[str, dict]:

@@ -1,0 +1,128 @@
+"""Flows (flows.py): recipes run in order as one job, with the sources
+taken once and each block's input the build of this run."""
+
+import pytest
+import yaml
+
+from omniacli import flows
+from omniacli.config import ConfigError
+
+from .conftest import sh
+from .test_build_jobs import SAVE
+from .test_vbox import auth, client, fake_vbox, wait_job  # noqa: F401 (fixtures)
+
+API = {"url": "https://git.example.com/api.git", "branch": "2026", "dev_branches": ["dev_2026"]}
+
+
+def test_a_flow_is_read_and_written_back():
+    flow = flows.parse("mc", {"label": "MultyCapture", "blocks": {"unit": "mc-unit", "build": {"recipe": "mc"},
+                                                                  "ui": "mc-ui", "other": "x"},
+                              "links": ["unit -> build", ["build", "ui"], "unit->build"]})
+    assert flow.links == [("unit", "build"), ("build", "ui")]
+    assert flow.columns() == [["unit", "other"], ["build"], ["ui"]]
+    assert flow.before("ui") == ["build"] and flow.after("unit") == ["build"]
+    assert flows.parse("mc", flows.to_dict(flow)) == flow
+    assert flows.problems(flow, {"mc", "mc-unit", "mc-ui"}) == ["block other: no recipe x"]
+
+
+@pytest.mark.parametrize("data, error", [
+    ({"blocks": {}}, "blocks is a mapping"),
+    ({"blocks": {"a": "x"}, "links": ["a -> b"]}, "names no block b"),
+    ({"blocks": {"a": "x"}, "links": ["a -> a"]}, "goes back to its own block"),
+    ({"blocks": {"a": "x", "b": "y"}, "links": ["a -> b", "b -> a"]}, "make a loop"),
+    ({"blocks": {"a": "x"}, "links": ["a"]}, "is not a line"),
+    ({"blocks": {"a": "x"}, "steps": []}, "no key steps"),
+])
+def test_what_a_flow_refuses(data, error):
+    with pytest.raises(ConfigError, match=error):
+        flows.parse("f", data)
+
+
+async def setup(client, fake_vbox, tmp_path, monkeypatch, unit_exit=0):
+    from .test_buildsources import remotes
+    base = remotes(tmp_path, monkeypatch)
+    data = fake_vbox()
+    data["vms"][0].update(guest_user="uomnia", root_password="s3cret", scripts={
+        "C:\\Windows\\System32\\cmd.exe": {"output": "sources"},
+        "C:\\tools\\unit.exe": {"output": "unit tests", "exit": unit_exit},
+        "C:\\tools\\make.exe": {"output": "compiled", "creates_last_arg": True},
+        "C:\\tools\\ui.exe": {"output": "ui tests", "creates_last_arg": True}})
+    fake_vbox(vms=data["vms"])
+    resp = await client.post(SAVE, headers=auth(), json={
+        "name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
+        "guest_user": "uomnia", "guest_password": "s3cret"})
+    assert resp.status_code == 200, resp.text
+    publish = tmp_path / "published"
+    client.settings.builds_file.write_text(yaml.safe_dump({
+        "app": {"build_on": ["builder"], "repositories": {"api": API}, "product": "App", "publish": str(publish),
+                "steps": [{"script": "C:\\tools\\make.exe", "args": ["{output}\\app.exe"]}], "results": "*.exe"},
+        "app-unit": {"build_on": ["builder"], "type": "test", "repositories": {"api": API},
+                     "steps": ["C:\\tools\\unit.exe"]},
+        "app-ui": {"build_on": ["builder"], "type": "test", "inputs": {"app": "app"},
+                   "repositories": {"tests": API},
+                   "steps": [{"script": "C:\\tools\\ui.exe", "args": ["{output}\\junit.xml"]}],
+                   "results": "*.xml"}}))
+    resp = await client.post("/api/flows/save", headers=auth(), json={
+        "name": "app-flow", "label": "app, tested", "blocks": {"unit": "app-unit", "build": "app", "ui": "app-ui"},
+        "links": ["unit -> build", "build -> ui"]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["columns"] == [["unit"], ["build"], ["ui"]] and resp.json()["problems"] == []
+    return base
+
+
+async def test_a_flow_runs_its_blocks_in_order_on_the_same_commits(client, fake_vbox, tmp_path, monkeypatch):
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    dev = sh("git", "-C", str(base / "api.git"), "rev-parse", "dev_2026")
+    data = await wait_job(client, (await client.post("/api/flows/app-flow/run", headers=auth(),
+                                                     json={"kind": "develop"})).json()["job"])
+    assert data["status"] == "success", "\n".join(data["lines"])
+    assert data["title"] == "Flow app, tested (develop)"
+    blocks = data["result"]["blocks"]
+    assert [blocks[b]["status"] for b in ("unit", "build", "ui")] == ["success"] * 3
+    version = blocks["build"]["version"]
+    # the test after the build carries the version the build made in this run
+    assert version and blocks["ui"]["version"] == version and blocks["unit"]["version"] == ""
+    assert list(data["result"]["sources"].values()) == [{"commit": dev, "branch": "dev_2026",
+                                                         "from": "the flow's sources"}]
+    for block in ("unit", "build", "ui"):
+        child = (await client.get(f"/api/jobs/{blocks[block]['job']}", headers=auth())).json()
+        assert child["status"] == "success"
+        assert child["source"] == "flow app-flow: manual: admin"
+        assert all(s["commit"] == dev for s in child["result"]["sources"].values()), (block, child["result"])
+    started = [line.split("--- ", 1)[1] for line in data["lines"] if " started (job " in line]
+    assert [s.split(":")[0] for s in started] == ["unit", "build", "ui"]
+    rows = (await client.get("/api/flows", headers=auth())).json()["flows"]
+    assert rows[0]["last"]["status"] == "success" and rows[0]["columns"] == [["unit"], ["build"], ["ui"]]
+    assert "Flows" in (await client.get("/jobs", headers=auth())).text
+
+
+async def test_a_block_that_fails_stops_the_blocks_after_it(client, fake_vbox, tmp_path, monkeypatch):
+    await setup(client, fake_vbox, tmp_path, monkeypatch, unit_exit=1)
+    data = await wait_job(client, (await client.post("/api/flows/app-flow/run", headers=auth())).json()["job"])
+    assert data["status"] == "failed"
+    blocks = data["result"]["blocks"]
+    assert [blocks[b]["status"] for b in ("unit", "build", "ui")] == ["failed", "skipped", "skipped"]
+    assert "blocks that did not succeed: unit (failed), build (skipped), ui (skipped)" in data["error"]
+    assert any("build: skipped (unit did not succeed)" in line for line in data["lines"])
+    resp = await client.post("/api/flows/app-flow/run", headers=auth(), json={"kind": "release"})
+    assert resp.status_code == 400
+    assert (await client.post("/api/flows/app-flow/delete", headers=auth())).json() == {"ok": True}
+    assert (await client.get("/api/flows", headers=auth())).json()["flows"] == []
+
+
+async def test_a_links_build_takes_the_commits_a_flow_chose(client):
+    """A build recipe a link sent, run by a flow there: its version, its tag
+    and the commits the flow took."""
+    commit = "b" * 40
+    client.settings.builds_file.write_text(yaml.safe_dump({
+        "app": {"build_on": ["builder"], "kept_by": "office", "repositories": {"api": API}, "steps": ["C:\\t.bat"]}}))
+    resp = await client.post("/api/builds/app/run", headers=auth(), json={
+        "kind": "develop", "version": "2026.1.4", "tag": "dev_app_2026.1.4",
+        "commits": {"api": {"commit": commit, "branch": "dev_2026", "from": "the flow's sources"}}})
+    assert resp.status_code == 200, resp.text
+    data = await wait_job(client, resp.json()["job"])
+    # the machine is missing here: the commits were taken, not refused
+    assert "commits" not in (data.get("error") or "")
+    resp = await client.post("/api/builds/app/run", headers=auth(), json={
+        "kind": "develop", "version": "2026.1.5", "commits": {"api": {"commit": commit}}, "tag": "dev_x_1"})
+    assert resp.status_code == 400 and "is not the tag" in resp.json()["error"]

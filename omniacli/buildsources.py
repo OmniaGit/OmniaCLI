@@ -441,6 +441,56 @@ async def stage_commit(job: Job, repo, path: Path, kind: str) -> tuple[str, str]
     raise JobFailed(f"{repo.name}: no branch {repo.candidate if kind == 'test' else repo.branch} in {repo.url}")
 
 
+def repository_key(url: str) -> str:
+    """One key for the addresses of the same repository (case, a final /
+    or .git aside)."""
+    url = url.strip().rstrip("/").lower()
+    return url[:-4] if url.endswith(".git") else url
+
+
+async def flow_sources(job: Job, recipes: list, run: str, builds_dir: Path, options: tuple[str, ...],
+                       kind: str) -> dict[str, dict]:
+    """The commit of every repository the recipes of a flow name, taken
+    once for the whole run (flows.py), by repository_key: {commit, branch,
+    from}. develop: the newest development branch; test and production:
+    merged and pushed as a build recipe does (prepare), when a build recipe
+    of the flow has the repository, else its stage's branch as it is. Two
+    recipes naming one repository with other branches fail it."""
+    if kind not in KINDS:
+        raise JobFailed(f"no kind of build {kind!r}: {', '.join(KINDS)}")
+    groups: dict[str, list] = {}
+    for recipe in recipes:
+        for repo in recipe.repositories:
+            groups.setdefault(repository_key(repo.url), []).append((recipe, repo))
+    found: dict[str, dict] = {}
+    for key, named in groups.items():
+        repo = named[0][1]
+        branches = {(r.branch, r.candidate, tuple(r.dev_branches)) for _, r in named}
+        if len(branches) > 1:
+            raise JobFailed(f"{repo.url}: the recipes of the flow name it with other branches "
+                            "(branch, candidate_branch, dev_branches must be the same)")
+        job.log(f"--- {repo.url}")
+        path = await update_mirror(job, builds_dir, repo.url, options)
+        if kind == "develop":
+            branch, commit = await develop_commit(job, repo, path)
+        elif any(getattr(r, "type", "build") == "build" for r, _ in named):
+            into, merging, start = (repo.candidate, repo.dev_branches, repo.branch) if kind == "test" \
+                else (repo.branch, [repo.candidate], None)
+            async with _locks.setdefault(path, asyncio.Lock()):
+                commit, _ = await merge_into(job, builds_dir, run, repo, path, options, into, merging, start)
+            branch = into
+            job.log(f"{repo.name}: {branch} {commit}")
+        else:
+            branch, commit = await stage_commit(job, repo, path, kind)
+        found[key] = {"commit": commit, "branch": branch, "from": "the flow's sources"}
+    return found
+
+
+def flow_pins(recipe, taken: dict[str, dict]) -> dict[str, dict]:
+    """The commits a recipe's repositories take in a run of a flow."""
+    return {r.name: taken[repository_key(r.url)] for r in recipe.repositories if repository_key(r.url) in taken}
+
+
 async def pinned_commit(job: Job, repo, path: Path, given: dict) -> str:
     """The commit given (the one the build a test takes was made from),
     present in the clone at path."""
@@ -448,7 +498,7 @@ async def pinned_commit(job: Job, repo, path: Path, given: dict) -> str:
     code, _ = await capture(["git", "-C", str(path), "cat-file", "-e", f"{commit}^{{commit}}"])
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or code:
         raise JobFailed(f"{repo.name}: no commit {commit} in {repo.url} (taken from {given.get('from')})")
-    job.log(f"{repo.name}: {commit} (the commit {given.get('from')} was made from)")
+    job.log(f"{repo.name}: {commit} (from {given.get('from')})")
     return commit
 
 
@@ -470,11 +520,12 @@ async def prepare(job: Job, recipe, build: str, builds_dir: Path, options: tuple
         job.log(f"--- {repo.name}: {repo.url}")
         path = await update_mirror(job, builds_dir, repo.url, options)
         merged: list[str] = []
-        if getattr(recipe, "type", "build") != "build":
-            if repo.name in (pinned or {}):
-                branch, commit = "", await pinned_commit(job, repo, path, pinned[repo.name])
-            else:
-                branch, commit = await stage_commit(job, repo, path, kind)
+        if repo.name in (pinned or {}):
+            # a test's input build, or a flow, chose it: nothing merged here
+            branch = str(pinned[repo.name].get("branch") or "")
+            commit = await pinned_commit(job, repo, path, pinned[repo.name])
+        elif getattr(recipe, "type", "build") != "build":
+            branch, commit = await stage_commit(job, repo, path, kind)
         elif kind == "develop":
             branch, commit = await develop_commit(job, repo, path)
         else:

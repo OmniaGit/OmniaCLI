@@ -1,0 +1,80 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The flows (flows.py): recipes run in order as one job. The drawing comes
+   later; here each flow shows its blocks column by column, in time. #}
+{% from "_icons.html" import runner %}
+<h2>Flows</h2>
+<p class="muted">Recipes run in an order, as one job: a line <span class="mono">a -&gt; b</span> starts b when a ended well, with a's results of this run as its input; blocks with no line between them run at the same time; a block that fails stops the ones after it. The sources are taken once for the whole run. Kept in <span class="mono">{{ flows_file }}</span>.</p>
+<div class="panel"><div class="scroll">
+<table>
+  <tr><th>Flow</th><th>Blocks, in time</th><th>Last run</th><th></th></tr>
+  {% for f in flows %}
+  <tr data-flow="{{ f.name }}" data-values='{{ f | tojson }}'>
+    <td><strong>{{ f.label or f.name }}</strong>{% if f.label %}<br><span class="muted mono">{{ f.name }}</span>{% endif %}
+      {% for problem in f.problems %}<br><span class="error">{{ problem }}</span>{% endfor %}</td>
+    <td>{% for column in f.columns %}{% for block in column %}<span class="mono" title="recipe {{ f.blocks[block] }}">{{ block }}</span>{% if f.last and f.last.blocks.get(block) %} <span class="status {{ f.last.blocks[block].status }}">{{ f.last.blocks[block].status }}</span>{% endif %}{% if not loop.last %} | {% endif %}{% endfor %}{% if not loop.last %} → {% endif %}{% endfor %}</td>
+    <td>{% if f.job %}<a href="{{ prefix }}/jobs/{{ f.job }}" class="status running">{{ runner("mini") }}running</a>
+      {% elif f.last %}<a href="{{ prefix }}/jobs/{{ f.last.id }}" class="status {{ f.last.status }}">{{ f.last.status }}</a> <span class="muted mono">{{ f.last.finished or "" }}</span>
+      {% else %}<span class="muted">never run</span>{% endif %}</td>
+    <td><div class="actions" style="margin: 0">
+      {% for kind in ("develop", "test", "production") %}<button type="button" data-flow-run="{{ kind }}" {% if f.job or f.problems %}disabled{% endif %}>Run: {{ kind }}</button>
+      {% endfor %}<button type="button" data-flow-edit>Change</button>
+      <button type="button" class="danger" data-flow-delete {% if f.job %}disabled{% endif %}>Delete</button>
+    </div><span class="error" data-flow-error hidden></span></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="muted">No flow yet.</td></tr>
+  {% endfor %}
+</table></div>
+<details id="flow-form"><summary>Add or change a flow</summary>
+  <div class="form-grid">
+    <label for="fl-name">Name</label><div><input type="text" id="fl-name" class="mono" placeholder="multycapture"></div>
+    <label for="fl-label">Label</label><div><input type="text" id="fl-label" placeholder="MultyCapture, tested then built"></div>
+    <label for="fl-blocks">Blocks</label><div><textarea id="fl-blocks" class="mono" rows="4" placeholder="tests multycapture-tests"></textarea>
+      <span class="muted">one per line: the block's name, then the recipe it runs</span></div>
+    <label for="fl-links">Lines</label><div><textarea id="fl-links" class="mono" rows="3" placeholder="tests -> build"></textarea>
+      <span class="muted">one per line: <span class="mono">a -&gt; b</span>, b after a</span></div>
+  </div>
+  <div class="actions"><button type="button" id="fl-save">Save</button> <span class="error" id="fl-error" hidden></span></div>
+</details>
+</div>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const api = "{{ prefix }}/api/flows/";
+  let original = "";
+  async function post(path, body, box) {
+    box.hidden = true;
+    const resp = await fetch(api + path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { box.textContent = data.error || data.detail || ("Error " + resp.status); box.hidden = false; return null; }
+    return data;
+  }
+  for (const row of document.querySelectorAll("[data-flow]")) {
+    const name = row.dataset.flow, box = row.querySelector("[data-flow-error]");
+    for (const button of row.querySelectorAll("[data-flow-run]")) button.onclick = async () => {
+      const kind = button.dataset.flowRun;
+      if (kind !== "develop" && !confirm(`Run the flow ${name} as ${kind}? Its build recipes merge and push the branches first.`)) return;
+      const data = await post(encodeURIComponent(name) + "/run", {kind}, box);
+      if (data) location.href = "{{ prefix }}/jobs/" + data.job;
+    };
+    row.querySelector("[data-flow-edit]").onclick = () => {
+      const f = JSON.parse(row.dataset.values);
+      original = f.name;
+      $("fl-name").value = f.name; $("fl-label").value = f.label || "";
+      $("fl-blocks").value = Object.entries(f.blocks).map(([b, r]) => `${b} ${r}`).join("\n");
+      $("fl-links").value = (f.links || []).join("\n");
+      $("flow-form").open = true;
+    };
+    row.querySelector("[data-flow-delete]").onclick = async () => {
+      if (!confirm(`Delete the flow ${name}? Its runs stay in the list.`)) return;
+      if (await post(encodeURIComponent(name) + "/delete", {}, box)) location.reload();
+    };
+  }
+  $("fl-save").onclick = async () => {
+    const blocks = Object.fromEntries($("fl-blocks").value.split("\n").map((l) => l.trim().split(/\s+/)).filter((w) => w[0]));
+    const links = $("fl-links").value.split("\n").map((l) => l.trim()).filter(Boolean);
+    const body = {original, name: $("fl-name").value.trim(), label: $("fl-label").value.trim(), blocks, links};
+    if (await post("save", body, $("fl-error"))) location.reload();
+  };
+})();
+</script>

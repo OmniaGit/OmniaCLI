@@ -108,7 +108,8 @@ def duration_text(seconds: float) -> str:
 
 
 # the kinds of job, and what the Jobs page calls them
-KINDS = {"build": "Build", "install": "Install", "machine": "Virtual machine", "share": "Shared space"}
+KINDS = {"build": "Build", "install": "Install", "machine": "Virtual machine", "share": "Shared space",
+         "flow": "Flow"}
 
 
 def filter_jobs(jobs: list[Job], server: str = "", query: str = "", machine: str = "",
@@ -229,6 +230,14 @@ class JobManager:
             job.log(f"--- stop asked by {by}")
         task.cancel()
         return True
+
+    async def wait(self, job: Job) -> Job:
+        """Until the job ends (a flow waits for each of its blocks' jobs);
+        waiting is cancelled without stopping the job."""
+        task = self._running.get(job.id)
+        if task is not None and not task.done():
+            await asyncio.wait([task])
+        return job
 
     async def _run(self, job: Job, action: Callable[[Job], Awaitable[None]]) -> None:
         locks = [self.lock(key) for key in job.instances]  # sorted: no deadlock
