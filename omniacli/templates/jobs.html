@@ -59,7 +59,7 @@
   </tr>
   {% if b.history %}
   <tr data-build-history="{{ b.name }}">
-    <td colspan="6"><details><summary class="muted">{% if b.type in ("test", "install") %}Runs: last {{ b.history[0].version or "on the sources" }}{% else %}Versions: last {{ b.history[0].version }}{% endif %} <span class="status {{ b.history[0].status }}">{{ b.history[0].status }}</span></summary>
+    <td colspan="6"><details><summary class="muted">{% if b.type in ("test", "install", "script") %}Runs: last {{ b.history[0].version or "on the sources" }}{% else %}Versions: last {{ b.history[0].version }}{% endif %} <span class="status {{ b.history[0].status }}">{{ b.history[0].status }}</span></summary>
       <table>
         <tr><th>Version</th><th>Kind</th><th>Status</th><th>Started</th><th>Finished</th></tr>
         {% for h in b.history %}

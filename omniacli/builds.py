@@ -153,7 +153,7 @@ RECIPE_KEYS = ("type", "repositories", "venv", "tools", "services", "env", "step
 # what a recipe does: builds a product (numbered, tagged), tests a product
 # or its sources, or installs a product; a test or an install carries the
 # version of the build it takes as input, and tags nothing
-RECIPE_TYPES = ("build", "test", "install")
+RECIPE_TYPES = ("build", "test", "install", "script")
 # the keys only a build recipe has: they name, number and send what it makes
 BUILD_ONLY_KEYS = ("product", "names", "upload", "first_number")
 # the kinds of a recipe's build (buildsources.py: which commit), and the
@@ -567,6 +567,9 @@ def parse_recipe(data: dict, where: str) -> Recipe:
         raise ConfigError(f"{where}: type is {', '.join(RECIPE_TYPES)}")
     if recipe_type == "build" and data.get("repositories") in (None, "", {}):
         raise ConfigError(f"{where}: a recipe needs repositories (its sources)")
+    if recipe_type == "script" and data.get("repositories") not in (None, "", {}):
+        raise ConfigError(f"{where}: a script recipe names no repository: its scripts are tools ({{tools}}) "
+                          "of the OmniaCLI it runs on; a test takes sources")
     if recipe_type != "build":
         given = [k for k in BUILD_ONLY_KEYS if data.get(k) not in (None, "", {}, [])
                  and not (k == "first_number" and str(data[k]).strip() == "1")]

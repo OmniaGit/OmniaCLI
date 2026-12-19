@@ -42,8 +42,9 @@
         <div><select id="bw-type">
             <option value="build">builds a product (numbered and tagged)</option>
             <option value="test">tests the sources, or what a build made</option>
-            <option value="install">installs what a build made</option></select>
-          <span class="muted">a test or an install carries the version of the build it takes as input, runs on the commits that build was made from, and tags nothing</span></div>
+            <option value="install">installs what a build made</option>
+            <option value="script">runs scripts (a block of a flow)</option></select>
+          <span class="muted">a test, an install or a script carries the version of the build it takes as input, runs on the commits that build was made from, and tags nothing. A script names no repository: its scripts are tools ({tools}), each OmniaCLI its own, so the same name may be another script on a linked one</span></div>
         <label for="bw-repos">Repositories</label>
         <div><textarea id="bw-repos" class="mono" rows="3" placeholder="api https://git.example.com/api.git 2026 2026_dev_matteo"></textarea>
           <span class="muted">one per line: name, https address, branch (production), candidate=&lt;branch&gt; when the test branch is not &lt;branch&gt;_candidate, then the development branches (develop: the newest is built; test: merged into the candidate branch first; production: the candidate branch merged into the branch first)</span></div>
@@ -441,8 +442,9 @@
     const item = (text) => list.append(Object.assign(document.createElement("li"), {textContent: text}));
     list.replaceChildren();
     if (d.actions.before_build) item("On this computer: " + (typeof d.actions.before_build === "string" ? d.actions.before_build : d.actions.before_build.program));
-    if (d.type && d.type !== "build") item(d.type === "test" ? "Tests, with the version of the build it takes and its commits; tags nothing"
-                                              : "Installs, with the version of the build it takes; tags nothing");
+    if (d.type && d.type !== "build") item({test: "Tests, with the version of the build it takes and its commits; tags nothing",
+                                            install: "Installs, with the version of the build it takes; tags nothing",
+                                            script: "Runs scripts (its tools, those of the OmniaCLI it runs on), with the version of the build it takes; tags nothing"}[d.type]);
     item("Takes the first free of: " + d.build_on.join(", "));
     if (d.steps) {
       item("Brings the sources up to date: " + Object.entries(d.repositories).map(([n, r]) => `${n} (${r.branch})`).join(", "));

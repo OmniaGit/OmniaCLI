@@ -5989,7 +5989,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def build_job(build: "builds.Build", source: str, kind: str = "develop", version: str | None = None,
                   tag: str | None = None, commits: dict[str, dict] | None = None, flow: dict | None = None) -> Job:
         if build.recipe is not None:
-            what = {"build": "Build", "test": "Test", "install": "Install"}[build.recipe.type]
+            what = {"build": "Build", "test": "Test", "install": "Install", "script": "Script"}[build.recipe.type]
             return jobs.submit(f"{what} {build.label or build.name} ({kind})", [build.key], source,
                                lambda job: run_recipe(job, build, kind, version, tag, commits, flow), kind="build")
         return jobs.submit(f"Build {build.label or build.name}", [build.key], source,

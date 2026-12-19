@@ -172,3 +172,30 @@ async def test_a_repository_block_merges_as_the_author_and_the_blocks_after_take
 def test_what_a_repository_block_refuses(do, error):
     with pytest.raises(ConfigError, match=error):
         flows.parse("f", {"blocks": {"r": {"repository": API["url"], "do": do}}})
+
+
+async def test_a_script_block_runs_after_the_build_with_its_version(client, fake_vbox, tmp_path, monkeypatch):
+    """A script recipe: no sources, its scripts tools of the OmniaCLI it
+    runs on; in a flow it takes the build of the run, and tags nothing."""
+    from omniacli import buildsources
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    data = yaml.safe_load(client.settings.builds_file.read_text())
+    with pytest.raises(ConfigError, match="names no repository"):
+        from omniacli.builds import parse_recipe
+        parse_recipe({**data["app-ui"], "type": "script"}, "x")
+    tools = buildsources.tools_dir(client.settings.builds_dir)
+    tools.mkdir(parents=True, exist_ok=True)
+    (tools / "notify.bat").write_text("@echo notify\r\n")
+    data["app-notify"] = {"build_on": ["builder"], "type": "script", "inputs": {"app": "app"}, "tools": ["notify.bat"],
+                          "steps": [{"script": "C:\\tools\\ui.exe", "args": ["{output}\\done.txt"]}], "results": "*.txt"}
+    client.settings.builds_file.write_text(yaml.safe_dump(data))
+    resp = await client.post("/api/flows/save", headers=auth(), json={
+        "name": "notify", "blocks": {"build": "app", "notify": "app-notify"}, "links": ["build -> notify"]})
+    assert resp.status_code == 200, resp.text
+    run = await wait_job(client, (await client.post("/api/flows/notify/run", headers=auth())).json()["job"])
+    assert run["status"] == "success", "\n".join(run["lines"])
+    blocks = run["result"]["blocks"]
+    assert blocks["notify"]["version"] == blocks["build"]["version"] != ""
+    child = (await client.get(f"/api/jobs/{blocks['notify']['job']}", headers=auth())).json()
+    assert child["title"].startswith("Script ") and child["result"]["type"] == "script"
+    assert not child["result"].get("tagged")

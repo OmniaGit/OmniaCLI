@@ -39,7 +39,7 @@ def test_a_test_or_install_recipe_is_read_and_written_back():
 
 
 @pytest.mark.parametrize("data, error", [
-    ({"type": "deploy"}, "type is build, test, install"),
+    ({"type": "deploy"}, "type is build, test, install, script"),
     ({"type": "test", "product": "Tray", "publish": "/p"}, "product only for a build recipe"),
     ({"type": "test", "first_number": 7}, "first_number only for a build recipe"),
     ({"type": "install", "upload": {"develop": "site:x"}}, "upload only for a build recipe"),

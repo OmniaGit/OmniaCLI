@@ -931,8 +931,15 @@ multycapture:
   user with the email of the Users page; a flow with a repository block
   is saved only by a user with an email.
 - The Jobs page shows each flow's blocks column by column in time, with
-  the status of each in the last run. Not done yet: script blocks, lines
-  with a condition (on failure, always), decision blocks, the drawing.
+  the status of each in the last run. Not done yet: lines with a
+  condition (on failure, always), decision blocks, the drawing.
+- **A script block** is a block that runs a recipe of type `script`: no
+  repository, only steps, its scripts among its `tools` (the tools folder
+  of the OmniaCLI that runs it, `{tools}` in the machine). Like every
+  recipe it runs on the first free machine of its `build_on`, one of this
+  OmniaCLI first, else a linked one, and its results come back here. Each
+  OmniaCLI has its own tools folder, so a script of the same name can be
+  another script on a linked OmniaCLI, written for that machine.
 
 ## Not done yet
 
