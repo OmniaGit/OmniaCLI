@@ -136,9 +136,11 @@ async def test_a_repository_block_merges_as_the_author_and_the_blocks_after_take
     sh("git", "checkout", "-q", "2026", cwd=seed)
     commit(seed, "other.txt", "fix on 2026\n", "a fix on 2026")
     sh("git", "push", "-q", "origin", "HEAD:2026", cwd=seed)
+    before = sh("git", "-C", str(base / "api.git"), "rev-parse", "2026")
     flow = {"name": "release", "blocks": {
         "rel": {"repository": API["url"], "do": ["merge dev_2026 into 2026", "tag rel_1"]},
-        "unit": "app-unit"}, "links": ["rel -> unit"]}
+        "unit": "app-unit",
+        "pub": {"repository": API["url"], "do": ["push 2026"]}}, "links": ["rel -> unit", "unit -> pub"]}
     resp = await client.post("/api/flows/save", headers=auth(), json=flow)
     assert resp.status_code == 400 and "admin has no email" in resp.json()["error"]
     client.settings.emails["admin"] = "admin@example.com"
@@ -149,24 +151,26 @@ async def test_a_repository_block_merges_as_the_author_and_the_blocks_after_take
     data = await wait_job(client, (await client.post("/api/flows/release/run", headers=auth())).json()["job"])
     assert data["status"] == "success", "\n".join(data["lines"])
     bare = str(base / "api.git")
-    merged = sh("git", "-C", bare, "rev-parse", "2026")
-    assert data["result"]["blocks"]["rel"]["commit"] == merged
+    merged = data["result"]["blocks"]["rel"]["commit"]
+    assert merged != before and data["result"]["blocks"]["pub"]["commit"] == merged
+    # 2026 moved by the push after the tests, not by the merge
+    assert sh("git", "-C", bare, "rev-parse", "2026") == merged
+    assert any("merged here, 2026 not pushed" in line for line in data["lines"])
     assert sh("git", "-C", bare, "log", "-1", "--format=%an <%ae> %P", merged).startswith("admin <admin@example.com> ")
     assert len(sh("git", "-C", bare, "log", "-1", "--format=%P", merged).split()) == 2
     assert sh("git", "-C", bare, "rev-parse", "rel_1^{commit}") == merged
     child = (await client.get(f"/api/jobs/{data['result']['blocks']['unit']['job']}", headers=auth())).json()
     assert child["result"]["sources"]["api"]["commit"] == merged, child["result"]
     # a recipe of that repository not after the block: refused before anything is done
-    flow["links"] = []
+    flow["links"] = ["unit -> pub"]
     assert (await client.post("/api/flows/save", headers=auth(), json={**flow, "original": "release"})).status_code == 200
     data = await wait_job(client, (await client.post("/api/flows/release/run", headers=auth())).json()["job"])
     assert data["status"] == "failed" and "no line brings unit after it" in data["error"]
 
 
 @pytest.mark.parametrize("do, error", [
-    (["tag x"], "a tag goes on the commit"),
     (["merge a into"], "is not an operation"),
-    (["push a"], "is not an operation"),
+    (["pull a"], "is not an operation"),
     (["take a..b"], "not a branch or tag name"),
 ])
 def test_what_a_repository_block_refuses(do, error):
@@ -199,3 +203,24 @@ async def test_a_script_block_runs_after_the_build_with_its_version(client, fake
     child = (await client.get(f"/api/jobs/{blocks['notify']['job']}", headers=auth())).json()
     assert child["title"].startswith("Script ") and child["result"]["type"] == "script"
     assert not child["result"].get("tagged")
+
+
+async def test_tests_that_fail_keep_the_branch_where_it_was(client, fake_vbox, tmp_path, monkeypatch):
+    """merge, tests, push: the tests fail, the push is skipped, the branch
+    on the remote stays where it was."""
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch, unit_exit=1)
+    from .test_buildsources import commit
+    seed = base / "api_seed"
+    sh("git", "checkout", "-q", "2026", cwd=seed)
+    commit(seed, "other.txt", "fix on 2026\n", "a fix on 2026")
+    sh("git", "push", "-q", "origin", "HEAD:2026", cwd=seed)
+    before = sh("git", "-C", str(base / "api.git"), "rev-parse", "2026")
+    client.settings.emails["admin"] = "admin@example.com"
+    resp = await client.post("/api/flows/save", headers=auth(), json={"name": "release", "blocks": {
+        "rel": {"repository": API["url"], "do": ["merge dev_2026 into 2026"]}, "unit": "app-unit",
+        "pub": {"repository": API["url"], "do": ["push 2026"]}}, "links": ["rel -> unit", "unit -> pub"]})
+    assert resp.status_code == 200, resp.text
+    data = await wait_job(client, (await client.post("/api/flows/release/run", headers=auth())).json()["job"])
+    blocks = data["result"]["blocks"]
+    assert [blocks[b]["status"] for b in ("rel", "unit", "pub")] == ["success", "failed", "skipped"]
+    assert sh("git", "-C", str(base / "api.git"), "rev-parse", "2026") == before

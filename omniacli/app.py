@@ -6526,8 +6526,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return out
 
         async def repository_step(block: str) -> dict:
+            key = buildsources.repository_key(repo_blocks[block].url)
+            start = next((made[a] for a in reversed(flow.ancestors(block))
+                          if a in made and buildsources.repository_key(repo_blocks[a].url) == key), None)
             return await buildsources.repository_block(job, repo_blocks[block], f"flow-{flow.name}-{block}",
-                                                       settings.builds_dir, options, author)
+                                                       settings.builds_dir, options, author, start)
         waiting: dict[asyncio.Future, str] = {}
         try:
             while True:

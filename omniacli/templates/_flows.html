@@ -33,7 +33,7 @@
     <label for="fl-blocks">Blocks</label><div><textarea id="fl-blocks" class="mono" rows="4" placeholder="tests multycapture-tests"></textarea>
       <span class="muted">one per line: the block's name, then the recipe it runs; or a repository block:
         <span class="mono">&lt;name&gt; repository &lt;https url&gt; merge &lt;branch&gt; into &lt;branch&gt;; tag &lt;name&gt;</span>
-        (operations take, merge, branch … from, tag; its commits made as you, with your email of the Users page)</span></div>
+        (operations take, merge, push, branch … from, tag; a merge stays here until a push sends it, so a recipe on a linked OmniaCLI needs the push before it; its commits made as you, with your email of the Users page)</span></div>
     <label for="fl-links">Lines</label><div><textarea id="fl-links" class="mono" rows="3" placeholder="tests -> build"></textarea>
       <span class="muted">one per line: <span class="mono">a -&gt; b</span>, b after a</span></div>
   </div>

@@ -27,10 +27,18 @@ Users page.
 
     take <branch>                 the branch's commit, as it is
     merge <branch>[,<branch>] into <branch>
-                                  merged as the author, then pushed (the
+                                  merged here as the author, not pushed (the
                                   branch made from the first when it is new)
+    push <branch>                 the commit sent to the branch: a fast-forward
+                                  only, refused when the branch moved
     branch <name> from <branch>   a new branch at that branch's commit, pushed
-    tag <name>                    the commit tagged (lightweight), pushed
+    tag <name>                    the commit tagged (annotated), pushed
+
+The first operation of a block works on the commit a repository block
+before it (for the same repository) ended on: a push after the tests,
+in a block of its own, sends what the merge before the tests made. A
+merge not pushed exists only here: a recipe that runs on a linked
+OmniaCLI finds no such commit and fails, so a push goes before it.
 
 Kept in flows.yaml, next to builds.yaml:
 
@@ -64,7 +72,7 @@ from .config import ConfigError
 BLOCK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # a branch or a tag as git takes it (git check-ref-format, the plain cases)
 REF = re.compile(r"(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}(?<![./])(?<!\.lock)")
-OPERATIONS = ("take", "merge", "branch", "tag")
+OPERATIONS = ("take", "merge", "branch", "push", "tag")
 
 
 @dataclass
@@ -101,7 +109,7 @@ def parse_operation(text: str, where: str) -> Operation:
         op = Operation(what, [b for b in words[1].split(",") if b], words[3])
     elif what == "branch" and len(words) == 4 and words[2] == "from":
         op = Operation(what, [words[1]], words[3])
-    elif what in ("take", "tag") and len(words) == 2:
+    elif what in ("take", "push", "tag") and len(words) == 2:
         op = Operation(what, [words[1]])
     else:
         raise bad
@@ -245,8 +253,6 @@ def parse_repository_block(data: dict, where: str) -> RepositoryBlock:
     if not isinstance(do, list) or not do:
         raise ConfigError(f"{where}: do is the list of its operations")
     ops = [parse_operation(str(o), where) for o in do]
-    if ops[0].what == "tag":
-        raise ConfigError(f"{where}: a tag goes on the commit an operation before it took (take, merge, branch)")
     return RepositoryBlock(url, ops)
 
 

@@ -303,12 +303,14 @@ async def tip(path: Path, branch: str) -> str | None:
 
 async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path, options: tuple[str, ...],
                      into: str, sources: list[str], start: str | None = None,
-                     author: tuple[str, str] = MERGER) -> tuple[str, list[str]]:
+                     author: tuple[str, str] = MERGER, push: bool = True) -> tuple[str, list[str]]:
     """sources (branches of repo) merged into its branch into and pushed:
     into's commit after it, and the branches that brought something. An
     into the repository has not yet is made from the branch start (and
     pushed, even with nothing merged). author: (name, email) of the merge
-    commits. JobFailed on a conflict (nothing pushed) or a push refused."""
+    commits. push False: merged here only (a flow's repository block; its
+    push operation sends it), the commit kept in the clone by its hash.
+    JobFailed on a conflict (nothing pushed) or a push refused."""
     before = await tip(path, into)
     base = before
     if before is None:
@@ -349,7 +351,9 @@ async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path, o
             merged.append(dev)
         _, after = await capture(["git", "-C", str(tree), "rev-parse", "HEAD"])
         after = after.strip()
-        if after != before:
+        if after != before and not push:
+            job.log(f"{repo.name}: merged here, {into} not pushed")
+        elif after != before:
             job.log(f"{repo.name}: {into} pushed")
             await run(job, ["git", *options, "-C", str(tree), "push", repo.url,
                             f"{after}:refs/heads/{into}"], timeout=FETCH_TIMEOUT, env=child_env(GIT_ENV))
@@ -490,16 +494,19 @@ async def flow_sources(job: Job, recipes: list, run: str, builds_dir: Path, opti
 
 
 async def repository_block(job: Job, block, run_name: str, builds_dir: Path, options: tuple[str, ...],
-                           author: tuple[str, str]) -> dict:
+                           author: tuple[str, str], start: dict | None = None) -> dict:
     """A flow's repository block (flows.RepositoryBlock): its operations
-    in order, each on the commit the one before left; the commits, merges
-    and tags made as author (name, email). {commit, branch, from}: the
-    commit it ends on, for the blocks after it."""
+    in order, each on the commit the one before left (the first on start,
+    the commit a repository block before it ended on); the merges made
+    here only, as author (name, email), sent by a push. {commit, branch,
+    from}: the commit it ends on, for the blocks after it."""
     from types import SimpleNamespace
     repo = SimpleNamespace(name=block.name, url=block.url)
     job.log(f"--- {block.url}")
     path = await update_mirror(job, builds_dir, block.url, options)
-    branch = commit = ""
+    branch, commit = (str((start or {}).get("branch") or ""), str((start or {}).get("commit") or ""))
+    if commit:
+        job.log(f"{repo.name}: from {branch} {commit}, as the block before left it")
     async with _locks.setdefault(path, asyncio.Lock()):
         for op in block.do:
             job.log(f"{repo.name}: {op}")
@@ -512,8 +519,16 @@ async def repository_block(job: Job, block, run_name: str, builds_dir: Path, opt
                 if missing:
                     raise JobFailed(f"{repo.name}: no branch {', '.join(missing)} in {block.url}")
                 commit, _ = await merge_into(job, builds_dir, run_name, repo, path, options, op.target, op.names,
-                                             op.names[0], author)
+                                             op.names[0], author, push=False)
                 branch = op.target
+            elif op.what == "push":
+                if not commit:
+                    raise JobFailed(f"{repo.name}: push {op.names[0]}: no commit to push (a take or a merge "
+                                    "before it, in this block or a repository block before it)")
+                # a plain push: git refuses one that is not a fast-forward
+                await run_git_push(job, options, path, block.url, f"{commit}:refs/heads/{op.names[0]}")
+                await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{op.names[0]}", commit])
+                branch = op.names[0]
             elif op.what == "branch":
                 start = await tip(path, op.target)
                 if start is None:
@@ -528,6 +543,9 @@ async def repository_block(job: Job, block, run_name: str, builds_dir: Path, opt
                 branch, commit = op.names[0], start
             else:
                 name = op.names[0]
+                if not commit:
+                    raise JobFailed(f"{repo.name}: tag {name}: no commit to tag (a take or a merge before it, "
+                                    "in this block or a repository block before it)")
                 code, out = await capture(["git", "-C", str(path), "rev-parse", "--verify", "-q",
                                            f"refs/tags/{name}^{{commit}}"])
                 if code == 0 and out.strip():

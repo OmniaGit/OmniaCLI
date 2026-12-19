@@ -917,15 +917,23 @@ multycapture:
         - tag reviewed_2026_12_19
   ```
 
-  Its operations run in order, each on the commit the one before left:
+  Its operations run in order, each on the commit the one before left,
+  the first on the commit a repository block before it ended on:
   `take <branch>` (the branch as it is), `merge <branch>[,<branch>] into
-  <branch>` (merged, then pushed; a new branch is made from the first),
-  `branch <name> from <branch>` (made and pushed; one already elsewhere is
-  not moved), `tag <name>` (annotated, pushed; one already on another
-  commit fails the block). The blocks after it build or test the commit
-  it ended on; a recipe that names the repository must come after such a
-  block (the run is refused otherwise), and the stage takes nothing for
-  that repository at the start.
+  <branch>` (merged here only, not pushed; a new branch is made from the
+  first), `push <branch>` (the commit sent to the branch, a fast-forward
+  only: refused when the branch moved meanwhile), `branch <name> from
+  <branch>` (made and pushed; one already elsewhere is not moved), `tag
+  <name>` (annotated, pushed; one already on another commit fails the
+  block). The blocks after it build or test the commit it ended on; a
+  recipe that names the repository must come after such a block (the run
+  is refused otherwise), and the stage takes nothing for that repository
+  at the start.
+- **Merge, test, then push** (a production release): a block that merges,
+  the tests after it, then a block with `push <branch>` after the tests:
+  the branch moves only when they passed. A merge not pushed exists only
+  in this OmniaCLI: a recipe a linked OmniaCLI runs finds no such commit
+  and fails, so whoever draws the flow puts a push before it.
 - **The author**: who saves a flow becomes its author (`by`), and its
   repository blocks make their merge commits and tags as that OmniaCLI
   user with the email of the Users page; a flow with a repository block
