@@ -98,7 +98,8 @@ async def test_a_flow_runs_its_blocks_in_order_on_the_same_commits(client, fake_
     assert data["result"]["chart"] == {"name": "app-flow", "columns": [["unit"], ["build"], ["ui"]],
                                        "blocks": {"unit": "app-unit", "build": "app", "ui": "app-ui"},
                                        "links": ["unit -> build", "build -> ui"]}
-    page = (await client.get("/jobs", headers=auth())).text
+    assert "data-flow-chart" not in (await client.get("/jobs", headers=auth())).text
+    page = (await client.get("/flows", headers=auth())).text
     assert "Flows" in page and "OmniaFlowChart.draw" in page and "data-flow-chart" in page
     # the flow's own page: its form, the editor with the recipes to pick from, its runs
     assert 'href="/flows/app-flow"' in page and 'href="/flows/new"' in page and "data-fe-add" not in page

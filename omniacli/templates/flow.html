@@ -4,7 +4,7 @@
 {% extends "base.html" %}
 {% block title %}{{ flow.label or flow.name if flow else "New flow" }} · OmniaCLI{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
-{{ crumbs([("Jobs", "/jobs"), ((flow.label or flow.name) if flow else "New flow", None)]) }}
+{{ crumbs([("Flows", "/flows"), ((flow.label or flow.name) if flow else "New flow", None)]) }}
 {% endblock %}
 {% block content %}
 {% include "_flow_chart.html" %}

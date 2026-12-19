@@ -655,7 +655,7 @@ api-tray:
   file of it would land outside the folder or is a link. A recipe built
   by a linked OmniaCLI gets them over the link before its run, each file
   with its sha256, checked there. Which build of each input a build took
-  is in its result and its history (`inputs`); the Jobs page names an
+  is in its result and its history (`inputs`); the Recipes page names an
   input whose recipe is missing or publishes nothing.
 - **Recipes that test or install** (`type: test` or `type: install`; the
   default is `build`): a test runs its steps on the sources (no input:
@@ -750,8 +750,8 @@ api-tray:
   `builds_dir` is set in the main
   configuration (default: next to `jobs_dir`): the clones may be large.
 - **The builds' git credentials**: one group for the whole OmniaCLI, one
-  user and token per host, shared by every recipe: on the Jobs page under
-  the defined jobs, and on the Git credentials page. A host without one is
+  user and token per host, shared by every recipe: on the Recipes page
+  (Configure), and on the Git credentials page. A host without one is
   reached as OmniaCLI's user; git never asks for a password.
 - **Running it** (*Run: develop* / *Run: test* / *Run: production* on its
   row, test and production asking first; `POST /api/builds/<name>/run`
@@ -800,7 +800,7 @@ api-tray:
   7. **Installing**: `install_on` installs the results found in `publish`,
      by their names there (`install.installers` matches those)
      (`install.in_machine` is `publish` as those machines reach it).
-- **Upload destinations** (`omniacli/uploads.py`, on the Jobs page, admins
+- **Upload destinations** (`omniacli/uploads.py`, on the Recipes page, admins
   only; `GET /api/uploads`, `POST /api/uploads/save|delete|scan`): kept in
   `uploads.yaml` next to the servers file (0600). Each is a server, one
   protocol, a user and its channels: per channel the folder on the server
@@ -834,7 +834,7 @@ api-tray:
   only: a git checkout is refused). **The history** of each recipe is in
   `<builds_dir>/history/<build>.json`: per build its version, job, kind (develop, test or
   production), start and end, status, machine, the commit of each
-  repository and the files made with size and sha256; the Jobs page shows
+  repository and the files made with size and sha256; the Recipes page shows
   the last ten under the recipe's row (*Versions*), `GET
   /api/builds/<name>/history` gives all. A recipe built by a linked
   OmniaCLI is numbered here: the run sends its version there, which keeps
@@ -848,13 +848,14 @@ api-tray:
   expects for each phase the median of the last 5 successful builds of
   the recipe on the same machine: the job page shows each phase's share of
   it (*12:30 of about 15:00*, or how much longer than usual) and the whole
-  job's percent and time left; the recipe's row on the Jobs page says
+  job's percent and time left; the recipe's row on the Recipes page says
   *running 45%, about 4 min left*. A phase past its time stays at 99%. A
   machine with no successful build expects nothing: only the time passed
   is shown. A build on a linked OmniaCLI follows the phase its job there
   is in.
 
-**On the Jobs page** (admins): *Defined jobs* lists the builds, each
+**On the Recipes page** (Configure, admins; the runs are the Jobs
+page, under the Dashboard menu): it lists the recipes, each
 with the machines it builds and installs on, its last run (built on
 which machine, each install OK or not) and Run, Change, Delete. *New
 job…* opens the wizard: name and how it is made (a recipe or a build
@@ -869,8 +870,8 @@ the machines it ran on.
 
 ### Flows
 
-A **flow** runs recipes in an order, as one job (*Flows* on the Jobs
-page; `flows.yaml` next to `builds.yaml`; `GET /api/flows`, `POST
+A **flow** runs recipes in an order, as one job (Configure, *Flows*;
+`flows.yaml` next to `builds.yaml`; `GET /api/flows`, `POST
 /api/flows/save`, `POST /api/flows/<name>/delete`, `POST
 /api/flows/<name>/run`; one Run button, in the flow's stage):
 
@@ -949,7 +950,7 @@ multycapture:
   line that skips a column runs under the boxes. The run's own page draws
   it too, as it goes, each box opening its block's job.
 - **A flow's own page** (`/flows/<name>`; `/flows/new` for a new one,
-  *New flow…* on the Jobs page; *Change* opens it): its name, label and
+  *New flow…* on the Flows page, Configure; *Change* opens it): its name, label and
   stage, its drawing, its text (*As text*), and its last runs.
 - **Drawing a flow**: on its page, *+ Recipe*, *+
   Repository*, *+ Check* and *+ Approval* add a block (after the one

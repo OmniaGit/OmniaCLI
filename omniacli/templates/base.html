@@ -457,8 +457,13 @@ summary { cursor: pointer; color: var(--muted); }
 <body>
 <header>
   <strong><a class="brand" href="{{ prefix }}/"><img src="/icon-180.png" alt=""><span class="brand-name">Omnia<span>CLI</span></span></a></strong>
-  <a href="{{ prefix }}/">Dashboard</a>
-  <a href="{{ prefix }}/jobs">Jobs</a>
+  <div class="menu">
+    <button type="button" class="menu-label" aria-haspopup="true">Dashboard ▾</button>
+    <div class="menu-items">
+      <a href="{{ prefix }}/">Dashboard</a>
+      <a href="{{ prefix }}/jobs" title="Every job kept, with filters by server, machine, kind and text">Jobs</a>
+    </div>
+  </div>
   {% if puller_connections and not prefix %}<div class="menu">
     <button type="button" class="menu-label" aria-haspopup="true" title="Instances operated through a relay">Pullers ▾</button>
     <div class="menu-items">
@@ -472,7 +477,9 @@ summary { cursor: pointer; color: var(--muted); }
       <a href="{{ prefix }}/links">Links</a>
       {% if virtual_machines %}<a href="{{ prefix }}/vms" title="The VirtualBox machines of this machine, and the templates new ones are made from">Virtual machines</a>{% endif %}
       <a href="{{ prefix }}/pullers">Pullers</a>
-      <a href="{{ prefix }}/schedules">Schedules</a>{% endif %}
+      <a href="{{ prefix }}/schedules">Schedules</a>
+      <a href="{{ prefix }}/recipes" title="The builds, tests, installs and scripts this machine runs, with their versions">Recipes</a>
+      <a href="{{ prefix }}/flows" title="Recipes and repository steps joined in an order, run as one job">Flows</a>{% endif %}
       {% if can_act and account and not prefix %}<a href="/tunnels">Tunnels</a>{% endif %}
     </div>
   </div>{% endif %}

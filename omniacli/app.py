@@ -1938,19 +1938,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         names = sorted((set(settings.servers) if shown is None else shown) | {n for j in found for n in j.servers})
         machines = sorted({m for j in found for m in j.on_machines}, key=str.lower)
         found = filter_jobs(found, server, q, machine, kind)
-        # the jobs defined (builds): an admin's
-        defined, defined_error, flow_list = None, "", []
         if me.role == "admin" and not me.scoped:
-            try:
-                defined = build_rows()
-                flow_list = flow_rows()
-            except HTTPException as exc:
-                defined, defined_error = defined or [], str(exc.detail)
-            if machine:
-                defined = [b for b in defined
-                           if machine in b["build_on"] + b.get("install_on", [])]
-            if kind and kind != "build":
-                defined = []
             try:
                 machines = sorted(set(machines) | set(virtual_machines()), key=str.lower)
             except HTTPException:
@@ -1958,14 +1946,30 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return _TEMPLATES.TemplateResponse(
             request, "jobs.html",
             {"jobs": found[:200], "total": len(found), "servers": names, "server": server, "q": q,
-             "machines": machines, "machine": machine, "kinds": KINDS, "kind": kind,
-             "defined": defined, "defined_error": defined_error, "builds_file": settings.builds_file,
-             "flows": flow_list, "flows_file": flows_file(),
-             "builds_credentials": builds_credentials() if defined is not None else [],
-             "build_names": builds.NAMES,
-             "upload_destinations": [d.public() for _, d in sorted(upload_destinations().items())]
-             if defined is not None else []},
+             "machines": machines, "machine": machine, "kinds": KINDS, "kind": kind},
         )
+
+    @app.get("/recipes", dependencies=[Depends(admin)])
+    async def recipes_page(request: Request):
+        """The recipes with their versions, the git credentials of the builds
+        and the upload destinations (Configure, Recipes)."""
+        defined, defined_error = [], ""
+        try:
+            defined = build_rows()
+        except HTTPException as exc:
+            defined_error = str(exc.detail)
+        return _TEMPLATES.TemplateResponse(
+            request, "recipes.html",
+            {"defined": defined, "defined_error": defined_error, "builds_file": settings.builds_file,
+             "builds_credentials": builds_credentials(), "build_names": builds.NAMES,
+             "upload_destinations": [d.public() for _, d in sorted(upload_destinations().items())]},
+        )
+
+    @app.get("/flows", dependencies=[Depends(admin)])
+    async def flows_page(request: Request):
+        """The flows, each drawn with its last run (Configure, Flows)."""
+        return _TEMPLATES.TemplateResponse(request, "flows.html",
+                                           {"flows": flow_rows(), "flows_file": flows_file()})
 
     @app.get("/jobs/{job_id}")
     async def job_page(request: Request, job_id: str):

@@ -3,7 +3,7 @@
    the status of its blocks in the run going on, else the last one. #}
 {% from "_icons.html" import runner %}
 {% include "_flow_chart.html" %}
-<h2>Flows</h2>
+<h1>Flows</h1>
 <p class="muted">Recipes run in an order, as one job: a line <span class="mono">a -&gt; b</span> starts b when a ended well, with a's results of this run as its input; blocks with no line between them run at the same time; a block that fails stops the ones after it. The sources are taken once for the whole run. Kept in <span class="mono">{{ flows_file }}</span>.</p>
 <div class="actions"><a class="button" href="{{ prefix }}/flows/new">New flow…</a></div>
 <div class="panel"><div class="scroll">

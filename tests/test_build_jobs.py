@@ -303,16 +303,18 @@ async def test_builds_defined_from_the_jobs_page(client, fake_vbox, tmp_path):
     assert resp.status_code == 200 and resp.json()["roles_given"] == []
     assert list(yaml.safe_load(client.settings.builds_file.read_text())) == ["api2"]
 
-    page = (await client.get("/jobs", headers=auth())).text
-    assert "<h2>Defined jobs</h2>" in page and 'data-build="api2"' in page and "never run" in page
-    # the machines to filter by: those defined too, before any job ran on them
-    assert '<select name="machine"' in page and '<option value="tester" >tester</option>' in page
+    page = (await client.get("/recipes", headers=auth())).text
+    assert "<h1>Recipes</h1>" in page and 'data-build="api2"' in page and "never run" in page
     assert 'id="build-dialog"' in page
-    assert 'data-build="api2"' in (await client.get("/jobs?machine=tester", headers=auth())).text
-    assert 'data-build="api2"' not in (await client.get("/jobs?kind=install", headers=auth())).text
+    # the runs: the machines to filter by, those defined too, before any job ran on them
+    page = (await client.get("/jobs", headers=auth())).text
+    assert '<select name="machine"' in page and '<option value="tester" >tester</option>' in page
+    assert 'data-build="api2"' not in page and 'href="/recipes"' in page and 'href="/flows"' in page
     # a developer sees the runs only
     page = (await client.get("/jobs", headers=auth("dev"))).text
-    assert "Defined jobs" not in page and "build-dialog" not in page
+    assert "build-dialog" not in page and 'href="/recipes"' not in page
+    assert (await client.get("/recipes", headers=auth("dev"))).status_code == 403
+    assert (await client.get("/flows", headers=auth("dev"))).status_code == 403
 
     # the last run, with each machine's install
     (tmp_path / "one.go").write_text("0")
@@ -321,7 +323,7 @@ async def test_builds_defined_from_the_jobs_page(client, fake_vbox, tmp_path):
     row = (await client.get("/api/builds", headers=auth())).json()["builds"][0]
     assert row["last"]["id"] == job and row["last"]["status"] == data["status"]
     assert row["last"]["machine"] == "builder" and list(row["last"]["installs"]) == ["tester"]
-    page = (await client.get("/jobs", headers=auth())).text
+    page = (await client.get("/recipes", headers=auth())).text
     assert f'href="/jobs/{job}" class="status {data["status"]}"' in page and "built on builder" in page
 
     assert (await client.post("/api/builds/ghost/delete", headers=auth())).status_code == 404
@@ -349,7 +351,7 @@ async def test_a_recipe_defined_from_the_jobs_page(client, fake_vbox):
                                 "args": ["/c", "{sources}\\api\\Setup\\build_tray.bat"], "timeout": 7200}]
     row = next(b for b in (await client.get("/api/builds", headers=auth())).json()["builds"] if b["name"] == "api-tray")
     assert row["problems"] == [] and row["services"] == ["plm-build"]
-    page = (await client.get("/jobs", headers=auth())).text
+    page = (await client.get("/recipes", headers=auth())).text
     assert 'data-build="api-tray"' in page and 'data-build-run="production"' in page
     # a script and a recipe together are refused
     resp = await client.post("/api/builds/save", headers=auth(),
@@ -516,7 +518,7 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     third = (await client.get(f"/api/jobs/{history[0]['job']}", headers=auth())).json()
     assert "--- expected on builder: about" in "\n".join(third["lines"])
     assert [s.get("expected") is not None for s in third["result"]["progress"]["steps"]] == [True] * 8
-    page = (await client.get("/jobs", headers=auth())).text
+    page = (await client.get("/recipes", headers=auth())).text
     assert f"Versions: last {year}.1.5" in page and f">{year}.1.2</a>" in page
     # a recipe of its own is numbered here: a version given is refused
     resp = await client.post("/api/builds/api-tray/run", headers=auth(), json={"version": f"{year}.1.9"})
@@ -598,7 +600,7 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
         row = (await here.get("/api/builds", headers=h)).json()["builds"][0]
         assert row["send"] == [{"link": "office", "host": "git.example.com"}]
         assert gitcredentials.BUILDS_SCOPE not in gitcredentials.load(there_settings.credentials_file)
-        page = (await there.get("/jobs", headers=t)).text
+        page = (await there.get("/recipes", headers=t)).text
         assert "sent by the link office" in page
         # there, it is not changed from its page, nor taken by another link's recipe
         resp = await there.post("/api/builds/save", headers=t, json={**recipe, "original": "api-tray",

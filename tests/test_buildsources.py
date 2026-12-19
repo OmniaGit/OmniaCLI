@@ -271,7 +271,7 @@ async def test_sources_from_the_jobs_page(client, tmp_path, monkeypatch):
                              json={"kind": "builds", "name": "omniacli", "host": "git.example.com",
                                    "username": "me", "token": "s3cret-token"})
     assert resp.status_code == 200, resp.text
-    page = (await client.get("/jobs", headers=auth())).text
+    page = (await client.get("/recipes", headers=auth())).text
     assert "Git credentials of the builds" in page and "git.example.com" in page and "s3cret" not in page
     assert 'data-build-run="develop"' in page and 'data-build-run="test"' in page
     # the wizard: product and a name for each kind, with its default
