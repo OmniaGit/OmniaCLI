@@ -141,6 +141,13 @@ details.group > summary h2 { display: inline; font-size: 17px; }
 /* the list widget (_list.html): its search, and the subgroups inside a group */
 .list-search { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; flex-wrap: wrap; }
 .list-search input[type="search"] { flex: 1 1 260px; max-width: 520px; }
+/* every search field stands out from the page: white in the light theme,
+   lighter than the panels in the dark one (after the input rule below) */
+:root { --search-bg: var(--panel); }
+:root[data-theme="dark"] { --search-bg: color-mix(in srgb, var(--text) 7%, var(--panel)); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --search-bg: color-mix(in srgb, var(--text) 7%, var(--panel)); }
+}
 .list-search.wide input[type="search"] { max-width: none; }
 /* what a group holds (its list, its subgroups) sits a little inside its
    heading, so the levels read at a glance */
@@ -227,6 +234,8 @@ body.console-expanded { overflow: hidden; }
 .conf-notes { margin-top: 10px; font-size: 13px; } .conf-notes p { margin: 2px 0; }
 input[type=text], input[type=number], input[type=search], select { font: inherit; padding: 5px 8px; width: 100%;
   border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); color: var(--text); }
+input[type=search] { background: var(--search-bg); border-color: color-mix(in srgb, var(--text) 22%, var(--border)); }
+input[type=search]:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 .job-filter select, .job-filter input { width: auto; } .job-filter input { min-width: min(16em, 100%); }
 fieldset { border: 1px solid var(--border); border-radius: var(--r-lg); margin: 0 0 16px; padding: 12px 16px; }
 legend { padding: 0 6px; }
