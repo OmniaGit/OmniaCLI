@@ -942,7 +942,13 @@ multycapture:
   user with the email of the Users page; a flow with a repository block
   is saved only by a user with an email.
 - The Jobs page shows each flow's blocks column by column in time, with
-  the status of each in the last run. Not done yet: the drawing.
+  the status of each in the run going on, else the last one, as a
+  drawing: boxes and the lines between them (dashed red: if failed;
+  dotted: always), a box green when it succeeded, red when it failed,
+  orange while it runs or waits for an approval, faded when skipped; a
+  line that skips a column runs under the boxes. The run's own page draws
+  it too, as it goes, each box opening its block's job. Not done yet:
+  drawing a flow there (it is written in the form).
 - **An approval block** stops the run until an admin answers:
 
   ```yaml

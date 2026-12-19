@@ -6468,7 +6468,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             last = next((j for j in reversed(jobs.jobs.values()) if j.kind == "flow" and j.instances == [key]), None)
             asking = [b for b, s in ((running.result or {}).get("blocks", {}) if running else {}).items()
                       if s.get("asking")]
+            # the drawing's states: the run going on, else the last one
+            states = ((running.result or {}).get("blocks") if running else None) \
+                or ((last.result or {}).get("blocks") if last else None) or {}
             out.append({"name": name, **flows.to_dict(flow), "columns": flow.columns(), "asking": asking,
+                        "states": states,
                         "problems": flows.problems(flow, recipes),
                         "job": running.id if running else None,
                         "last": {"id": last.id, "status": last.status, "finished": last.finished,
@@ -6510,7 +6514,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                  for block, r in flow.blocks.items()}
         state = {block: ({"recipe": s} if isinstance(s, str) else dict(s)) | {"status": "waiting"}
                  for block, s in state.items()}
-        job.result = {"kind": kind, "flow": flow.name, "blocks": state}
+        job.result = {"kind": kind, "flow": flow.name, "blocks": state,
+                      # the drawing (_flow_chart.html) of the run's page
+                      "chart": {"name": flow.name, "columns": flow.columns(),
+                                **{k: v for k, v in flows.to_dict(flow).items() if k in ("blocks", "links")}}}
         job.log(f"--- {kind} run of the flow {flow.name}: "
                 + " | ".join(", ".join(column) for column in flow.columns()))
         try:

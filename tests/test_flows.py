@@ -93,7 +93,17 @@ async def test_a_flow_runs_its_blocks_in_order_on_the_same_commits(client, fake_
     assert [s.split(":")[0] for s in started] == ["unit", "build", "ui"]
     rows = (await client.get("/api/flows", headers=auth())).json()["flows"]
     assert rows[0]["last"]["status"] == "success" and rows[0]["columns"] == [["unit"], ["build"], ["ui"]]
-    assert "Flows" in (await client.get("/jobs", headers=auth())).text
+    # the drawing: the flow's states of its last run, the run's own chart
+    assert rows[0]["states"]["build"]["status"] == "success"
+    assert data["result"]["chart"] == {"name": "app-flow", "columns": [["unit"], ["build"], ["ui"]],
+                                       "blocks": {"unit": "app-unit", "build": "app", "ui": "app-ui"},
+                                       "links": ["unit -> build", "build -> ui"]}
+    page = (await client.get("/jobs", headers=auth())).text
+    assert "Flows" in page and "OmniaFlowChart.draw" in page and "data-flow-chart" in page
+    page = (await client.get(f"/jobs/{data['id']}", headers=auth())).text
+    assert 'id="flow-chart"' in page and "const OmniaFlowChart" in page
+    child = (await client.get(f"/jobs/{blocks['unit']['job']}", headers=auth())).text
+    assert 'id="flow-chart"' not in child
 
 
 async def test_a_block_that_fails_stops_the_blocks_after_it(client, fake_vbox, tmp_path, monkeypatch):

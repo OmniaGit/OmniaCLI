@@ -1,18 +1,19 @@
 {# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
-{# The flows (flows.py): recipes run in order as one job. The drawing comes
-   later; here each flow shows its blocks column by column, in time. #}
+{# The flows (flows.py): recipes run in order as one job, each drawn with
+   the status of its blocks in the run going on, else the last one. #}
 {% from "_icons.html" import runner %}
+{% include "_flow_chart.html" %}
 <h2>Flows</h2>
 <p class="muted">Recipes run in an order, as one job: a line <span class="mono">a -&gt; b</span> starts b when a ended well, with a's results of this run as its input; blocks with no line between them run at the same time; a block that fails stops the ones after it. The sources are taken once for the whole run. Kept in <span class="mono">{{ flows_file }}</span>.</p>
 <div class="panel"><div class="scroll">
 <table>
-  <tr><th>Flow</th><th>Blocks, in time</th><th>Last run</th><th></th></tr>
+  <tr><th>Flow</th><th>Blocks and lines</th><th>Last run</th><th></th></tr>
   {% for f in flows %}
   <tr data-flow="{{ f.name }}" data-values='{{ f | tojson }}'>
     <td><strong>{{ f.label or f.name }}</strong>{% if f.label %}<br><span class="muted mono">{{ f.name }}</span>{% endif %}
       <br><span class="muted">stage {{ f.stage }}{% if f.by %} · author {{ f.by }}{% endif %}</span>
       {% for problem in f.problems %}<br><span class="error">{{ problem }}</span>{% endfor %}</td>
-    <td>{% for column in f.columns %}{% for block in column %}{% set b = f.blocks[block] %}<span class="mono" title="{% if b is string %}recipe {{ b }}{% elif b.check %}check {{ b.check }}: {{ b.junit }}{% elif b.approve %}approval: {{ b.approve }} (within {{ b.within }}){% else %}repository {{ b.repository }}: {{ b.do | join('; ') }}{% endif %}">{{ block }}</span>{% if f.last and f.last.blocks.get(block) %} <span class="status {{ f.last.blocks[block].status }}">{{ f.last.blocks[block].status }}</span>{% endif %}{% if not loop.last %} | {% endif %}{% endfor %}{% if not loop.last %} → {% endif %}{% endfor %}</td>
+    <td><div data-flow-chart></div></td>
     <td>{% if f.job %}<a href="{{ prefix }}/jobs/{{ f.job }}" class="status running">{{ runner("mini") }}running</a>
       {% if f.asking %}<br><a href="{{ prefix }}/jobs/{{ f.job }}"><strong>waiting for your approval</strong></a> <span class="muted">({{ f.asking | join(", ") }})</span>{% endif %}
       {% elif f.last %}<a href="{{ prefix }}/jobs/{{ f.last.id }}" class="status {{ f.last.status }}">{{ f.last.status }}</a> <span class="muted mono">{{ f.last.finished or "" }}</span>
@@ -59,6 +60,8 @@
   }
   for (const row of document.querySelectorAll("[data-flow]")) {
     const name = row.dataset.flow, box = row.querySelector("[data-flow-error]");
+    const values = JSON.parse(row.dataset.values);
+    OmniaFlowChart.draw(row.querySelector("[data-flow-chart]"), {...values, job: values.job}, values.states);
     for (const button of row.querySelectorAll("[data-flow-run]")) button.onclick = async () => {
       const kind = JSON.parse(row.dataset.values).stage;
       if (kind !== "develop" && !confirm(`Run the flow ${name} (stage ${kind})? Its blocks may merge, push and tag.`)) return;
