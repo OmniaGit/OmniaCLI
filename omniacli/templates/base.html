@@ -161,7 +161,8 @@ header a:hover { color: var(--accent); }
   background: var(--panel); border: 1px solid var(--border); border-top-width: 0; }
 .menu-items a:first-child { border-top-width: 1px; border-radius: var(--r) var(--r) 0 0; }
 .menu-items a:last-child { border-radius: 0 0 var(--r) var(--r); }
-main { padding: 20px; max-width: 1400px; margin: 0 auto; }
+/* the whole width of the window: the lists, charts and drawings use it */
+main { padding: 20px; }
 a { color: var(--accent); }
 h1 { font-size: 20px; margin: 0 0 16px; }
 h2 { font-size: 17px; margin: 0; }
@@ -348,7 +349,7 @@ svg.spark { width: 160px; height: 28px; display: block; }
 @media (prefers-reduced-motion: reduce) {
   .runner *, .job-done, .thumb, .danger-sign, .toast { animation: none !important; }
 }
-.site-foot { max-width: 1400px; margin: 0 auto; padding: 8px 20px 20px; font-size: 12px; }
+.site-foot { padding: 8px 20px 20px; font-size: 12px; }
 .help { max-width: 900px; line-height: 1.6; }
 .help h2 { font-size: 19px; margin: 28px 0 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .help h3 { font-size: 15px; margin: 20px 0 6px; }
