@@ -6445,6 +6445,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     # --- flows (flows.py) ----------------------------------------------------------
 
     flows_lock = asyncio.Lock()
+    # the approval blocks waiting for an answer: {(flow job, block): future of (approved, by)}
+    approvals: dict[tuple[str, str], asyncio.Future] = {}
 
     def flows_file() -> Path:
         return settings.builds_file.parent / "flows.yaml"
@@ -6464,7 +6466,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             key = f"flow/{name}"
             running = jobs.running_on(key)
             last = next((j for j in reversed(jobs.jobs.values()) if j.kind == "flow" and j.instances == [key]), None)
-            out.append({"name": name, **flows.to_dict(flow), "columns": flow.columns(),
+            asking = [b for b, s in ((running.result or {}).get("blocks", {}) if running else {}).items()
+                      if s.get("asking")]
+            out.append({"name": name, **flows.to_dict(flow), "columns": flow.columns(), "asking": asking,
                         "problems": flows.problems(flow, recipes),
                         "job": running.id if running else None,
                         "last": {"id": last.id, "status": last.status, "finished": last.finished,
@@ -6501,9 +6505,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 f"{flow.by or 'nobody'}, who has no email: set it on the Users page")
             author = (flow.by, email)
         checks = flow.check_blocks()
-        state = {block: ({"recipe": r} if isinstance(r, str) else {"check": r.block, "junit": str(r)}
-                         if isinstance(r, flows.CheckBlock) else {"repository": r.url}) | {"status": "waiting"}
+        asks = flow.approve_blocks()
+        state = {block: flows.to_dict(dataclasses.replace(flow, blocks={block: r}, links=[], when={}))["blocks"][block]
                  for block, r in flow.blocks.items()}
+        state = {block: ({"recipe": s} if isinstance(s, str) else dict(s)) | {"status": "waiting"}
+                 for block, s in state.items()}
         job.result = {"kind": kind, "flow": flow.name, "blocks": state}
         job.log(f"--- {kind} run of the flow {flow.name}: "
                 + " | ".join(", ".join(column) for column in flow.columns()))
@@ -6549,6 +6555,28 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if not holds:
                 raise JobFailed(f"{check} does not hold ({read})")
 
+        async def approval_step(block: str) -> None:
+            """Waits for an admin's answer (the job's page, the Flows list)
+            until the block's time runs out."""
+            ask = asks[block]
+            future = asyncio.get_running_loop().create_future()
+            approvals[(job.id, block)] = future
+            deadline = datetime.datetime.now() + datetime.timedelta(seconds=ask.seconds)
+            state[block].update(asking=True, until=deadline.isoformat(timespec="seconds"))
+            job.log(f"--- {block}: waiting for an admin to approve: {ask.question} "
+                    f"(until {deadline:%Y-%m-%d %H:%M})")
+            try:
+                approved, by = await asyncio.wait_for(future, ask.seconds)
+            except asyncio.TimeoutError:
+                raise JobFailed(f"nobody answered within {ask.within}") from None
+            finally:
+                approvals.pop((job.id, block), None)
+                state[block].pop("asking", None)
+            state[block]["by"] = by
+            if not approved:
+                raise JobFailed(f"refused by {by}")
+            job.log(f"--- {block}: approved by {by}")
+
         def line_holds(a: str, b: str) -> bool:
             status_a, wanted = state[a]["status"], flow.condition(a, b)
             if wanted == "success":
@@ -6590,6 +6618,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         job.log(f"--- {block}: the repository {repo_blocks[block].name}")
                         waiting[asyncio.ensure_future(repository_step(block))] = block
                         continue
+                    if block in asks:
+                        entry.update(status="running", job=job.id)
+                        waiting[asyncio.ensure_future(approval_step(block))] = block
+                        continue
                     child = build_job(recipes[block], f"flow {flow.name}: {job.source}", kind=kind,
                                       flow={"commits": commits_for(block), "versions": dict(versions)})
                     entry.update(status="running", job=child.id)
@@ -6603,6 +6635,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     if not block:
                         continue
                     entry = state[block]
+                    if block in asks:
+                        try:
+                            future.result()
+                            entry["status"] = SUCCESS
+                        except JobFailed as exc:
+                            entry.update(status="failed", error=str(exc))
+                            job.log(f"--- {block}: failed: {exc}")
+                        continue
                     if block in repo_blocks:
                         try:
                             made[block] = future.result()
@@ -6627,7 +6667,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 future.cancel()
                 if not block:
                     continue
-                if block not in repo_blocks:
+                if block not in repo_blocks and block not in asks:
                     jobs.stop(state[block]["job"], f"the flow {flow.name}")
                 state[block]["status"] = "stopped"
             raise
@@ -6637,6 +6677,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if bad:
             raise JobFailed("blocks that did not succeed: "
                             + ", ".join(f"{b} ({state[b]['status']})" for b in bad))
+
+    @app.post("/api/flows/runs/{job_id}/{block}/answer")
+    async def flow_answer(job_id: str, block: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """An admin's answer to an approval block of a running flow:
+        {"approve": true} or false. A person answers: a logged-in user."""
+        if me.kind != "user":
+            return refuse("A person approves: an admin logged in, not a token or a link")
+        approve = payload.get("approve")
+        if approve not in (True, False):
+            return refuse("approve is true or false")
+        future = approvals.get((job_id, block))
+        if future is None or future.done():
+            return refuse(f"The block {block} of job {job_id} is not waiting for an answer", status.HTTP_404_NOT_FOUND)
+        future.set_result((approve, me.name))
+        return {"ok": True}
 
     @app.get("/api/flows", dependencies=[Depends(admin)])
     async def flows_list():

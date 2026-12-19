@@ -12,8 +12,9 @@
     <td><strong>{{ f.label or f.name }}</strong>{% if f.label %}<br><span class="muted mono">{{ f.name }}</span>{% endif %}
       <br><span class="muted">stage {{ f.stage }}{% if f.by %} · author {{ f.by }}{% endif %}</span>
       {% for problem in f.problems %}<br><span class="error">{{ problem }}</span>{% endfor %}</td>
-    <td>{% for column in f.columns %}{% for block in column %}{% set b = f.blocks[block] %}<span class="mono" title="{% if b is string %}recipe {{ b }}{% elif b.check %}check {{ b.check }}: {{ b.junit }}{% else %}repository {{ b.repository }}: {{ b.do | join('; ') }}{% endif %}">{{ block }}</span>{% if f.last and f.last.blocks.get(block) %} <span class="status {{ f.last.blocks[block].status }}">{{ f.last.blocks[block].status }}</span>{% endif %}{% if not loop.last %} | {% endif %}{% endfor %}{% if not loop.last %} → {% endif %}{% endfor %}</td>
+    <td>{% for column in f.columns %}{% for block in column %}{% set b = f.blocks[block] %}<span class="mono" title="{% if b is string %}recipe {{ b }}{% elif b.check %}check {{ b.check }}: {{ b.junit }}{% elif b.approve %}approval: {{ b.approve }} (within {{ b.within }}){% else %}repository {{ b.repository }}: {{ b.do | join('; ') }}{% endif %}">{{ block }}</span>{% if f.last and f.last.blocks.get(block) %} <span class="status {{ f.last.blocks[block].status }}">{{ f.last.blocks[block].status }}</span>{% endif %}{% if not loop.last %} | {% endif %}{% endfor %}{% if not loop.last %} → {% endif %}{% endfor %}</td>
     <td>{% if f.job %}<a href="{{ prefix }}/jobs/{{ f.job }}" class="status running">{{ runner("mini") }}running</a>
+      {% if f.asking %}<br><a href="{{ prefix }}/jobs/{{ f.job }}"><strong>waiting for your approval</strong></a> <span class="muted">({{ f.asking | join(", ") }})</span>{% endif %}
       {% elif f.last %}<a href="{{ prefix }}/jobs/{{ f.last.id }}" class="status {{ f.last.status }}">{{ f.last.status }}</a> <span class="muted mono">{{ f.last.finished or "" }}</span>
       {% else %}<span class="muted">never run</span>{% endif %}</td>
     <td><div class="actions" style="margin: 0">
@@ -35,6 +36,7 @@
     <label for="fl-blocks">Blocks</label><div><textarea id="fl-blocks" class="mono" rows="4" placeholder="tests multycapture-tests"></textarea>
       <span class="muted">one per line: the block's name, then the recipe it runs; or a repository block:
         <span class="mono">&lt;name&gt; repository &lt;https url&gt; merge &lt;branch&gt; into &lt;branch&gt;; tag &lt;name&gt;</span>
+        or an approval: <span class="mono">&lt;name&gt; approve 24h &lt;the question&gt;</span> (it waits for an admin's answer on the run's page, at most that long: m, h or d);
         or a check of the junit results of a block before it: <span class="mono">&lt;name&gt; check &lt;block&gt; failures &lt;= 0</span> (or <span class="mono">passed &gt;= 95%</span>);
         (repository operations take, merge, push, branch … from, tag; a merge stays here until a push sends it, so a recipe on a linked OmniaCLI needs the push before it; its commits made as you, with your email of the Users page)</span></div>
     <label for="fl-links">Lines</label><div><textarea id="fl-links" class="mono" rows="3" placeholder="tests -> build"></textarea>
@@ -69,6 +71,7 @@
       $("fl-name").value = f.name; $("fl-label").value = f.label || ""; $("fl-stage").value = f.stage || "develop";
       $("fl-blocks").value = Object.entries(f.blocks).map(([b, r]) =>
         typeof r === "string" ? `${b} ${r}` : r.check ? `${b} check ${r.check} ${r.junit}`
+          : r.approve ? `${b} approve ${r.within} ${r.approve}`
           : `${b} repository ${r.repository} ${r.do.join("; ")}`).join("\n");
       $("fl-links").value = (f.links || []).join("\n");
       $("flow-form").open = true;
@@ -83,6 +86,7 @@
     for (const line of $("fl-blocks").value.split("\n").map((l) => l.trim()).filter(Boolean)) {
       const w = line.split(/\s+/);
       if (w[1] === "check") blocks[w[0]] = {check: w[2] || "", junit: w.slice(3).join(" ")};
+      else if (w[1] === "approve") blocks[w[0]] = {approve: w.slice(3).join(" "), within: w[2] || ""};
       else if (w[1] === "repository")
         blocks[w[0]] = {repository: w[2] || "", do: w.slice(3).join(" ").split(";").map((o) => o.trim()).filter(Boolean)};
       else blocks[w[0]] = w[1] || "";

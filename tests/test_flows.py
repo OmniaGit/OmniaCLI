@@ -303,3 +303,62 @@ async def test_a_check_decides_which_blocks_go_on(client, fake_vbox, tmp_path, m
     assert run["status"] == ("failed" if failed else "success")
     if expected["check"] != "skipped":
         assert "10 tests in 1 junit file(s): 10 passed" in blocks["check"]["read"]
+
+
+async def ask_and_wait(client, flow_job: str, block: str):
+    import asyncio
+    for _ in range(400):
+        data = (await client.get(f"/api/jobs/{flow_job}", headers=auth())).json()
+        if (data.get("result") or {}).get("blocks", {}).get(block, {}).get("asking"):
+            return data
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{block} never asked")
+
+
+@pytest.mark.parametrize("approve", [True, False])
+async def test_an_approval_block_waits_for_an_admin(client, fake_vbox, tmp_path, monkeypatch, approve):
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    resp = await client.post("/api/flows/save", headers=auth(), json={
+        "name": "asked", "blocks": {"unit": "app-unit", "ok": {"approve": "Build it?", "within": "1h"}, "build": "app"},
+        "links": ["unit -> ok", "ok -> build"]})
+    assert resp.status_code == 200, resp.text
+    assert flows.parse("asked", {"blocks": {"ok": {"approve": "Build it?", "within": "1h"}}}).blocks["ok"].seconds == 3600
+    job = (await client.post("/api/flows/asked/run", headers=auth())).json()["job"]
+    data = await ask_and_wait(client, job, "ok")
+    assert data["result"]["blocks"]["ok"]["approve"] == "Build it?" and data["result"]["blocks"]["build"]["status"] == "waiting"
+    rows = (await client.get("/api/flows", headers=auth())).json()["flows"]
+    assert next(r for r in rows if r["name"] == "asked")["asking"] == ["ok"]
+    resp = await client.post(f"/api/flows/runs/{job}/ok/answer", headers=auth(), json={"approve": approve})
+    assert resp.status_code == 200, resp.text
+    data = await wait_job(client, job)
+    blocks = data["result"]["blocks"]
+    assert blocks["ok"]["by"] == "admin" and "asking" not in blocks["ok"]
+    if approve:
+        assert data["status"] == "success" and blocks["build"]["status"] == "success"
+    else:
+        assert data["status"] == "failed" and blocks["build"]["status"] == "skipped"
+        assert blocks["ok"]["error"] == "refused by admin"
+    resp = await client.post(f"/api/flows/runs/{job}/ok/answer", headers=auth(), json={"approve": True})
+    assert resp.status_code == 404
+
+
+async def test_an_approval_nobody_gives_fails_in_time(client, fake_vbox, tmp_path, monkeypatch):
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    monkeypatch.setitem(flows.WITHIN_SECONDS, "m", 0.3)
+    await client.post("/api/flows/save", headers=auth(), json={
+        "name": "late", "blocks": {"ok": {"approve": "Go?", "within": "1m"}, "warn": "app-unit"},
+        "links": ["ok -> warn if failed"]})
+    data = await wait_job(client, (await client.post("/api/flows/late/run", headers=auth())).json()["job"])
+    blocks = data["result"]["blocks"]
+    assert blocks["ok"]["status"] == "failed" and blocks["ok"]["error"] == "nobody answered within 1m"
+    assert blocks["warn"]["status"] == "success"
+
+
+@pytest.mark.parametrize("data, error", [
+    ({"approve": ""}, "approve is the question"),
+    ({"approve": "Go?", "within": "40d"}, "at most 30d"),
+    ({"approve": "Go?", "within": "soon"}, "at most 30d"),
+])
+def test_what_an_approval_block_refuses(data, error):
+    with pytest.raises(ConfigError, match=error):
+        flows.parse("f", {"blocks": {"ok": data}})

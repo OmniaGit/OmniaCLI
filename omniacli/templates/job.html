@@ -41,6 +41,9 @@
     <span class="job-state-text">{{ {"interrupted": "Interrupted: OmniaCLI stopped while it ran", "stopped": "Stopped by an administrator"}.get(job.status, "Failed: see the error and the log below") }}</span>
   </div>
 </div>
+{# a flow's approval blocks waiting for an answer (flows.py): the question,
+   until when, and the two buttons #}
+<div id="approvals"></div>
 {# the steps of a job that has them (result.progress: a copy from a link, a backup for
    a puller, a build of a recipe), with the bytes of a transfer, and for a step
    that expects its time (a build: from the history) its share of it and the
@@ -134,10 +137,45 @@
     document.getElementById("error").textContent = data.error || "";
     if ({{ can_act | tojson }} && data.status === "success" && data.result && data.result.download) offerDownload(data.result);
     if (data.result && data.result.progress) showSteps(data.result.progress, data.status);
+    showApprovals(data.result && data.result.blocks);
     const done = ["success", "failed", "interrupted", "stopped"].includes(data.status);
     const stop = document.getElementById("stop-form");
     if (stop && done) stop.hidden = true;
     if (!done) setTimeout(poll, 1500);
+  }
+  // a flow's blocks that wait for an admin's answer
+  function showApprovals(blocks) {
+    const box = document.getElementById("approvals");
+    const asking = Object.entries(blocks || {}).filter(([, b]) => b.asking);
+    const key = asking.map(([n]) => n).join(",");
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.replaceChildren();
+    for (const [name, b] of asking) {
+      const panel = document.createElement("div");
+      panel.className = "panel"; panel.style.margin = "0 0 14px"; panel.style.padding = "10px 14px";
+      const text = document.createElement("p");
+      text.append(Object.assign(document.createElement("strong"), {textContent: b.approve}));
+      text.append(` (block ${name}, waits until ${b.until.replace("T", " ")})`);
+      const error = Object.assign(document.createElement("span"), {className: "error", hidden: true});
+      const actions = document.createElement("div"); actions.className = "actions";
+      for (const [label, approve] of [["Approve", true], ["Refuse", false]]) {
+        const button = Object.assign(document.createElement("button"), {type: "button", textContent: label});
+        if (!approve) button.className = "danger";
+        button.onclick = async () => {
+          if (!confirm(`${label}: ${b.approve}?`)) return;
+          const resp = await fetch("{{ prefix }}/api/flows/runs/{{ job.id }}/" + encodeURIComponent(name) + "/answer",
+            {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({approve})});
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) { error.textContent = data.error || data.detail || ("Error " + resp.status); error.hidden = false; return; }
+          box.dataset.key = ""; panel.remove();
+        };
+        actions.append(button);
+      }
+      actions.append(error);
+      panel.append(text, actions);
+      box.append(panel);
+    }
   }
   // the job cannot be read any more (no longer yours, or gone): said, not
   // asked again, so the page does not look as if it still ran

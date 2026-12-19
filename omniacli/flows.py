@@ -146,6 +146,40 @@ class CheckBlock:
         return f"{self.metric} {self.op} {self.value}{'%' if self.percent else ''}"
 
 
+# how long an approval block waits: <n>m, <n>h or <n>d, at most 30 days
+WITHIN = re.compile(r"\s*(\d{1,5})\s*([mhd])\s*")
+WITHIN_SECONDS = {"m": 60, "h": 3600, "d": 86400}
+WITHIN_MAX = 30 * 86400
+
+
+@dataclass
+class ApproveBlock:
+    """Waits for a person (an admin, logged in) to approve the run: it
+    succeeds when approved, fails when refused or when nobody answers
+    within its time."""
+    question: str
+    within: str = "24h"
+
+    @property
+    def seconds(self) -> int:
+        number, unit = WITHIN.fullmatch(self.within).groups()
+        return int(number) * WITHIN_SECONDS[unit]
+
+
+def parse_approve(data: dict, where: str) -> ApproveBlock:
+    unknown = set(data) - {"approve", "within"}
+    if unknown:
+        raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
+    question = str(data.get("approve") or "").strip()
+    within = str(data.get("within") or "24h").strip()
+    if not question:
+        raise ConfigError(f"{where}: approve is the question asked (what the person approves)")
+    match = WITHIN.fullmatch(within)
+    if not match or not 0 < int(match.group(1)) * WITHIN_SECONDS[match.group(2)] <= WITHIN_MAX:
+        raise ConfigError(f"{where}: within is how long it waits, <n>m, <n>h or <n>d, at most 30d")
+    return ApproveBlock(question[:300], within.replace(" ", ""))
+
+
 def parse_check(data: dict, where: str) -> CheckBlock:
     unknown = set(data) - {"check", "junit"}
     if unknown:
@@ -187,6 +221,9 @@ class Flow:
 
     def check_blocks(self) -> dict[str, CheckBlock]:
         return {b: r for b, r in self.blocks.items() if isinstance(r, CheckBlock)}
+
+    def approve_blocks(self) -> dict[str, ApproveBlock]:
+        return {b: r for b, r in self.blocks.items() if isinstance(r, ApproveBlock)}
 
     def condition(self, a: str, b: str) -> str:
         """success, failed or always: what the line a -> b waits for."""
@@ -255,6 +292,9 @@ def parse(name: str, data) -> Flow:
             continue
         if isinstance(recipe, dict) and "check" in recipe:
             blocks[block] = parse_check(recipe, f"{where}, block {block}")
+            continue
+        if isinstance(recipe, dict) and "approve" in recipe:
+            blocks[block] = parse_approve(recipe, f"{where}, block {block}")
             continue
         if isinstance(recipe, dict):
             unknown = set(recipe) - {"recipe"}
@@ -329,9 +369,15 @@ def to_dict(flow: Flow) -> dict:
     if flow.by:
         out["by"] = flow.by
     out["stage"] = flow.stage
-    out["blocks"] = {b: r if isinstance(r, str) else {"check": r.block, "junit": str(r)}
-                     if isinstance(r, CheckBlock) else {"repository": r.url, "do": [str(o) for o in r.do]}
-                     for b, r in flow.blocks.items()}
+    def block(r):
+        if isinstance(r, str):
+            return r
+        if isinstance(r, CheckBlock):
+            return {"check": r.block, "junit": str(r)}
+        if isinstance(r, ApproveBlock):
+            return {"approve": r.question, "within": r.within}
+        return {"repository": r.url, "do": [str(o) for o in r.do]}
+    out["blocks"] = {b: block(r) for b, r in flow.blocks.items()}
     if flow.links:
         suffix = {"failed": " if failed", "always": " always"}
         out["links"] = [f"{a} -> {b}{suffix.get(flow.when.get((a, b)), '')}" for a, b in flow.links]

@@ -942,8 +942,23 @@ multycapture:
   user with the email of the Users page; a flow with a repository block
   is saved only by a user with an email.
 - The Jobs page shows each flow's blocks column by column in time, with
-  the status of each in the last run. Not done yet: a block waiting for a
-  person's approval, the drawing.
+  the status of each in the last run. Not done yet: the drawing.
+- **An approval block** stops the run until an admin answers:
+
+  ```yaml
+  ok:
+    approve: Push 2026 to GitHub?   # the question
+    within: 24h                     # m, h or d; at most 30d (24h when left out)
+  ```
+
+  The run's page shows the question with Approve and Refuse, and the Flows
+  list says the flow is waiting for an approval. Approved, the block
+  succeeds; refused, or with no answer in time, it fails (with who refused
+  it), and lines `if failed` can follow it. Only a person answers: an
+  admin logged in, not an MCP token or a link (`POST
+  /api/flows/runs/<job>/<block>/answer` with `{"approve": true}` or
+  `false`). A run stopped, or OmniaCLI restarted, while it waits ends the
+  run.
 - **A line's condition**: `a -> b` starts b when a succeeded; `a -> b if
   failed` only when a failed (to warn, to clean up); `a -> b always` when
   a ended either way. A block whose lines are not all met is skipped, and
