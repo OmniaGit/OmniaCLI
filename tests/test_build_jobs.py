@@ -81,7 +81,8 @@ async def test_a_build_takes_its_machine_and_lets_it_go(client, fake_vbox, tmp_p
     assert [b["name"] for b in listed] == ["api", "other"] and listed[0]["problems"] == []
 
     job = (await client.post("/api/builds/api/run", headers=auth())).json()["job"]
-    await wait_for(tmp_path / "one.env", "the build script")
+    # the installer: the script writes it after its env and cwd files
+    await wait_for(tmp_path / "out" / "one.exe", "the build script")
     env = env_of(tmp_path, "one")
     assert env["OMNIACLI_MACHINE"] == "builder" and env["OMNIACLI_BUILD"] == job
     assert env["OMNIACLI_URL"].startswith("http://") and "OMNIACLI_TOKEN_FILE" not in env
