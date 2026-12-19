@@ -6500,7 +6500,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise JobFailed(f"the repository blocks commit as the flow's author, "
                                 f"{flow.by or 'nobody'}, who has no email: set it on the Users page")
             author = (flow.by, email)
-        state = {block: ({"recipe": r} if isinstance(r, str) else {"repository": r.url}) | {"status": "waiting"}
+        checks = flow.check_blocks()
+        state = {block: ({"recipe": r} if isinstance(r, str) else {"check": r.block, "junit": str(r)}
+                         if isinstance(r, flows.CheckBlock) else {"repository": r.url}) | {"status": "waiting"}
                  for block, r in flow.blocks.items()}
         job.result = {"kind": kind, "flow": flow.name, "blocks": state}
         job.log(f"--- {kind} run of the flow {flow.name}: "
@@ -6531,6 +6533,30 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                           if a in made and buildsources.repository_key(repo_blocks[a].url) == key), None)
             return await buildsources.repository_block(job, repo_blocks[block], f"flow-{flow.name}-{block}",
                                                        settings.builds_dir, options, author, start)
+
+        def check_step(block: str) -> None:
+            """A check block: the junit xml files among the results of the
+            block it checks, in that recipe's output folder."""
+            check = checks[block]
+            output = buildsources.work_dir(settings.builds_dir, flow.blocks[check.block]) / "output"
+            names = state[check.block].get("results") or []
+            counts = flows.junit_counts([output / n for n in names if n.lower().endswith(".xml")])
+            if not counts["files"]:
+                raise JobFailed(f"{check.block} made no junit xml result ({', '.join(names) or 'no result'})")
+            holds, read = flows.check_holds(check, counts)
+            state[block]["read"] = read
+            job.log(f"--- {block}: {check.block}: {read}")
+            if not holds:
+                raise JobFailed(f"{check} does not hold ({read})")
+
+        def line_holds(a: str, b: str) -> bool:
+            status_a, wanted = state[a]["status"], flow.condition(a, b)
+            if wanted == "success":
+                return status_a == SUCCESS
+            if wanted == "failed":
+                return status_a in ("failed", "interrupted")
+            return status_a in (SUCCESS, "failed", "interrupted")
+
         waiting: dict[asyncio.Future, str] = {}
         try:
             while True:
@@ -6539,27 +6565,43 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     if entry["status"] != "waiting":
                         continue
                     before = flow.before(block)
-                    bad = [a for a in before if state[a]["status"] in ("failed", "stopped", "skipped", "interrupted")]
-                    if bad:
-                        entry["status"] = "skipped"
-                        job.log(f"--- {block}: skipped ({', '.join(bad)} did not succeed)")
+                    if any(state[a]["status"] in ("waiting", "running") for a in before):
                         continue
-                    if all(state[a]["status"] == "success" for a in before):
-                        if block in repo_blocks:
-                            entry.update(status="running", job=job.id)
-                            job.log(f"--- {block}: the repository {repo_blocks[block].name}")
-                            waiting[asyncio.ensure_future(repository_step(block))] = block
-                            continue
-                        child = build_job(recipes[block], f"flow {flow.name}: {job.source}", kind=kind,
-                                          flow={"commits": commits_for(block), "versions": dict(versions)})
-                        entry.update(status="running", job=child.id)
-                        job.log(f"--- {block}: {flow.blocks[block]} started (job {child.id})")
-                        waiting[asyncio.ensure_future(jobs.wait(child))] = block
+                    unmet = [a for a in before if not line_holds(a, block)]
+                    if unmet:
+                        entry["status"] = "skipped"
+                        job.log(f"--- {block}: skipped (" + ", ".join(
+                            f"{a} {state[a]['status']}, the line waits for {flow.condition(a, block)}"
+                            for a in unmet) + ")")
+                        continue
+                    if block in checks:
+                        try:
+                            check_step(block)
+                            entry["status"] = SUCCESS
+                            job.log(f"--- {block}: success, {checks[block]} holds")
+                        except JobFailed as exc:
+                            entry.update(status="failed", error=str(exc))
+                            job.log(f"--- {block}: failed: {exc}")
+                        # the blocks after it may start now
+                        waiting[asyncio.ensure_future(asyncio.sleep(0))] = ""
+                        continue
+                    if block in repo_blocks:
+                        entry.update(status="running", job=job.id)
+                        job.log(f"--- {block}: the repository {repo_blocks[block].name}")
+                        waiting[asyncio.ensure_future(repository_step(block))] = block
+                        continue
+                    child = build_job(recipes[block], f"flow {flow.name}: {job.source}", kind=kind,
+                                      flow={"commits": commits_for(block), "versions": dict(versions)})
+                    entry.update(status="running", job=child.id)
+                    job.log(f"--- {block}: {flow.blocks[block]} started (job {child.id})")
+                    waiting[asyncio.ensure_future(jobs.wait(child))] = block
                 if not waiting:
                     break
                 done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
                 for future in done:
                     block = waiting.pop(future)
+                    if not block:
+                        continue
                     entry = state[block]
                     if block in repo_blocks:
                         try:
@@ -6573,7 +6615,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     child = future.result()
                     entry = state[block]
                     result = child.result or {}
-                    entry.update(status=child.status, version=result.get("version", ""))
+                    entry.update(status=child.status, version=result.get("version", ""),
+                                 results=list(result.get("results") or []))
                     if child.status == SUCCESS and recipes[block].recipe.type == "build" and result.get("version"):
                         versions[flow.blocks[block]] = result["version"]
                     job.log(f"--- {block}: {child.status}"
@@ -6582,11 +6625,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except asyncio.CancelledError:
             for future, block in waiting.items():
                 future.cancel()
+                if not block:
+                    continue
                 if block not in repo_blocks:
                     jobs.stop(state[block]["job"], f"the flow {flow.name}")
                 state[block]["status"] = "stopped"
             raise
-        bad = [b for b, entry in state.items() if entry["status"] != SUCCESS]
+        # a block skipped because its line's condition was not met (one
+        # waiting for a failure that did not come) is no failure of the run
+        bad = [b for b, entry in state.items() if entry["status"] in ("failed", "stopped", "interrupted")]
         if bad:
             raise JobFailed("blocks that did not succeed: "
                             + ", ".join(f"{b} ({state[b]['status']})" for b in bad))

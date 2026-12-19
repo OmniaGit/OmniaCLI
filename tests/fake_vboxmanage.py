@@ -100,7 +100,7 @@ def guest_run(vm: dict, args: list):
             folder = next(f for f in vm.get("shared_folders", []) if f["mount_point"].upper() == f"{letter.upper()}:")
             target = Path(folder["path"]).joinpath(*inside.split("\\"))
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("made in the guest\n")
+            target.write_text(script.get("content", "made in the guest\n"))
         if script.get("sleep"):
             # a long program (stopped by its job)
             save()

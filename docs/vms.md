@@ -942,8 +942,26 @@ multycapture:
   user with the email of the Users page; a flow with a repository block
   is saved only by a user with an email.
 - The Jobs page shows each flow's blocks column by column in time, with
-  the status of each in the last run. Not done yet: lines with a
-  condition (on failure, always), decision blocks, the drawing.
+  the status of each in the last run. Not done yet: a block waiting for a
+  person's approval, the drawing.
+- **A line's condition**: `a -> b` starts b when a succeeded; `a -> b if
+  failed` only when a failed (to warn, to clean up); `a -> b always` when
+  a ended either way. A block whose lines are not all met is skipped, and
+  so are the blocks after it that wait for its success. The run fails
+  when a block failed (a block skipped because the failure it waited for
+  did not come is no failure).
+- **A check block** reads the junit xml files among the results of a
+  recipe block before it and succeeds when its condition holds:
+
+  ```yaml
+  gate:
+    check: tests                 # the block whose results it reads
+    junit: failures <= 0         # failures, errors or passed; passed >= 95% a share
+  ```
+
+  The share is of the tests run (the skipped ones aside). With lines
+  `gate -> push` and `gate -> warn if failed`, the push goes only when the
+  check holds, the warning only when it does not.
 - **A script block** is a block that runs a recipe of type `script`: no
   repository, only steps, its scripts among its `tools` (the tools folder
   of the OmniaCLI that runs it, `{tools}` in the machine). Like every

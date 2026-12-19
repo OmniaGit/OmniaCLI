@@ -122,7 +122,43 @@ def parse_operation(text: str, where: str) -> Operation:
     if not op.names:
         raise bad
     return op
-LINK = re.compile(r"\s*([^\s>-][^\s]*)\s*->\s*([^\s]+)\s*")
+LINK = re.compile(r"\s*([^\s>-][^\s]*?)\s*->\s*([^\s]+)(?:\s+(if failed|always))?\s*")
+# when a line lets the block after it start: the block before succeeded
+# (the default), failed, or ended either way
+WHEN = {"": "success", "if failed": "failed", "always": "always"}
+# a check block's condition on the junit xml results of a block before it
+CHECK = re.compile(r"\s*(failures|errors|passed)\s*(<=|>=|==|<|>)\s*(\d{1,6})(%?)\s*")
+
+
+@dataclass
+class CheckBlock:
+    """Reads the junit xml files among the results of a block before it
+    (block) and succeeds when the condition holds: failures and errors
+    counted, passed counted or, with %, the share of the tests run (the
+    skipped ones aside)."""
+    block: str
+    metric: str
+    op: str
+    value: int
+    percent: bool = False
+
+    def __str__(self) -> str:
+        return f"{self.metric} {self.op} {self.value}{'%' if self.percent else ''}"
+
+
+def parse_check(data: dict, where: str) -> CheckBlock:
+    unknown = set(data) - {"check", "junit"}
+    if unknown:
+        raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
+    block = str(data.get("check") or "").strip()
+    match = CHECK.fullmatch(str(data.get("junit") or ""))
+    if not block or not match:
+        raise ConfigError(f"{where}: a check is {{check: <block>, junit: <failures|errors|passed> <op> <n>[%]}}, "
+                          "e.g. failures <= 0 or passed >= 95%")
+    metric, op, value, percent = match.groups()
+    if percent and metric != "passed":
+        raise ConfigError(f"{where}: a share (%) is of the passed tests")
+    return CheckBlock(block, metric, op, int(value), bool(percent))
 
 
 @dataclass
@@ -132,6 +168,8 @@ class Flow:
     blocks: dict[str, "str | RepositoryBlock"]
     # (from, to)
     links: list[tuple[str, str]] = field(default_factory=list)
+    # a line's condition when it is not success: {(from, to): failed | always}
+    when: dict[tuple[str, str], str] = field(default_factory=dict)
     label: str = ""
     # the author: the OmniaCLI user who saved it, who makes the commits of
     # its repository blocks
@@ -146,6 +184,13 @@ class Flow:
 
     def repository_blocks(self) -> dict[str, RepositoryBlock]:
         return {b: r for b, r in self.blocks.items() if isinstance(r, RepositoryBlock)}
+
+    def check_blocks(self) -> dict[str, CheckBlock]:
+        return {b: r for b, r in self.blocks.items() if isinstance(r, CheckBlock)}
+
+    def condition(self, a: str, b: str) -> str:
+        """success, failed or always: what the line a -> b waits for."""
+        return self.when.get((a, b), "success")
 
     def ancestors(self, block: str) -> list[str]:
         """Every block before it (by the lines), in the flow's order."""
@@ -208,6 +253,9 @@ def parse(name: str, data) -> Flow:
         if isinstance(recipe, dict) and "repository" in recipe:
             blocks[block] = parse_repository_block(recipe, f"{where}, block {block}")
             continue
+        if isinstance(recipe, dict) and "check" in recipe:
+            blocks[block] = parse_check(recipe, f"{where}, block {block}")
+            continue
         if isinstance(recipe, dict):
             unknown = set(recipe) - {"recipe"}
             if unknown:
@@ -221,14 +269,18 @@ def parse(name: str, data) -> Flow:
     if not isinstance(links_data, list):
         raise ConfigError(f"{where}: links is a list of lines <block> -> <block>")
     links: list[tuple[str, str]] = []
+    when: dict[tuple[str, str], str] = {}
     for entry in links_data:
+        condition = ""
         if isinstance(entry, (list, tuple)) and len(entry) == 2:
             a, b = str(entry[0]).strip(), str(entry[1]).strip()
         else:
             match = LINK.fullmatch(str(entry))
             if not match:
-                raise ConfigError(f"{where}: {entry!r} is not a line <block> -> <block>")
-            a, b = match.groups()
+                raise ConfigError(f"{where}: {entry!r} is not a line <block> -> <block> [if failed | always]")
+            a, b, condition = match.groups()
+        if WHEN[condition or ""] != "success":
+            when[(a, b)] = WHEN[condition or ""]
         for end in (a, b):
             if end not in blocks:
                 raise ConfigError(f"{where}: the line {a} -> {b} names no block {end}")
@@ -243,8 +295,12 @@ def parse(name: str, data) -> Flow:
     if stage not in STAGES:
         raise ConfigError(f"{where}: stage is {', '.join(STAGES)}")
     flow = Flow(name=name, blocks=blocks, links=links, label=str(data.get("label") or "").strip()[:200], by=by,
-                stage=stage)
+                stage=stage, when=when)
     order(flow)
+    for block, check in flow.check_blocks().items():
+        if check.block not in flow.ancestors(block) or not isinstance(flow.blocks[check.block], str):
+            raise ConfigError(f"{where}, block {block}: it checks {check.block}, which must be a recipe block "
+                              "before it (a line brings it there)")
     return flow
 
 
@@ -273,16 +329,56 @@ def to_dict(flow: Flow) -> dict:
     if flow.by:
         out["by"] = flow.by
     out["stage"] = flow.stage
-    out["blocks"] = {b: r if isinstance(r, str) else {"repository": r.url, "do": [str(o) for o in r.do]}
+    out["blocks"] = {b: r if isinstance(r, str) else {"check": r.block, "junit": str(r)}
+                     if isinstance(r, CheckBlock) else {"repository": r.url, "do": [str(o) for o in r.do]}
                      for b, r in flow.blocks.items()}
     if flow.links:
-        out["links"] = [f"{a} -> {b}" for a, b in flow.links]
+        suffix = {"failed": " if failed", "always": " always"}
+        out["links"] = [f"{a} -> {b}{suffix.get(flow.when.get((a, b)), '')}" for a, b in flow.links]
     return out
 
 
 def problems(flow: Flow, recipes: set[str]) -> list[str]:
     """What keeps the flow from running: a block's recipe missing."""
     return [f"block {b}: no recipe {r}" for b, r in flow.recipes().items() if r not in recipes]
+
+
+def junit_counts(paths: list[Path]) -> dict[str, int]:
+    """tests, failures, errors, skipped summed over the junit xml files
+    (testsuites or testsuite roots; a file that is not junit is left out)."""
+    import xml.etree.ElementTree as ET
+    total = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "files": 0}
+    for path in paths:
+        try:
+            root = ET.parse(path).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        suites = [root] if root.tag == "testsuite" else root.findall("testsuite") if root.tag == "testsuites" else []
+        if not suites:
+            continue
+        total["files"] += 1
+        for suite in suites:
+            for key in ("tests", "failures", "errors", "skipped"):
+                try:
+                    total[key] += int(suite.get(key) or 0)
+                except ValueError:
+                    pass
+    return total
+
+
+def check_holds(check: CheckBlock, counts: dict[str, int]) -> tuple[bool, str]:
+    """Whether the check's condition holds on the counts, and what was read."""
+    passed = counts["tests"] - counts["failures"] - counts["errors"] - counts["skipped"]
+    run = counts["tests"] - counts["skipped"]
+    seen = {"failures": counts["failures"], "errors": counts["errors"], "passed": passed}[check.metric]
+    if check.percent:
+        seen = (100.0 * passed / run) if run else 0.0
+    ops = {"<=": seen <= check.value, ">=": seen >= check.value, "==": seen == check.value,
+           "<": seen < check.value, ">": seen > check.value}
+    read = (f"{counts['tests']} tests in {counts['files']} junit file(s): {passed} passed, {counts['failures']} "
+            f"failures, {counts['errors']} errors, {counts['skipped']} skipped"
+            + (f"; {seen:.1f}% passed" if check.percent else ""))
+    return ops[check.op], read
 
 
 def load(path: Path) -> dict[str, Flow]:

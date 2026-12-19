@@ -102,8 +102,8 @@ async def test_a_block_that_fails_stops_the_blocks_after_it(client, fake_vbox, t
     assert data["status"] == "failed"
     blocks = data["result"]["blocks"]
     assert [blocks[b]["status"] for b in ("unit", "build", "ui")] == ["failed", "skipped", "skipped"]
-    assert "blocks that did not succeed: unit (failed), build (skipped), ui (skipped)" in data["error"]
-    assert any("build: skipped (unit did not succeed)" in line for line in data["lines"])
+    assert data["error"].endswith("blocks that did not succeed: unit (failed)")
+    assert any("build: skipped (unit failed, the line waits for success)" in line for line in data["lines"])
     resp = await client.post("/api/flows/app-flow/run", headers=auth(), json={"kind": "release"})
     assert resp.status_code == 400 and "runs in its own stage, develop" in resp.json()["error"]
     assert (await client.post("/api/flows/app-flow/delete", headers=auth())).json() == {"ok": True}
@@ -239,3 +239,67 @@ async def test_a_flow_runs_in_its_own_stage(client, fake_vbox, tmp_path, monkeyp
     assert data["title"].endswith("(test)") and data["result"]["kind"] == "test"
     assert (await client.post("/api/flows/save", headers=auth(), json={
         "name": "u", "stage": "release", "blocks": {"unit": "app-unit"}})).status_code == 400
+
+
+def test_conditions_and_checks_are_read_and_written_back():
+    flow = flows.parse("f", {"blocks": {"t": "tests", "g": {"check": "t", "junit": "passed >= 95%"}, "p": "push",
+                                        "w": "warn", "c": "clean"},
+                             "links": ["t -> g", "g -> p", "g -> w if failed", "t -> c always"]})
+    assert flow.condition("g", "w") == "failed" and flow.condition("t", "c") == "always"
+    assert flow.condition("g", "p") == "success"
+    assert flows.parse("f", flows.to_dict(flow)) == flow
+    assert flows.to_dict(flow)["blocks"]["g"] == {"check": "t", "junit": "passed >= 95%"}
+    with pytest.raises(ConfigError, match="must be a recipe block before it"):
+        flows.parse("f", {"blocks": {"t": "tests", "g": {"check": "t", "junit": "failures <= 0"}}})
+    with pytest.raises(ConfigError, match="share"):
+        flows.parse("f", {"blocks": {"t": "x", "g": {"check": "t", "junit": "failures <= 5%"}}, "links": ["t -> g"]})
+
+
+def test_a_check_counts_the_junit_files(tmp_path):
+    (tmp_path / "a.xml").write_text('<testsuites><testsuite tests="10" failures="1" errors="0" skipped="2"/>'
+                                    '<testsuite tests="5" failures="0" errors="1" skipped="0"/></testsuites>')
+    (tmp_path / "b.xml").write_text('<testsuite tests="5" failures="0" errors="0" skipped="0"/>')
+    (tmp_path / "c.xml").write_text("<other/>")
+    counts = flows.junit_counts([tmp_path / n for n in ("a.xml", "b.xml", "c.xml", "gone.xml")])
+    assert counts == {"tests": 20, "failures": 1, "errors": 1, "skipped": 2, "files": 2}
+    check = flows.parse("f", {"blocks": {"t": "x", "g": {"check": "t", "junit": "passed >= 90%"}},
+                              "links": ["t -> g"]}).blocks["g"]
+    holds, read = flows.check_holds(check, counts)
+    # 16 passed of 18 run: 88.9%
+    assert not holds and "88.9% passed" in read
+    check.value = 88
+    assert flows.check_holds(check, counts)[0]
+
+
+@pytest.mark.parametrize("junit, unit_exit, expected", [
+    ("failures <= 0", 0, {"check": "success", "build": "success", "warn": "skipped"}),
+    ("failures <= 0", 1, {"check": "skipped", "build": "skipped", "warn": "skipped"}),
+    ("passed >= 11", 0, {"check": "failed", "build": "skipped", "warn": "success"}),
+])
+async def test_a_check_decides_which_blocks_go_on(client, fake_vbox, tmp_path, monkeypatch, junit, unit_exit,
+                                                   expected):
+    """tests -> check -> build, check -> warn if failed: the junit file of
+    the tests decides."""
+    await setup(client, fake_vbox, tmp_path, monkeypatch, unit_exit=unit_exit)
+    data = yaml.safe_load(client.settings.builds_file.read_text())
+    data["app-unit"]["steps"] = [{"script": "C:\\tools\\unit.exe", "args": ["{output}\\junit.xml"]}]
+    data["app-unit"]["results"] = "*.xml"
+    data["app-warn"] = {"build_on": ["builder"], "type": "script", "steps": ["C:\\tools\\ui.exe"]}
+    client.settings.builds_file.write_text(yaml.safe_dump(data))
+    vms = fake_vbox()["vms"]
+    vms[0]["scripts"]["C:\\tools\\unit.exe"] = {
+        "output": "unit tests", "exit": unit_exit, "creates_last_arg": True,
+        "content": '<testsuite tests="10" failures="0" errors="0" skipped="0"/>'}
+    fake_vbox(vms=vms)
+    resp = await client.post("/api/flows/save", headers=auth(), json={
+        "name": "gated", "blocks": {"unit": "app-unit", "check": {"check": "unit", "junit": junit},
+                                    "build": "app", "warn": "app-warn"},
+        "links": ["unit -> check", "check -> build", "check -> warn if failed"]})
+    assert resp.status_code == 200, resp.text
+    run = await wait_job(client, (await client.post("/api/flows/gated/run", headers=auth())).json()["job"])
+    blocks = run["result"]["blocks"]
+    assert {b: blocks[b]["status"] for b in expected} == expected, "\n".join(run["lines"])
+    failed = unit_exit or expected["check"] == "failed"
+    assert run["status"] == ("failed" if failed else "success")
+    if expected["check"] != "skipped":
+        assert "10 tests in 1 junit file(s): 10 passed" in blocks["check"]["read"]
