@@ -948,7 +948,10 @@ multycapture:
   orange while it runs or waits for an approval, faded when skipped; a
   line that skips a column runs under the boxes. The run's own page draws
   it too, as it goes, each box opening its block's job.
-- **Drawing a flow**: under the form's two boxes, *+ Recipe*, *+
+- **A flow's own page** (`/flows/<name>`; `/flows/new` for a new one,
+  *New flow…* on the Jobs page; *Change* opens it): its name, label and
+  stage, its drawing, its text (*As text*), and its last runs.
+- **Drawing a flow**: on its page, *+ Recipe*, *+
   Repository*, *+ Check* and *+ Approval* add a block (after the one
   selected, joined to it); dragging from one box to another draws a line;
   a click on a box opens its fields (name, recipe, operations, condition,

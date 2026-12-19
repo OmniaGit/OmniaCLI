@@ -15,6 +15,7 @@ import hmac
 import importlib.metadata
 import importlib.util
 import json
+import markupsafe
 import logging
 import os
 import pwd
@@ -6699,6 +6700,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"The block {block} of job {job_id} is not waiting for an answer", status.HTTP_404_NOT_FOUND)
         future.set_result((approve, me.name))
         return {"ok": True}
+
+    # /flows/new registered first (the lower decorator), before /flows/{name} takes it
+    @app.get("/flows/{name}", dependencies=[Depends(admin)])
+    @app.get("/flows/new", dependencies=[Depends(admin)])
+    async def flow_page(request: Request, name: str = ""):
+        """A flow on a page of its own (new: an empty one): its form, its
+        drawing, its last runs."""
+        flow = None
+        if name:
+            found = defined_flows().get(name)
+            if found is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, f"No flow {name}")
+            flow = {"name": name, **flows.to_dict(found)}
+        recipes = sorted((n for n, b in defined_builds().items() if b.recipe is not None), key=str.lower)
+        runs = [j for j in reversed(jobs.jobs.values()) if j.kind == "flow" and j.instances == [f"flow/{name}"]][:20] \
+            if name else []
+        return _TEMPLATES.TemplateResponse(
+            request, "flow.html",
+            {"flow": flow, "flows_file": flows_file(), "defined": [{"name": n} for n in recipes], "runs": runs,
+             "flow_json": markupsafe.Markup(json.dumps(flow or {}).replace("<", "\\u003c")),
+             "problems": flows.problems(found, set(recipes)) if flow else []})
 
     @app.get("/api/flows", dependencies=[Depends(admin)])
     async def flows_list():
