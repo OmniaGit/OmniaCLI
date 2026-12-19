@@ -872,12 +872,12 @@ the machines it ran on.
 A **flow** runs recipes in an order, as one job (*Flows* on the Jobs
 page; `flows.yaml` next to `builds.yaml`; `GET /api/flows`, `POST
 /api/flows/save`, `POST /api/flows/<name>/delete`, `POST
-/api/flows/<name>/run` with `{"kind": "develop"}`, `"test"` or
-`"production"`):
+/api/flows/<name>/run`; one Run button, in the flow's stage):
 
 ```yaml
 multycapture:
   label: MultyCapture, tested then built
+  stage: test                  # develop (the default), test or production
   blocks:                      # a block: its name, then the recipe it runs
     unit: multycapture-unit    # a test of the sources
     build: multycapture        # a build
@@ -892,7 +892,10 @@ multycapture:
   successful one). Blocks with no line between them start together. A
   block after one that failed, stopped or was skipped is skipped; the
   other branches go on. A loop is refused.
-- **The stage** is chosen when the flow is run, for every block.
+- **The stage** is the flow's own (`stage`), chosen when it is drawn, for
+  every block: which commit a repository no repository block gives is
+  taken, and the tags and names of the builds. A run in another stage is
+  refused: the flow is changed instead.
 - **The sources are taken once** at the start: every repository the
   recipes name is fetched once and its commit chosen by the stage
   (develop: the newest development branch; test and production: merged

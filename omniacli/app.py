@@ -6603,7 +6603,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         original = str(payload.get("original") or "").strip()
         name = str(payload.get("name") or "").strip()
         try:
-            flow = flows.parse(name, {k: payload[k] for k in ("label", "blocks", "links") if k in payload})
+            flow = flows.parse(name, {k: payload[k] for k in ("label", "blocks", "links", "stage") if k in payload})
         except ConfigError as exc:
             return refuse(str(exc))
         if flow.repository_blocks():
@@ -6646,15 +6646,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/api/flows/{name}/run")
     async def flow_run(name: str, payload: dict = Body(default={}), me: Principal = Depends(admin)):
-        """Run a flow: {"kind": develop (the default), test or production}, a job."""
+        """Run a flow, in its own stage (flows.Flow.stage), a job."""
         if me.kind == "build":
             return refuse("A build cannot start a flow")
         flow = defined_flows().get(name)
         if flow is None:
             return refuse(f"No flow {name}", status.HTTP_404_NOT_FOUND)
-        kind = build_kind({"kind": "develop", **payload})
-        if kind is None:
-            return refuse(f"A run is {', '.join(buildsources.KINDS)}")
+        kind = flow.stage
+        if payload.get("kind") not in (None, "", kind):
+            return refuse(f"The flow {name} runs in its own stage, {kind}: change the flow to run it in another")
         job = jobs.submit(f"Flow {flow.label or name} ({kind})", [f"flow/{name}"], f"manual: {me}",
                           lambda job: run_flow(job, flow, kind), kind="flow")
         return {"job": job.id}

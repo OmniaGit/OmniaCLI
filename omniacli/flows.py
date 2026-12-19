@@ -9,8 +9,8 @@ things: B starts when A ended well, and B takes A's results of this run as
 its input (an input of B naming A's recipe takes the version A made now,
 not the last successful build). Blocks with no line between them run at
 the same time. A block that fails stops the blocks after it; the other
-branches go on. The stage (develop, test, production) is chosen when the
-flow is run and holds for every block.
+branches go on. The stage (develop, test, production) is the flow's own,
+chosen when it is drawn (stage), and holds for every block.
 
 The sources are taken once per run: every repository the blocks name is
 fetched once at the start, its commit chosen by the stage (develop: the
@@ -45,6 +45,7 @@ Kept in flows.yaml, next to builds.yaml:
     multycapture:
       label: MultyCapture, merged, tested then built
       by: matteo                       # the author: who saved it
+      stage: test                      # develop (the default), test or production
       blocks:
         merge:
           repository: https://github.com/OmniaSolutions/MultyCapture.git
@@ -69,6 +70,8 @@ import yaml
 from .builds import BUILD_NAME
 from .config import ConfigError
 
+# the stages a flow runs in (buildsources.KINDS)
+STAGES = ("develop", "test", "production")
 BLOCK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # a branch or a tag as git takes it (git check-ref-format, the plain cases)
 REF = re.compile(r"(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}(?<![./])(?<!\.lock)")
@@ -133,6 +136,9 @@ class Flow:
     # the author: the OmniaCLI user who saved it, who makes the commits of
     # its repository blocks
     by: str = ""
+    # its stage, chosen when it is drawn, for every block: develop, test or
+    # production (buildsources.KINDS)
+    stage: str = "develop"
 
     def recipes(self) -> dict[str, str]:
         """The blocks that run a recipe: {block: recipe}."""
@@ -188,7 +194,7 @@ def parse(name: str, data) -> Flow:
         raise ConfigError(f"{where}: a flow's name is letters, digits and . _ - , at most 64")
     if not isinstance(data, dict):
         raise ConfigError(f"{where}: a mapping {{label, blocks, links}} is needed")
-    unknown = set(data) - {"label", "blocks", "links", "by"}
+    unknown = set(data) - {"label", "blocks", "links", "by", "stage"}
     if unknown:
         raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
     blocks_data = data.get("blocks")
@@ -233,7 +239,11 @@ def parse(name: str, data) -> Flow:
     by = str(data.get("by") or "").strip()
     if by and not re.fullmatch(r"[A-Za-z0-9._@-]{1,64}", by):
         raise ConfigError(f"{where}: by is the name of an OmniaCLI user")
-    flow = Flow(name=name, blocks=blocks, links=links, label=str(data.get("label") or "").strip()[:200], by=by)
+    stage = str(data.get("stage") or "develop").strip()
+    if stage not in STAGES:
+        raise ConfigError(f"{where}: stage is {', '.join(STAGES)}")
+    flow = Flow(name=name, blocks=blocks, links=links, label=str(data.get("label") or "").strip()[:200], by=by,
+                stage=stage)
     order(flow)
     return flow
 
@@ -262,6 +272,7 @@ def to_dict(flow: Flow) -> dict:
         out["label"] = flow.label
     if flow.by:
         out["by"] = flow.by
+    out["stage"] = flow.stage
     out["blocks"] = {b: r if isinstance(r, str) else {"repository": r.url, "do": [str(o) for o in r.do]}
                      for b, r in flow.blocks.items()}
     if flow.links:

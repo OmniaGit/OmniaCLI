@@ -105,7 +105,7 @@ async def test_a_block_that_fails_stops_the_blocks_after_it(client, fake_vbox, t
     assert "blocks that did not succeed: unit (failed), build (skipped), ui (skipped)" in data["error"]
     assert any("build: skipped (unit did not succeed)" in line for line in data["lines"])
     resp = await client.post("/api/flows/app-flow/run", headers=auth(), json={"kind": "release"})
-    assert resp.status_code == 400
+    assert resp.status_code == 400 and "runs in its own stage, develop" in resp.json()["error"]
     assert (await client.post("/api/flows/app-flow/delete", headers=auth())).json() == {"ok": True}
     assert (await client.get("/api/flows", headers=auth())).json()["flows"] == []
 
@@ -224,3 +224,18 @@ async def test_tests_that_fail_keep_the_branch_where_it_was(client, fake_vbox, t
     blocks = data["result"]["blocks"]
     assert [blocks[b]["status"] for b in ("rel", "unit", "pub")] == ["success", "failed", "skipped"]
     assert sh("git", "-C", str(base / "api.git"), "rev-parse", "2026") == before
+
+
+async def test_a_flow_runs_in_its_own_stage(client, fake_vbox, tmp_path, monkeypatch):
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    resp = await client.post("/api/flows/save", headers=auth(), json={
+        "name": "t", "stage": "test", "blocks": {"unit": "app-unit"}})
+    assert resp.status_code == 200, resp.text
+    row = next(f for f in (await client.get("/api/flows", headers=auth())).json()["flows"] if f["name"] == "t")
+    assert row["stage"] == "test"
+    resp = await client.post("/api/flows/t/run", headers=auth(), json={"kind": "develop"})
+    assert resp.status_code == 400 and "its own stage, test" in resp.json()["error"]
+    data = await wait_job(client, (await client.post("/api/flows/t/run", headers=auth())).json()["job"])
+    assert data["title"].endswith("(test)") and data["result"]["kind"] == "test"
+    assert (await client.post("/api/flows/save", headers=auth(), json={
+        "name": "u", "stage": "release", "blocks": {"unit": "app-unit"}})).status_code == 400
