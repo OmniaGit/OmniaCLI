@@ -5,7 +5,11 @@
    each block in the colour of its status in a run. OmniaFlowChart.draw(el,
    flow, states): flow {columns, blocks, links} as flows.to_dict and
    Flow.columns give it; states {block: {status, version, asking, ...}} of
-   a run (the job's result.blocks), or none. #}
+   a run (the job's result.blocks), or none. opts.edit, for the editor
+   (_flows.html): {selected (a block, or a line's text), down(block, event),
+   up(block, event), line(text, event)}; draw returns {svg, at}: the svg and
+   each block's top left corner. columns(blocks, links): the columns in time
+   as Flow.columns gives them, null when the lines make a loop. #}
 <style>
 .flow-chart { overflow-x: auto; margin: 6px 0 2px; }
 .flow-chart svg { display: block; font: 12px var(--font, sans-serif); }
@@ -24,6 +28,11 @@
 .flow-chart .fc-line.failed { stroke: var(--err); stroke-dasharray: 6 4; }
 .flow-chart .fc-line.always { stroke-dasharray: 2 3; }
 .flow-chart .fc-head { fill: var(--muted); }
+.flow-chart.editing .fc-block { cursor: pointer; }
+.flow-chart.editing .fc-line { cursor: pointer; stroke-width: 2.5; }
+.flow-chart .selected .fc-box, .flow-chart .fc-line.selected { stroke: var(--accent); stroke-width: 3; }
+.flow-chart .fc-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; }
+.flow-chart .fc-drag { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 4 3; }
 @keyframes fc-run { to { stroke-dashoffset: -16; } }
 </style>
 <script>
@@ -51,10 +60,31 @@ const OmniaFlowChart = (function () {
   }
   const cut = (text, n) => text.length > n ? text.slice(0, n - 1) + "…" : text;
 
-  function draw(host, flow, states) {
+  // the columns in time: a block one after the last of the blocks before it
+  function columns(blocks, links) {
+    const names = Object.keys(blocks || {});
+    const lines = (links || []).map(parseLine).filter((l) => l && names.includes(l.from) && names.includes(l.to));
+    const col = {}, done = [];
+    let left = [...names];
+    while (left.length) {
+      const ready = left.filter((b) => lines.every((l) => l.to !== b || done.includes(l.from)));
+      if (!ready.length) return null;
+      for (const b of ready) col[b] = Math.max(0, ...lines.filter((l) => l.to === b).map((l) => col[l.from] + 1));
+      done.push(...ready);
+      left = left.filter((b) => !ready.includes(b));
+    }
+    const out = [];
+    for (const b of names) (out[col[b]] = out[col[b]] || []).push(b);
+    return out.filter(Boolean);
+  }
+
+  function draw(host, flow, states, opts) {
     states = states || {};
+    const edit = (opts || {}).edit;
     host.classList.add("flow-chart");
+    host.classList.toggle("editing", !!edit);
     const columns = flow.columns || [Object.keys(flow.blocks || {})];
+    if (!columns.length) { host.replaceChildren(); return {svg: null, at: {}}; }
     const rows = Math.max(1, ...columns.map((c) => c.length));
     const col = {};
     columns.forEach((column, c) => column.forEach((block) => { col[block] = c; }));
@@ -90,17 +120,31 @@ const OmniaFlowChart = (function () {
         d = `M${x1} ${y1}C${x1 + g} ${y1} ${x1 + g} ${y} ${x1 + g + 10} ${y}L${x2 - g - 10} ${y}` +
             `C${x2 - g} ${y} ${x2 - g} ${y2} ${x2} ${y2}`;
       }
+      const text = `${line.from} -> ${line.to}` + (line.when === "success" ? "" :
+        line.when === "failed" ? " if failed" : " always");
+      const selected = edit && edit.selected === text ? " selected" : "";
       const path = el("path", {d,
-                               class: "fc-line " + line.when, "marker-end": "url(#fc-arrow)"});
+                               class: "fc-line " + line.when + selected, "marker-end": "url(#fc-arrow)"});
       path.append(el("title", {}, `${line.from} → ${line.to}` + (line.when === "success" ? "" :
         line.when === "failed" ? " if it failed" : " always")));
       svg.append(path);
+      if (edit) {
+        // a wider, invisible copy: a line is easy to click
+        const hit = el("path", {d, class: "fc-hit"});
+        hit.addEventListener("click", (event) => edit.line(text, event));
+        svg.append(hit);
+      }
     }
     for (const [block, p] of Object.entries(at)) {
       const def = (flow.blocks || {})[block] || "";
       const state = states[block] || {};
       const status = state.asking ? "asking" : state.status || "";
-      const g = el("g", {class: "fc-block " + (state.status || "") + (state.asking ? " asking" : "")});
+      const g = el("g", {class: "fc-block " + (state.status || "") + (state.asking ? " asking" : "")
+                              + (edit && edit.selected === block ? " selected" : ""), "data-block": block});
+      if (edit) {
+        g.addEventListener("mousedown", (event) => edit.down(block, event));
+        g.addEventListener("mouseup", (event) => edit.up(block, event));
+      }
       g.append(el("rect", {x: p.x, y: p.y, width: W, height: H, rx: 6, class: "fc-box"}));
       g.append(el("text", {x: p.x + 10, y: p.y + 17, class: "fc-name"}, cut(block, 22)));
       g.append(el("text", {x: p.x + 10, y: p.y + 32, class: "fc-what"}, cut(what(def), 26)));
@@ -108,14 +152,15 @@ const OmniaFlowChart = (function () {
         [status, state.version].filter(Boolean).join(" ");
       if (label) g.append(el("text", {x: p.x + 10, y: p.y + 47, class: "fc-state"}, cut(label, 26)));
       g.append(el("title", {}, [block, what(def), label, state.error].filter(Boolean).join("\n")));
-      if (state.job && state.job !== (flow.job || "")) {
+      if (!edit && state.job && state.job !== (flow.job || "")) {
         const link = el("a", {href: "{{ prefix }}/jobs/" + state.job});
         link.append(g);
         svg.append(link);
       } else svg.append(g);
     }
     host.replaceChildren(svg);
+    return {svg, at, W, H};
   }
-  return {draw, parseLine};
+  return {draw, parseLine, columns};
 })();
 </script>

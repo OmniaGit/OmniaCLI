@@ -947,8 +947,16 @@ multycapture:
   dotted: always), a box green when it succeeded, red when it failed,
   orange while it runs or waits for an approval, faded when skipped; a
   line that skips a column runs under the boxes. The run's own page draws
-  it too, as it goes, each box opening its block's job. Not done yet:
-  drawing a flow there (it is written in the form).
+  it too, as it goes, each box opening its block's job.
+- **Drawing a flow**: under the form's two boxes, *+ Recipe*, *+
+  Repository*, *+ Check* and *+ Approval* add a block (after the one
+  selected, joined to it); dragging from one box to another draws a line;
+  a click on a box opens its fields (name, recipe, operations, condition,
+  question), a click on a line its condition (when it succeeded, only when
+  it failed, either way), each with Remove. The drawing writes the two
+  boxes and the boxes redraw it: what is saved is their text, so either
+  way gives the same flow. A new name is carried into the lines and the
+  checks that named the block.
 - **An approval block** stops the run until an admin answers:
 
   ```yaml

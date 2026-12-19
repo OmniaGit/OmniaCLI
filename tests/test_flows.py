@@ -100,6 +100,8 @@ async def test_a_flow_runs_its_blocks_in_order_on_the_same_commits(client, fake_
                                        "links": ["unit -> build", "build -> ui"]}
     page = (await client.get("/jobs", headers=auth())).text
     assert "Flows" in page and "OmniaFlowChart.draw" in page and "data-flow-chart" in page
+    # the editor, with the recipes to pick from
+    assert 'data-fe-add="recipe"' in page and '<option value="app-unit">' in page
     page = (await client.get(f"/jobs/{data['id']}", headers=auth())).text
     assert 'id="flow-chart"' in page and "const OmniaFlowChart" in page
     child = (await client.get(f"/jobs/{blocks['unit']['job']}", headers=auth())).text
