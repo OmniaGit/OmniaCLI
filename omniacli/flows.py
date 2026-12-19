@@ -18,14 +18,34 @@ newest development branch; test and production: merged and pushed as a
 build recipe does, when a build of the flow has it), and every block that
 names it builds or tests that commit, even when a commit comes meanwhile.
 
+A repository block works on a git repository instead of running a recipe:
+its operations, in order, each on the commit the one before left; the
+blocks after it build or test the commit it ends on (for that repository;
+the others as the stage chooses). Its commits, merges and tags are made as
+the flow's author: the OmniaCLI user who saved it, with the email of the
+Users page.
+
+    take <branch>                 the branch's commit, as it is
+    merge <branch>[,<branch>] into <branch>
+                                  merged as the author, then pushed (the
+                                  branch made from the first when it is new)
+    branch <name> from <branch>   a new branch at that branch's commit, pushed
+    tag <name>                    the commit tagged (lightweight), pushed
+
 Kept in flows.yaml, next to builds.yaml:
 
     multycapture:
-      label: MultyCapture, tested then built
+      label: MultyCapture, merged, tested then built
+      by: matteo                       # the author: who saved it
       blocks:
+        merge:
+          repository: https://github.com/OmniaSolutions/MultyCapture.git
+          do:
+            - merge matteo_dev_2026 into 2026_candidate
         tests: multycapture-tests      # a block: its name, then its recipe
         build: multycapture
       links:
+        - merge -> tests
         - tests -> build               # build after tests, with its results
 """
 
@@ -42,17 +62,87 @@ from .builds import BUILD_NAME
 from .config import ConfigError
 
 BLOCK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# a branch or a tag as git takes it (git check-ref-format, the plain cases)
+REF = re.compile(r"(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}(?<![./])(?<!\.lock)")
+OPERATIONS = ("take", "merge", "branch", "tag")
+
+
+@dataclass
+class Operation:
+    what: str          # one of OPERATIONS
+    names: list[str]   # take: [branch]; merge: sources; branch: [new]; tag: [name]
+    target: str = ""   # merge: into; branch: from
+
+    def __str__(self) -> str:
+        if self.what == "merge":
+            return f"merge {','.join(self.names)} into {self.target}"
+        if self.what == "branch":
+            return f"branch {self.names[0]} from {self.target}"
+        return f"{self.what} {self.names[0]}"
+
+
+@dataclass
+class RepositoryBlock:
+    url: str
+    do: list[Operation]
+
+    @property
+    def name(self) -> str:
+        return self.url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+
+
+def parse_operation(text: str, where: str) -> Operation:
+    words = str(text).split()
+    bad = ConfigError(f"{where}: {text!r} is not an operation ({'; '.join(OPERATIONS)}: see docs/vms.md, Flows)")
+    if not words or words[0] not in OPERATIONS:
+        raise bad
+    what = words[0]
+    if what == "merge" and len(words) == 4 and words[2] == "into":
+        op = Operation(what, [b for b in words[1].split(",") if b], words[3])
+    elif what == "branch" and len(words) == 4 and words[2] == "from":
+        op = Operation(what, [words[1]], words[3])
+    elif what in ("take", "tag") and len(words) == 2:
+        op = Operation(what, [words[1]])
+    else:
+        raise bad
+    for ref in [*op.names, *([op.target] if op.target else [])]:
+        if not REF.fullmatch(ref):
+            raise ConfigError(f"{where}: {ref!r} is not a branch or tag name")
+    if not op.names:
+        raise bad
+    return op
 LINK = re.compile(r"\s*([^\s>-][^\s]*)\s*->\s*([^\s]+)\s*")
 
 
 @dataclass
 class Flow:
     name: str
-    # block name -> recipe, in the order written
-    blocks: dict[str, str]
+    # block name -> the recipe it runs, or a RepositoryBlock; in the order written
+    blocks: dict[str, "str | RepositoryBlock"]
     # (from, to)
     links: list[tuple[str, str]] = field(default_factory=list)
     label: str = ""
+    # the author: the OmniaCLI user who saved it, who makes the commits of
+    # its repository blocks
+    by: str = ""
+
+    def recipes(self) -> dict[str, str]:
+        """The blocks that run a recipe: {block: recipe}."""
+        return {b: r for b, r in self.blocks.items() if isinstance(r, str)}
+
+    def repository_blocks(self) -> dict[str, RepositoryBlock]:
+        return {b: r for b, r in self.blocks.items() if isinstance(r, RepositoryBlock)}
+
+    def ancestors(self, block: str) -> list[str]:
+        """Every block before it (by the lines), in the flow's order."""
+        found: set[str] = set()
+        todo = list(self.before(block))
+        while todo:
+            a = todo.pop()
+            if a not in found:
+                found.add(a)
+                todo += self.before(a)
+        return [b for b in order(self) if b in found]
 
     def before(self, block: str) -> list[str]:
         """The blocks a block waits for."""
@@ -90,7 +180,7 @@ def parse(name: str, data) -> Flow:
         raise ConfigError(f"{where}: a flow's name is letters, digits and . _ - , at most 64")
     if not isinstance(data, dict):
         raise ConfigError(f"{where}: a mapping {{label, blocks, links}} is needed")
-    unknown = set(data) - {"label", "blocks", "links"}
+    unknown = set(data) - {"label", "blocks", "links", "by"}
     if unknown:
         raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
     blocks_data = data.get("blocks")
@@ -99,14 +189,17 @@ def parse(name: str, data) -> Flow:
     blocks = {}
     for block, recipe in blocks_data.items():
         block = str(block)
+        if not BLOCK_NAME.fullmatch(block):
+            raise ConfigError(f"{where}: a block's name is letters, digits and . _ - , at most 64")
+        if isinstance(recipe, dict) and "repository" in recipe:
+            blocks[block] = parse_repository_block(recipe, f"{where}, block {block}")
+            continue
         if isinstance(recipe, dict):
             unknown = set(recipe) - {"recipe"}
             if unknown:
                 raise ConfigError(f"{where}, block {block}: no key {', '.join(sorted(unknown))}")
             recipe = recipe.get("recipe")
         recipe = str(recipe or "").strip()
-        if not BLOCK_NAME.fullmatch(block):
-            raise ConfigError(f"{where}: a block's name is letters, digits and . _ - , at most 64")
         if not BUILD_NAME.fullmatch(recipe):
             raise ConfigError(f"{where}, block {block}: the name of a recipe of this OmniaCLI is needed")
         blocks[block] = recipe
@@ -129,16 +222,42 @@ def parse(name: str, data) -> Flow:
             raise ConfigError(f"{where}: the line {a} -> {b} goes back to its own block")
         if (a, b) not in links:
             links.append((a, b))
-    flow = Flow(name=name, blocks=blocks, links=links, label=str(data.get("label") or "").strip()[:200])
+    by = str(data.get("by") or "").strip()
+    if by and not re.fullmatch(r"[A-Za-z0-9._@-]{1,64}", by):
+        raise ConfigError(f"{where}: by is the name of an OmniaCLI user")
+    flow = Flow(name=name, blocks=blocks, links=links, label=str(data.get("label") or "").strip()[:200], by=by)
     order(flow)
     return flow
+
+
+def parse_repository_block(data: dict, where: str) -> RepositoryBlock:
+    from .builds import REPOSITORY_URL
+    unknown = set(data) - {"repository", "do"}
+    if unknown:
+        raise ConfigError(f"{where}: no key {', '.join(sorted(unknown))}")
+    url = str(data.get("repository") or "").strip()
+    if not REPOSITORY_URL.fullmatch(url) or ".." in url:
+        raise ConfigError(f"{where}: repository {url!r} is not an https:// address of a repository (no user or "
+                          "token in it: those are the git credentials of OmniaCLI)")
+    do = data.get("do")
+    if isinstance(do, str):
+        do = [do]
+    if not isinstance(do, list) or not do:
+        raise ConfigError(f"{where}: do is the list of its operations")
+    ops = [parse_operation(str(o), where) for o in do]
+    if ops[0].what == "tag":
+        raise ConfigError(f"{where}: a tag goes on the commit an operation before it took (take, merge, branch)")
+    return RepositoryBlock(url, ops)
 
 
 def to_dict(flow: Flow) -> dict:
     out: dict = {}
     if flow.label:
         out["label"] = flow.label
-    out["blocks"] = dict(flow.blocks)
+    if flow.by:
+        out["by"] = flow.by
+    out["blocks"] = {b: r if isinstance(r, str) else {"repository": r.url, "do": [str(o) for o in r.do]}
+                     for b, r in flow.blocks.items()}
     if flow.links:
         out["links"] = [f"{a} -> {b}" for a, b in flow.links]
     return out
@@ -146,7 +265,7 @@ def to_dict(flow: Flow) -> dict:
 
 def problems(flow: Flow, recipes: set[str]) -> list[str]:
     """What keeps the flow from running: a block's recipe missing."""
-    return [f"block {b}: no recipe {r}" for b, r in flow.blocks.items() if r not in recipes]
+    return [f"block {b}: no recipe {r}" for b, r in flow.recipes().items() if r not in recipes]
 
 
 def load(path: Path) -> dict[str, Flow]:

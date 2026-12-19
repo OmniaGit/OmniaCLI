@@ -302,12 +302,13 @@ async def tip(path: Path, branch: str) -> str | None:
 
 
 async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path, options: tuple[str, ...],
-                     into: str, sources: list[str], start: str | None = None) -> tuple[str, list[str]]:
+                     into: str, sources: list[str], start: str | None = None,
+                     author: tuple[str, str] = MERGER) -> tuple[str, list[str]]:
     """sources (branches of repo) merged into its branch into and pushed:
     into's commit after it, and the branches that brought something. An
     into the repository has not yet is made from the branch start (and
-    pushed, even with nothing merged). JobFailed on a conflict (nothing
-    pushed) or a push refused."""
+    pushed, even with nothing merged). author: (name, email) of the merge
+    commits. JobFailed on a conflict (nothing pushed) or a push refused."""
     before = await tip(path, into)
     base = before
     if before is None:
@@ -327,8 +328,8 @@ async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path, o
     await run(job, ["git", "-C", str(path), "worktree", "prune"])
     await run(job, ["git", "-C", str(path), "worktree", "add", "-q", "--detach", str(tree), base])
     # the environment, not -c user.*: a GIT_AUTHOR_* OmniaCLI runs with wins over -c
-    who = child_env({**GIT_ENV, "GIT_AUTHOR_NAME": MERGER[0], "GIT_AUTHOR_EMAIL": MERGER[1],
-                     "GIT_COMMITTER_NAME": MERGER[0], "GIT_COMMITTER_EMAIL": MERGER[1]})
+    who = child_env({**GIT_ENV, "GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1],
+                     "GIT_COMMITTER_NAME": author[0], "GIT_COMMITTER_EMAIL": author[1]})
     merged = []
     try:
         for dev in present:
@@ -449,7 +450,7 @@ def repository_key(url: str) -> str:
 
 
 async def flow_sources(job: Job, recipes: list, run: str, builds_dir: Path, options: tuple[str, ...],
-                       kind: str) -> dict[str, dict]:
+                       kind: str, skip: set[str] = frozenset()) -> dict[str, dict]:
     """The commit of every repository the recipes of a flow name, taken
     once for the whole run (flows.py), by repository_key: {commit, branch,
     from}. develop: the newest development branch; test and production:
@@ -461,7 +462,9 @@ async def flow_sources(job: Job, recipes: list, run: str, builds_dir: Path, opti
     groups: dict[str, list] = {}
     for recipe in recipes:
         for repo in recipe.repositories:
-            groups.setdefault(repository_key(repo.url), []).append((recipe, repo))
+            # skip: the ones a repository block of the flow gives
+            if repository_key(repo.url) not in skip:
+                groups.setdefault(repository_key(repo.url), []).append((recipe, repo))
     found: dict[str, dict] = {}
     for key, named in groups.items():
         repo = named[0][1]
@@ -484,6 +487,65 @@ async def flow_sources(job: Job, recipes: list, run: str, builds_dir: Path, opti
             branch, commit = await stage_commit(job, repo, path, kind)
         found[key] = {"commit": commit, "branch": branch, "from": "the flow's sources"}
     return found
+
+
+async def repository_block(job: Job, block, run_name: str, builds_dir: Path, options: tuple[str, ...],
+                           author: tuple[str, str]) -> dict:
+    """A flow's repository block (flows.RepositoryBlock): its operations
+    in order, each on the commit the one before left; the commits, merges
+    and tags made as author (name, email). {commit, branch, from}: the
+    commit it ends on, for the blocks after it."""
+    from types import SimpleNamespace
+    repo = SimpleNamespace(name=block.name, url=block.url)
+    job.log(f"--- {block.url}")
+    path = await update_mirror(job, builds_dir, block.url, options)
+    branch = commit = ""
+    async with _locks.setdefault(path, asyncio.Lock()):
+        for op in block.do:
+            job.log(f"{repo.name}: {op}")
+            if op.what == "take":
+                branch, commit = op.names[0], await tip(path, op.names[0])
+                if commit is None:
+                    raise JobFailed(f"{repo.name}: no branch {branch} in {block.url}")
+            elif op.what == "merge":
+                missing = [b for b in op.names if await tip(path, b) is None]
+                if missing:
+                    raise JobFailed(f"{repo.name}: no branch {', '.join(missing)} in {block.url}")
+                commit, _ = await merge_into(job, builds_dir, run_name, repo, path, options, op.target, op.names,
+                                             op.names[0], author)
+                branch = op.target
+            elif op.what == "branch":
+                start = await tip(path, op.target)
+                if start is None:
+                    raise JobFailed(f"{repo.name}: no branch {op.target} in {block.url}")
+                there = await tip(path, op.names[0])
+                if there is not None and there != start:
+                    raise JobFailed(f"{repo.name}: the branch {op.names[0]} is already there, on {there}: "
+                                    "it is not moved")
+                if there is None:
+                    await run_git_push(job, options, path, block.url, f"{start}:refs/heads/{op.names[0]}")
+                    await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{op.names[0]}", start])
+                branch, commit = op.names[0], start
+            else:
+                name = op.names[0]
+                code, out = await capture(["git", "-C", str(path), "rev-parse", "--verify", "-q",
+                                           f"refs/tags/{name}^{{commit}}"])
+                if code == 0 and out.strip():
+                    if out.strip() != commit:
+                        raise JobFailed(f"{repo.name}: the tag {name} is already on {out.strip()}, not on {commit}")
+                else:
+                    # an annotated tag: it carries its author
+                    await run(job, ["git", "-C", str(path), "tag", "-a", "-m", name, name, commit],
+                              env=child_env({**GIT_ENV, "GIT_COMMITTER_NAME": author[0],
+                                             "GIT_COMMITTER_EMAIL": author[1]}))
+                await run_git_push(job, options, path, block.url, f"refs/tags/{name}:refs/tags/{name}")
+            job.log(f"{repo.name}: {branch} {commit}")
+    return {"commit": commit, "branch": branch, "from": "the flow's repository block"}
+
+
+async def run_git_push(job: Job, options: tuple[str, ...], path: Path, url: str, refspec: str) -> None:
+    await run(job, ["git", *options, "-C", str(path), "push", url, refspec], timeout=FETCH_TIMEOUT,
+              env=child_env(GIT_ENV))
 
 
 def flow_pins(recipe, taken: dict[str, dict]) -> dict[str, dict]:

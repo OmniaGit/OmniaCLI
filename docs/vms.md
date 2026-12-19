@@ -905,10 +905,34 @@ multycapture:
   started by the flow's job, which follows them and keeps, for each block,
   its job, status and version (`result.blocks`). Stopping the flow stops
   the blocks running.
+- **A repository block** works on a git repository instead of running a
+  recipe, in the flow's own job:
+
+  ```yaml
+  blocks:
+    merge:
+      repository: https://github.com/OmniaSolutions/MultyCapture.git
+      do:
+        - merge matteo_dev_2026 into 2026_candidate
+        - tag reviewed_2026_12_19
+  ```
+
+  Its operations run in order, each on the commit the one before left:
+  `take <branch>` (the branch as it is), `merge <branch>[,<branch>] into
+  <branch>` (merged, then pushed; a new branch is made from the first),
+  `branch <name> from <branch>` (made and pushed; one already elsewhere is
+  not moved), `tag <name>` (annotated, pushed; one already on another
+  commit fails the block). The blocks after it build or test the commit
+  it ended on; a recipe that names the repository must come after such a
+  block (the run is refused otherwise), and the stage takes nothing for
+  that repository at the start.
+- **The author**: who saves a flow becomes its author (`by`), and its
+  repository blocks make their merge commits and tags as that OmniaCLI
+  user with the email of the Users page; a flow with a repository block
+  is saved only by a user with an email.
 - The Jobs page shows each flow's blocks column by column in time, with
-  the status of each in the last run. Not done yet: lines with a
-  condition (on failure, always), decision blocks, repository blocks, the
-  drawing.
+  the status of each in the last run. Not done yet: script blocks, lines
+  with a condition (on failure, always), decision blocks, the drawing.
 
 ## Not done yet
 

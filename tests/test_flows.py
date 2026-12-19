@@ -126,3 +126,49 @@ async def test_a_links_build_takes_the_commits_a_flow_chose(client):
     resp = await client.post("/api/builds/app/run", headers=auth(), json={
         "kind": "develop", "version": "2026.1.5", "commits": {"api": {"commit": commit}}, "tag": "dev_x_1"})
     assert resp.status_code == 400 and "is not the tag" in resp.json()["error"]
+
+
+async def test_a_repository_block_merges_as_the_author_and_the_blocks_after_take_its_commit(
+        client, fake_vbox, tmp_path, monkeypatch):
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    from .test_buildsources import commit
+    seed = base / "api_seed"
+    sh("git", "checkout", "-q", "2026", cwd=seed)
+    commit(seed, "other.txt", "fix on 2026\n", "a fix on 2026")
+    sh("git", "push", "-q", "origin", "HEAD:2026", cwd=seed)
+    flow = {"name": "release", "blocks": {
+        "rel": {"repository": API["url"], "do": ["merge dev_2026 into 2026", "tag rel_1"]},
+        "unit": "app-unit"}, "links": ["rel -> unit"]}
+    resp = await client.post("/api/flows/save", headers=auth(), json=flow)
+    assert resp.status_code == 400 and "admin has no email" in resp.json()["error"]
+    client.settings.emails["admin"] = "admin@example.com"
+    resp = await client.post("/api/flows/save", headers=auth(), json=flow)
+    assert resp.status_code == 200, resp.text
+    row = next(f for f in (await client.get("/api/flows", headers=auth())).json()["flows"] if f["name"] == "release")
+    assert row["by"] == "admin" and row["blocks"]["rel"]["do"] == ["merge dev_2026 into 2026", "tag rel_1"]
+    data = await wait_job(client, (await client.post("/api/flows/release/run", headers=auth())).json()["job"])
+    assert data["status"] == "success", "\n".join(data["lines"])
+    bare = str(base / "api.git")
+    merged = sh("git", "-C", bare, "rev-parse", "2026")
+    assert data["result"]["blocks"]["rel"]["commit"] == merged
+    assert sh("git", "-C", bare, "log", "-1", "--format=%an <%ae> %P", merged).startswith("admin <admin@example.com> ")
+    assert len(sh("git", "-C", bare, "log", "-1", "--format=%P", merged).split()) == 2
+    assert sh("git", "-C", bare, "rev-parse", "rel_1^{commit}") == merged
+    child = (await client.get(f"/api/jobs/{data['result']['blocks']['unit']['job']}", headers=auth())).json()
+    assert child["result"]["sources"]["api"]["commit"] == merged, child["result"]
+    # a recipe of that repository not after the block: refused before anything is done
+    flow["links"] = []
+    assert (await client.post("/api/flows/save", headers=auth(), json={**flow, "original": "release"})).status_code == 200
+    data = await wait_job(client, (await client.post("/api/flows/release/run", headers=auth())).json()["job"])
+    assert data["status"] == "failed" and "no line brings unit after it" in data["error"]
+
+
+@pytest.mark.parametrize("do, error", [
+    (["tag x"], "a tag goes on the commit"),
+    (["merge a into"], "is not an operation"),
+    (["push a"], "is not an operation"),
+    (["take a..b"], "not a branch or tag name"),
+])
+def test_what_a_repository_block_refuses(do, error):
+    with pytest.raises(ConfigError, match=error):
+        flows.parse("f", {"blocks": {"r": {"repository": API["url"], "do": do}}})

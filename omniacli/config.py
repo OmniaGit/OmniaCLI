@@ -368,6 +368,9 @@ class Access:
     # a user's shell sandbox when it is not the default of the Options page
     disabled: set[str] = field(default_factory=set)
     sandbox_mb: dict[str, int] = field(default_factory=dict)
+    # {user name: email}: the author of the commits a flow's repository
+    # block makes for that user (flows.py)
+    emails: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -444,6 +447,7 @@ class Settings:
     token_roles: dict[str, str] = field(default_factory=dict)
     disabled: set[str] = field(default_factory=set)
     sandbox_mb: dict[str, int] = field(default_factory=dict)
+    emails: dict[str, str] = field(default_factory=dict)
     fixed: Access = field(default_factory=Access)
     web: Access = field(default_factory=Access)
 
@@ -469,6 +473,10 @@ class Settings:
         self.disabled = {n for n in web.disabled if n not in self.fixed.users} | self.fixed.disabled
         self.sandbox_mb = {**{n: mb for n, mb in web.sandbox_mb.items() if n not in self.fixed.users},
                            **self.fixed.sandbox_mb}
+        self.emails = {**{n: e for n, e in web.emails.items() if n not in self.fixed.users}, **self.fixed.emails}
+
+    def user_email(self, name: str) -> str:
+        return self.emails.get(name, "")
 
     def user_disabled(self, name: str) -> bool:
         return name in self.disabled
@@ -960,10 +968,13 @@ def _access_role(where: str, value, roles: tuple[str, ...] = ACCESS_ROLES) -> st
     return role
 
 
+USER_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}")
+
+
 def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Access:
     """users (a hash, admin, or {password, role}), tokens and links ({token,
     role}) of the main config's auth section or of the users file."""
-    users, roles, disabled, sandbox_mb = {}, {}, set(), {}
+    users, roles, disabled, sandbox_mb, emails = {}, {}, set(), {}, {}
     for name, value in (auth.get("users") or {}).items():
         name = str(name)
         if isinstance(value, dict):
@@ -975,6 +986,11 @@ def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Acces
                 disabled.add(name)
             if "sandbox_mb" in value:
                 sandbox_mb[name] = _whole(value["sandbox_mb"], f"{where}.users.{name}.sandbox_mb", SANDBOX_MB_LIMITS)
+            if value.get("email"):
+                email = str(value["email"]).strip()
+                if not USER_EMAIL.fullmatch(email):
+                    raise ConfigError(f"{where}.users.{name}.email: {email!r} is not an email address")
+                emails[name] = email
         else:
             # the format before roles: such a user is an admin
             users[name], roles[name] = str(value), "admin"
@@ -1003,7 +1019,7 @@ def parse_auth(auth: dict, where: str = "auth", need_user: bool = True) -> Acces
         if user and not MEMBER_NAME.fullmatch(user):
             raise ConfigError(f"{where}.links.{name}.user: {user!r} is not a user name")
         links[name] = LinkAccess(token, _access_role(f"{where}.links.{name}", value.get("role")), user)
-    return Access(users, roles, tokens, links, token_roles, disabled, sandbox_mb)
+    return Access(users, roles, tokens, links, token_roles, disabled, sandbox_mb, emails)
 
 
 def load_access(path: Path) -> Access:
@@ -1025,6 +1041,8 @@ def _user_record(access: Access, name: str, password: str) -> dict:
         record["disabled"] = True
     if name in access.sandbox_mb:
         record["sandbox_mb"] = access.sandbox_mb[name]
+    if access.emails.get(name):
+        record["email"] = access.emails[name]
     return record
 
 

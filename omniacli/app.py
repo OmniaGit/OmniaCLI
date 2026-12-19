@@ -56,6 +56,7 @@ from .config import (
     ROLES,
     STAGES,
     SANDBOX_MB_LIMITS,
+    USER_EMAIL,
     SERVER_NAME,
     MACHINE_DEVELOPMENT,
     SHELL_FONT_SIZE,
@@ -3476,7 +3477,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     def web_copy() -> Access:
         web = settings.web
         return Access(dict(web.users), dict(web.roles), dict(web.tokens), dict(web.links), dict(web.token_roles),
-                      set(web.disabled), dict(web.sandbox_mb))
+                      set(web.disabled), dict(web.sandbox_mb), dict(web.emails))
 
     async def store_access(web: Access):
         """Write the users file and make it current; a response on error."""
@@ -3517,7 +3518,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             {
                 "users": [{"name": n, "role": settings.user_role(n), "fixed": n in fixed.users,
                            "disabled": settings.user_disabled(n), "sandbox_mb": settings.user_sandbox_mb(n),
-                           "shells": live_shells.count(n)}
+                           "shells": live_shells.count(n), "email": settings.user_email(n)}
                           for n in sorted(settings.users)],
                 "sandbox_limits": SANDBOX_MB_LIMITS,
                 "links": [{"name": n, "role": link.role, "fixed": n in fixed.links, "user": link.user}
@@ -3645,6 +3646,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         password, new = str(payload.get("password") or ""), bool(payload.get("new"))
         disabled = payload.get("disabled", False)
         size = payload.get("sandbox_mb")
+        # None: kept; "": none
+        email = payload.get("email")
+        if email is not None:
+            email = str(email).strip()
+            if email and not USER_EMAIL.fullmatch(email):
+                return refuse(f"{email} is not an email address")
         if disabled not in (True, False):
             return refuse("disabled must be true or false")
         if size in (None, ""):
@@ -3680,6 +3687,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 size = settings.options.sandbox_default_mb
             if size is not None:
                 web.sandbox_mb[name] = size
+            if email:
+                web.emails[name] = email
+            elif email is not None:
+                web.emails.pop(name, None)
             if disabled:
                 web.disabled.add(name)
             else:
@@ -3738,6 +3749,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             web.roles.pop(name, None)
             web.disabled.discard(name)
             web.sandbox_mb.pop(name, None)
+            web.emails.pop(name, None)
             refused = await store_access(web)
             if refused:
                 return refused
@@ -6470,8 +6482,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         missing = flows.problems(flow, {n for n, b in defined.items() if b.recipe is not None})
         if missing:
             raise JobFailed("; ".join(missing))
-        recipes = {block: defined[recipe] for block, recipe in flow.blocks.items()}
-        state = {block: {"recipe": recipe, "status": "waiting"} for block, recipe in flow.blocks.items()}
+        recipes = {block: defined[recipe] for block, recipe in flow.recipes().items()}
+        repo_blocks = flow.repository_blocks()
+        given = {buildsources.repository_key(r.url) for r in repo_blocks.values()}
+        # a recipe takes a repository a repository block gives only after it
+        for block, build in recipes.items():
+            for repo in build.recipe.repositories:
+                key = buildsources.repository_key(repo.url)
+                if key in given and not any(buildsources.repository_key(repo_blocks[a].url) == key
+                                            for a in flow.ancestors(block) if a in repo_blocks):
+                    raise JobFailed(f"block {block}: {repo.url} is given by a repository block of the flow, "
+                                    f"and no line brings {block} after it")
+        author = None
+        if repo_blocks:
+            email = settings.user_email(flow.by) if flow.by else ""
+            if not email:
+                raise JobFailed(f"the repository blocks commit as the flow's author, "
+                                f"{flow.by or 'nobody'}, who has no email: set it on the Users page")
+            author = (flow.by, email)
+        state = {block: ({"recipe": r} if isinstance(r, str) else {"repository": r.url}) | {"status": "waiting"}
+                 for block, r in flow.blocks.items()}
         job.result = {"kind": kind, "flow": flow.name, "blocks": state}
         job.log(f"--- {kind} run of the flow {flow.name}: "
                 + " | ".join(", ".join(column) for column in flow.columns()))
@@ -6481,9 +6511,23 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise JobFailed(f"the builds' git credentials: {exc}") from None
         job.log("--- the sources, taken once for the whole run")
         taken = await buildsources.flow_sources(job, [b.recipe for b in recipes.values()], f"flow-{flow.name}",
-                                                settings.builds_dir, options, kind)
+                                                settings.builds_dir, options, kind, given)
         job.result["sources"] = taken
         versions: dict[str, str] = {}
+        # what each repository block ended on: {block: {commit, branch, from}}
+        made: dict[str, dict] = {}
+
+        def commits_for(block: str) -> dict[str, dict]:
+            """The flow's sources, with what the repository blocks before it made."""
+            out = dict(taken)
+            for a in flow.ancestors(block):
+                if a in made:
+                    out[buildsources.repository_key(repo_blocks[a].url)] = made[a]
+            return out
+
+        async def repository_step(block: str) -> dict:
+            return await buildsources.repository_block(job, repo_blocks[block], f"flow-{flow.name}-{block}",
+                                                       settings.builds_dir, options, author)
         waiting: dict[asyncio.Future, str] = {}
         try:
             while True:
@@ -6498,8 +6542,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         job.log(f"--- {block}: skipped ({', '.join(bad)} did not succeed)")
                         continue
                     if all(state[a]["status"] == "success" for a in before):
+                        if block in repo_blocks:
+                            entry.update(status="running", job=job.id)
+                            job.log(f"--- {block}: the repository {repo_blocks[block].name}")
+                            waiting[asyncio.ensure_future(repository_step(block))] = block
+                            continue
                         child = build_job(recipes[block], f"flow {flow.name}: {job.source}", kind=kind,
-                                          flow={"commits": taken, "versions": dict(versions)})
+                                          flow={"commits": commits_for(block), "versions": dict(versions)})
                         entry.update(status="running", job=child.id)
                         job.log(f"--- {block}: {flow.blocks[block]} started (job {child.id})")
                         waiting[asyncio.ensure_future(jobs.wait(child))] = block
@@ -6508,6 +6557,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
                 for future in done:
                     block = waiting.pop(future)
+                    entry = state[block]
+                    if block in repo_blocks:
+                        try:
+                            made[block] = future.result()
+                            entry.update(status=SUCCESS, commit=made[block]["commit"], branch=made[block]["branch"])
+                            job.log(f"--- {block}: success, {made[block]['branch']} {made[block]['commit']}")
+                        except (JobFailed, OSError) as exc:
+                            entry.update(status="failed", error=str(exc))
+                            job.log(f"--- {block}: failed: {exc}")
+                        continue
                     child = future.result()
                     entry = state[block]
                     result = child.result or {}
@@ -6518,10 +6577,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                             + (f", version {result['version']}" if result.get("version") else "")
                             + (f": {child.error}" if child.error else ""))
         except asyncio.CancelledError:
-            for block, entry in state.items():
-                if entry["status"] == "running":
-                    jobs.stop(entry["job"], f"the flow {flow.name}")
-                    entry["status"] = "stopped"
+            for future, block in waiting.items():
+                future.cancel()
+                if block not in repo_blocks:
+                    jobs.stop(state[block]["job"], f"the flow {flow.name}")
+                state[block]["status"] = "stopped"
             raise
         bad = [b for b, entry in state.items() if entry["status"] != SUCCESS]
         if bad:
@@ -6532,15 +6592,23 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def flows_list():
         return {"flows": flow_rows()}
 
-    @app.post("/api/flows/save", dependencies=[Depends(admin)])
-    async def flow_save(payload: dict = Body(...)):
-        """Add a flow, or change one (original: its name before)."""
+    @app.post("/api/flows/save")
+    async def flow_save(payload: dict = Body(...), me: Principal = Depends(admin)):
+        """Add a flow, or change one (original: its name before). Who saves
+        it becomes its author, who makes the commits of its repository
+        blocks: a user with an email (Users page)."""
         original = str(payload.get("original") or "").strip()
         name = str(payload.get("name") or "").strip()
         try:
             flow = flows.parse(name, {k: payload[k] for k in ("label", "blocks", "links") if k in payload})
         except ConfigError as exc:
             return refuse(str(exc))
+        if flow.repository_blocks():
+            if me.kind != "user" or not settings.user_email(me.name):
+                return refuse("Its repository blocks commit as who saves it: "
+                              + ("a user saves it" if me.kind != "user" else
+                                 f"{me.name} has no email; set it on the Users page"))
+        flow.by = me.name if me.kind == "user" else ""
         async with flows_lock:
             found = defined_flows()
             if original and original not in found:
