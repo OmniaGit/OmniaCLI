@@ -50,6 +50,9 @@ A build is made in one of two ways:
     with its arguments; {sources}, {work}, {output}, {tools}, {inputs},
     {venv} and {python} (the recipe's virtualenv) become their paths in the
     machine;
+  - a step with desktop: true runs in the machine's desktop session, as a
+    scheduled task of its account (logged in first when it is not), for
+    what needs a visible desktop; its dialogs are watched (desktopstep.py);
   - env: variables added to the environment of every step, with the same
     {places} in their values;
   - results: which files of {output} it made (*.exe);
@@ -369,6 +372,8 @@ class Recipe:
     # a test or an install with more than one input: the input whose
     # version it carries
     version_of: str = ""
+    # the steps (1, 2, ...) run in the machine's desktop session (desktopstep.py)
+    desktop_steps: list[int] = field(default_factory=list)
 
     def tested_input(self) -> str:
         """The input whose build a test or an install carries the version
@@ -594,8 +599,15 @@ def parse_recipe(data: dict, where: str) -> Recipe:
         raise ConfigError(f"{where}: a recipe needs steps (what runs in the machine)")
     if not isinstance(steps_data, list):
         raise ConfigError(f"{where}: steps is a list of programs run in the machine, in order")
-    steps = []
+    steps, desktop = [], []
     for n, entry in enumerate(steps_data, 1):
+        if isinstance(entry, dict) and "desktop" in entry:
+            entry = dict(entry)
+            value = entry.pop("desktop")
+            if not isinstance(value, bool):
+                raise ConfigError(f"{where}, step {n}: desktop is true or false")
+            if value:
+                desktop.append(n)
         step = parse_command(STEP_NAME, entry, f"{where}, step {n}")
         for text in (step.script, *step.args):
             check_places(text, f"{where}, step {n}", venv is not None)
@@ -680,7 +692,7 @@ def parse_recipe(data: dict, where: str) -> Recipe:
     return Recipe(repositories=repositories, steps=steps, type=recipe_type, venv=venv, tools=list(dict.fromkeys(tools)),
                   services=list(dict.fromkeys(services)), results=results, publish=publish, env=env,
                   product=product, names=names, upload=upload, inputs=inputs,
-                  first_number=int(first), version_of=version_of)
+                  first_number=int(first), version_of=version_of, desktop_steps=desktop)
 
 
 def parse_inputs(value, where: str) -> list[Input]:
@@ -825,7 +837,8 @@ def to_dict(build: Build) -> dict:
             out["services"] = list(recipe.services)
         if recipe.env:
             out["env"] = dict(recipe.env)
-        out["steps"] = [step.to_dict() for step in recipe.steps]
+        out["steps"] = [{**step.to_dict(), **({"desktop": True} if n in recipe.desktop_steps else {})}
+                        for n, step in enumerate(recipe.steps, 1)]
         if recipe.results != "*":
             out["results"] = recipe.results
         if recipe.publish:

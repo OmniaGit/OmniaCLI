@@ -70,7 +70,7 @@
           <span class="muted">one NAME=value per line, for every step; the same <span class="mono">{places}</span></span></div>
         <label for="bw-steps">Steps</label>
         <div><textarea id="bw-steps" class="mono" rows="4" placeholder="C:\Windows\System32\cmd.exe /c {sources}\api\Setup\build_tray.bat"></textarea>
-          <span class="muted">one program of the machine per line, with its arguments, run in order; <span class="mono">{sources}</span>, <span class="mono">{work}</span>, <span class="mono">{output}</span>, <span class="mono">{tools}</span>, <span class="mono">{venv}</span>, <span class="mono">{python}</span> are their paths in the machine</span></div>
+          <span class="muted">one program of the machine per line, with its arguments, run in order; <span class="mono">{sources}</span>, <span class="mono">{work}</span>, <span class="mono">{output}</span>, <span class="mono">{tools}</span>, <span class="mono">{venv}</span>, <span class="mono">{python}</span> are their paths in the machine; a line starting with <span class="mono">[desktop]</span> runs in the machine's desktop session (its account logged in first), for what needs a visible desktop, its dialogs watched</span></div>
         <label for="bw-steps-timeout">At most</label>
         <div><input type="number" id="bw-steps-timeout" min="1" max="1440" value="240"> minutes each</div>
         <label for="bw-results">Results</label>
@@ -274,7 +274,7 @@
     showType();
     $("bw-env").value = Object.entries(values.env || {}).map(([k, v]) => `${k}=${v}`).join("\n");
     keptSteps = values.steps || [];
-    $("bw-steps").value = keptSteps.map((st) => join([st.script, ...(st.args || [])])).join("\n");
+    $("bw-steps").value = keptSteps.map((st) => (st.desktop ? DESKTOP + " " : "") + join([st.script, ...(st.args || [])])).join("\n");
     $("bw-steps-timeout").value = $("bw-steps-timeout").dataset.opened =
       minutes(keptSteps.length ? Math.max(...keptSteps.map((st) => st.timeout || 3600)) : 0, 14400);
     $("bw-results").value = values.results || (values.repositories ? "*" : "*.exe"); $("bw-publish").value = values.publish || "";
@@ -369,14 +369,23 @@
   }
   // the steps' lines: a step whose line did not change keeps its label, and
   // its own time limit while the field still shows the one it opened with
+  const DESKTOP = "[desktop]";
+
   function steps() {
     const timeout = Number($("bw-steps-timeout").value || 240) * 60;
     const same = timeout === Number($("bw-steps-timeout").dataset.opened || 0) * 60;
     return $("bw-steps").value.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
+      // [desktop] first: the step runs in the machine's desktop session
+      const desktop = line.startsWith(DESKTOP);
+      if (desktop) line = line.slice(DESKTOP.length).trim();
       const was = keptSteps.find((st) => join([st.script, ...(st.args || [])]) === line);
-      if (was) return {...was, timeout: same && was.timeout ? was.timeout : timeout};
+      const flag = desktop ? {desktop: true} : {};
+      if (was) {
+        const {desktop: _, ...kept} = was;
+        return {...kept, ...flag, timeout: same && was.timeout ? was.timeout : timeout};
+      }
       const [script, ...args] = words(line);
-      return {script, args, timeout};
+      return {script, args, timeout, ...flag};
     });
   }
 
@@ -440,7 +449,7 @@
       if (d.services.length) item("Starts " + d.services.join(", ") + " for the build, with its database made again");
       if (d.venv) item(`Makes the virtualenv with ${d.venv.python}` + (d.venv.requirements.length ? ", from " + d.venv.requirements.join(", ") : ""));
       if (d.tools.length) item("Gives the machine the tools " + d.tools.join(", "));
-      for (const st of d.steps) item(`In the machine: ${join([st.script, ...(st.args || [])])} (at most ${st.timeout / 60} minutes)`);
+      for (const st of d.steps) item(`In the machine${st.desktop ? ", in its desktop session" : ""}: ${join([st.script, ...(st.args || [])])} (at most ${st.timeout / 60} minutes)`);
       item(`Keeps the files ${d.results} it made` + (d.publish ? ", copied to " + d.publish : "") +
            (d.publish && d.product ? ` as ${d.product}: ` + [...document.querySelectorAll("[data-build-name]")]
              .map((input) => `${input.dataset.buildName} ${input.value.trim() || input.dataset.default}`).join(", ") : ""));

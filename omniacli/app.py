@@ -97,6 +97,7 @@ from .config import (
     server_to_dict,
 )
 from . import vmcopy
+from . import desktopstep
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
 from .jobs import KINDS, QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
@@ -5580,11 +5581,103 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                       f"{where['sources']}\\{buildsources.in_machine(req)}"], 3600)
         for n, step in enumerate(recipe.steps, 1):
             buildhistory.enter(progress, f"step{n}")
-            job.log(f"--- step {n}" + (f": {step.label}" if step.label else ""))
+            job.log(f"--- step {n}" + (f": {step.label}" if step.label else "")
+                    + (" (in the desktop session)" if n in recipe.desktop_steps else ""))
+            step_env = {**{k: builds.fill(v, where) for k, v in recipe.env.items()}, buildhistory.ENV: version}
+            if n in recipe.desktop_steps:
+                await run_desktop_step(job, build, vm, vm_type, n, step, where, step_env)
+                continue
             await run_in_machine(job, vm, vm_type, builds.fill(step.script, where),
-                                 [builds.fill(a, where) for a in step.args], step.timeout,
-                                 {**{k: builds.fill(v, where) for k, v in recipe.env.items()},
-                                  buildhistory.ENV: version})
+                                 [builds.fill(a, where) for a in step.args], step.timeout, step_env)
+
+    async def run_desktop_step(job: Job, build: "builds.Build", vm: "virtualmachines.VirtualMachine", vm_type,
+                               n: int, step, where: dict[str, str], env: dict[str, str]) -> None:
+        """Step n of the recipe in the machine's desktop session (desktopstep.py):
+        its files written in the build's work folder, the account logged in
+        on the desktop when it is not, the task run and waited for in the
+        machine, its log followed here; the task ended and the windows the
+        watcher read reported, whatever happened."""
+        if not hasattr(vm_type, "desktop_login"):
+            raise JobFailed(f"{vm.name} is a {vm.type} machine: a step in the desktop session needs a Windows "
+                            "VirtualBox machine (vbox_windows)")
+        host_dir = buildsources.work_dir(settings.builds_dir, build.name) / "work" / ".desktop"
+        host_dir.mkdir(parents=True, exist_ok=True)
+        share = vmshares.VBOX_PREFIX + buildsources.VBOX_SHARE
+        files = {"console.bat": desktopstep.console_bat(), "battery.ps1": desktopstep.BATTERY_PS1,
+                 "watch.ps1": desktopstep.WATCH_PS1,
+                 f"step{n}.bat": desktopstep.step_bat(n, where, share, settings.builds_letter,
+                                                      builds.fill(step.script, where),
+                                                      [builds.fill(a, where) for a in step.args], env),
+                 f"run{n}.bat": desktopstep.run_bat(n, where, share, build.name),
+                 f"end{n}.bat": desktopstep.end_bat(n, build.name)}
+        for name, data in files.items():
+            (host_dir / name).write_bytes(data)
+        for name in (f"step{n}.log", f"step{n}.status", f"step{n}.stop", f"watch{n}.log"):
+            (host_dir / name).unlink(missing_ok=True)
+        cmd, here = "C:\\Windows\\System32\\cmd.exe", desktopstep.folder(where)
+
+        async def logged_in() -> bool:
+            try:
+                await run_in_machine(job, vm, vm_type, cmd, ["/c", f"{here}\\console.bat"], 60)
+                return True
+            except JobFailed:
+                return False
+
+        if not await logged_in():
+            await vm_type.desktop_login(job, vm, vm_host)
+            for _ in range(24):
+                await asyncio.sleep(5)
+                if await logged_in():
+                    break
+            else:
+                raise JobFailed(f"{vm.name}: its account did not log in on the desktop within 2 minutes")
+            job.log("--- logged in: 20 s for the desktop and its shared folders")
+            await asyncio.sleep(20)
+        log_file = host_dir / f"step{n}.log"
+        done = asyncio.Event()
+
+        async def follow() -> None:
+            # the step's output, line by line, as the task writes it
+            offset, rest = 0, b""
+            while True:
+                finished = done.is_set()
+                try:
+                    with open(log_file, "rb") as fh:
+                        fh.seek(offset)
+                        data = fh.read()
+                    offset += len(data)
+                except FileNotFoundError:
+                    data = b""
+                rest += data
+                *lines, rest = rest.split(b"\n")
+                for line in lines:
+                    job.log("  " + desktopstep.decode(line).rstrip("\r"))
+                if finished:
+                    if rest.strip():
+                        job.log("  " + desktopstep.decode(rest).rstrip("\r"))
+                    return
+                await asyncio.sleep(2)
+
+        follower = asyncio.create_task(follow())
+        try:
+            await run_in_machine(job, vm, vm_type, cmd, ["/c", f"{here}\\run{n}.bat"], step.timeout)
+        finally:
+            done.set()
+            with contextlib.suppress(Exception):
+                await follower
+            try:
+                await run_in_machine(job, vm, vm_type, cmd, ["/c", f"{here}\\end{n}.bat"], 120)
+            except Exception as exc:  # the step's own outcome matters more
+                job.log(f"WARNING: the task of step {n} could not be ended: {exc}")
+            watched = host_dir / f"watch{n}.log"
+            read = [desktopstep.decode(line).strip() for line in
+                    (watched.read_bytes().splitlines() if watched.is_file() else [])]
+            read = [line for line in read if line]
+            for line in read:
+                job.log(f"--- window (step {n}): {line}")
+            if read:
+                job.result = {**(job.result or {}),
+                              "windows": [*(job.result or {}).get("windows", []), *[f"step {n}: {r}" for r in read]]}
 
     async def build_recipe_there(job: Job, build: "builds.Build", ref, kind: str, version: str,
                                  progress: dict, tag: str | None, resolved: list[dict] | None = None,

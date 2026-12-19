@@ -687,6 +687,26 @@ api-tray:
         args: ['/c', '{sources}\api\tests\run_tests.bat', '{inputs}\tray', '{output}']
     results: '*.xml'
   ```
+- **Steps in the desktop session** (`desktop: true` on a step; in the
+  wizard, `[desktop]` before its line): for what needs a visible desktop,
+  as tests that read real windows. A command sent through the Guest
+  Additions runs in another session, with no desktop, so the step runs as
+  a one-shot scheduled task of the machine's account in its console
+  session (`/IT`, a start date in the past, allowed on batteries). When
+  nobody is logged in, OmniaCLI logs the account in with the VM's
+  keyboard, typing the saved password from a private file
+  (`keyboardputfile`, never on a command line). The task is started and
+  waited for inside the machine, its output followed in the job's log
+  line by line, its exit code the step's; at the end, or when the step is
+  stopped or times out, the task is ended (its programs with it) and
+  deleted. A window watcher (PowerShell, UI Automation) runs beside the
+  step: a dialog still open after 60 seconds is read; one whose only
+  button is OK is answered OK, any other is reported and left alone; each
+  one is in the job's log and in its result and history (`windows`).
+  `vbox_windows` machines only. Verified on the build VM (2026-12-19): the
+  login, the builds' letter in the desktop session, OK pressed on a
+  message box, a Yes/No box reported and not pressed, the exit code
+  carried back, the task's programs gone after it was ended.
 - **The sources** (first part of a run; alone: `POST
   /api/builds/<name>/sources` with `{"kind": "develop"}`, a job): OmniaCLI keeps one clone of each repository
   (`git clone --mirror`, in `<builds_dir>/git/<host>/<path>.git`, shared

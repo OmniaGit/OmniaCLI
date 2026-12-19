@@ -349,6 +349,32 @@ class VBoxWindows(VBoxLinux):
                              "Windows did not shut down (Power off stops it at once)")
         job.log(f"{vm.name} is {m.state}")
 
+    async def desktop_login(self, job: Job, vm: VirtualMachine, host: VmHost) -> None:
+        """Its account logged in on the desktop, by its keyboard: Enter (away
+        from the lock screen), the password typed from a private file
+        (keyboardputfile: never on a command line), Enter. Verified on the
+        build VM, 2026-12-19: query user showed the account on console
+        within seconds. Whether it is logged in is the caller's
+        (desktopstep.console_bat)."""
+        m = await self._machine(vm)
+        account = host.credentials(m.uuid)
+        if not account or not account.get("password"):
+            raise JobFailed(f"{vm.name}: no account of the VM is saved: give its user and password in the "
+                            "machine's form (Virtual machines page)")
+        folder = Path(tempfile.mkdtemp(prefix="login-", dir=host.private_dir))
+        try:
+            secret = folder / "keys"
+            secret.touch(mode=0o600)
+            secret.write_text(account["password"], encoding="utf-8")
+            job.log(f"--- {vm.name}: logging {account.get('user') or 'its account'} in on the desktop "
+                    "(its keyboard)")
+            await vbox.vbox("controlvm", m.uuid, "keyboardputscancode", "1c", "9c")
+            await asyncio.sleep(3)
+            await vbox.vbox("controlvm", m.uuid, "keyboardputfile", str(secret))
+            await vbox.vbox("controlvm", m.uuid, "keyboardputscancode", "1c", "9c")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
     async def _ask_windows(self, job: Job, vm: VirtualMachine, m: vbox.Machine, host: VmHost | None) -> str:
         """shutdown /s /t 0 run in it; "" when asked, else why not."""
         if m.state != "running" or m.guest_level < READY_LEVEL:
