@@ -38,6 +38,12 @@
       <div data-made="recipe">
       <p>What the build needs, and what runs in the machine. The machine keeps nothing: the sources, the work folder and the output are folders of the OmniaCLI that runs it.</p>
       <div class="form-grid">
+        <label for="bw-type">It</label>
+        <div><select id="bw-type">
+            <option value="build">builds a product (numbered and tagged)</option>
+            <option value="test">tests the sources, or what a build made</option>
+            <option value="install">installs what a build made</option></select>
+          <span class="muted">a test or an install carries the version of the build it takes as input, runs on the commits that build was made from, and tags nothing</span></div>
         <label for="bw-repos">Repositories</label>
         <div><textarea id="bw-repos" class="mono" rows="3" placeholder="api https://git.example.com/api.git 2026 2026_dev_matteo"></textarea>
           <span class="muted">one per line: name, https address, branch (production), candidate=&lt;branch&gt; when the test branch is not &lt;branch&gt;_candidate, then the development branches (develop: the newest is built; test: merged into the candidate branch first; production: the candidate branch merged into the branch first)</span></div>
@@ -53,6 +59,9 @@
         <label for="bw-inputs">Inputs</label>
         <div><textarea id="bw-inputs" class="mono" rows="2" placeholder="pycombridge pycombridge"></textarea>
           <span class="muted">one per line: name, the recipe of this OmniaCLI whose published results it takes, and a version to fix it (left out: the last successful build of the same stage); in <span class="mono">{inputs}\&lt;name&gt;</span>, a .zip unpacked</span></div>
+        <label for="bw-version-of" data-not-build>Version of</label>
+        <div data-not-build><input type="text" id="bw-version-of" class="mono" placeholder="tray">
+          <span class="muted">with more than one input, the one whose version it carries</span></div>
         <label for="bw-services">Services</label>
         <div><input type="text" id="bw-services" class="mono" placeholder="plm-build">
           <span class="muted">servers of the OmniaCLI that runs it, running while it builds, separated by commas</span></div>
@@ -70,20 +79,20 @@
         <label for="bw-publish">Copied to</label>
         <div><input type="text" id="bw-publish" class="mono" placeholder="/home/me/workspace_virtual_machine/share/Software/OmniaSolutions/api">
           <span class="muted">a folder of this computer; empty: they stay in the output</span></div>
-        <label for="bw-product">Product</label>
-        <div><input type="text" id="bw-product" class="mono" placeholder="ApiCadTrayManager">
+        <label for="bw-product" data-build-only>Product</label>
+        <div data-build-only><input type="text" id="bw-product" class="mono" placeholder="ApiCadTrayManager">
           <span class="muted">with it, each result is copied under the name of its kind of build (below); empty: under the name the build gave it</span></div>
-        <label for="bw-first-number">First number</label>
-        <div><input type="number" id="bw-first-number" class="mono" min="1" max="99999" placeholder="1">
+        <label for="bw-first-number" data-build-only>First number</label>
+        <div data-build-only><input type="number" id="bw-first-number" class="mono" min="1" max="99999" placeholder="1">
           <span class="muted">the lowest <span class="mono">n</span> of its versions <span class="mono">&lt;year&gt;.1.&lt;n&gt;</span>: for a product that already had versions before this recipe; empty: 1</span></div>
         {% for kind, pattern in (build_names or {}).items() %}
-        <label for="bw-name-{{ kind }}">Name, {{ kind }}</label>
-        <div><input type="text" id="bw-name-{{ kind }}" class="mono" data-build-name="{{ kind }}" data-default="{{ pattern }}" value="{{ pattern }}">
+        <label for="bw-name-{{ kind }}" data-build-only>Name, {{ kind }}</label>
+        <div data-build-only><input type="text" id="bw-name-{{ kind }}" class="mono" data-build-name="{{ kind }}" data-default="{{ pattern }}" value="{{ pattern }}">
           {% if loop.first %}<span class="muted"><span class="mono">{product}</span>, <span class="mono">{version}</span> (<span class="mono">&lt;year&gt;.1.&lt;n&gt;</span>), <span class="mono">{ext}</span> (<span class="mono">.exe</span>) are filled in</span>{% endif %}</div>
         {% endfor %}
         {% for kind in (build_names or {}).keys() %}
-        <label for="bw-upload-{{ kind }}">Upload, {{ kind }}</label>
-        <div><input type="text" id="bw-upload-{{ kind }}" class="mono" data-build-upload="{{ kind }}" list="bw-upload-targets" placeholder="none">
+        <label for="bw-upload-{{ kind }}" data-build-only>Upload, {{ kind }}</label>
+        <div data-build-only><input type="text" id="bw-upload-{{ kind }}" class="mono" data-build-upload="{{ kind }}" list="bw-upload-targets" placeholder="none">
           {% if loop.first %}<span class="muted"><span class="mono">destination:channel</span> (Upload destinations, below); empty: not uploaded</span>{% endif %}</div>
         {% endfor %}
         <datalist id="bw-upload-targets">{% for d in upload_destinations or [] %}{% for c in d.channels %}<option value="{{ d.name }}:{{ c }}">{% endfor %}{% endfor %}</datalist>
@@ -261,6 +270,8 @@
     $("bw-requirements").value = ((values.venv || {}).requirements || []).join(", ");
     $("bw-tools").value = (values.tools || []).join(", "); $("bw-services").value = (values.services || []).join(", ");
     $("bw-inputs").value = Object.entries(values.inputs || {}).map(([n, i]) => [n, i.recipe, i.version || ""].join(" ").trim()).join("\n");
+    $("bw-type").value = values.type || "build"; $("bw-version-of").value = values.version_of || "";
+    showType();
     $("bw-env").value = Object.entries(values.env || {}).map(([k, v]) => `${k}=${v}`).join("\n");
     keptSteps = values.steps || [];
     $("bw-steps").value = keptSteps.map((st) => join([st.script, ...(st.args || [])])).join("\n");
@@ -293,6 +304,14 @@
     show(1);
     dialog.showModal();
   }
+
+  // a test or an install names, numbers and uploads nothing
+  function showType() {
+    const build = $("bw-type").value === "build";
+    for (const el of dialog.querySelectorAll("[data-build-only]")) el.hidden = !build;
+    for (const el of dialog.querySelectorAll("[data-not-build]")) el.hidden = build;
+  }
+  $("bw-type").addEventListener("change", showType);
 
   const installing = () => refs($("bw-test-machines"), $("bw-test-links").value).length > 0;
 
@@ -383,7 +402,9 @@
     };
     if (made() === "recipe") {
       const python = $("bw-venv-python").value.trim();
-      return {...common, repositories: repositories() || {},
+      const type = $("bw-type").value, building = type === "build";
+      return {...common, type, version_of: building ? "" : $("bw-version-of").value.trim(),
+        repositories: repositories() || {},
         venv: python ? {python, requirements: list($("bw-requirements").value)} : null,
         tools: list($("bw-tools").value), services: list($("bw-services").value), steps: steps(),
         inputs: Object.fromEntries($("bw-inputs").value.split("\n").map((l) => l.trim().split(/\s+/))
@@ -391,12 +412,12 @@
         env: Object.fromEntries($("bw-env").value.split("\n").map((l) => l.trim()).filter(Boolean)
           .map((l) => [l.split("=")[0].trim(), l.slice(l.indexOf("=") + 1)])),
         results: $("bw-results").value.trim() || "*", publish: $("bw-publish").value.trim(),
-        product: $("bw-product").value.trim(),
-        first_number: $("bw-first-number").value.trim() || 1,
-        names: Object.fromEntries([...document.querySelectorAll("[data-build-name]")]
+        product: building ? $("bw-product").value.trim() : "",
+        first_number: building ? $("bw-first-number").value.trim() || 1 : 1,
+        names: !building ? {} : Object.fromEntries([...document.querySelectorAll("[data-build-name]")]
           .map((input) => [input.dataset.buildName, input.value.trim()])
           .filter(([kind, name]) => name && name !== document.getElementById("bw-name-" + kind).dataset.default)),
-        upload: Object.fromEntries([...document.querySelectorAll("[data-build-upload]")]
+        upload: !building ? {} : Object.fromEntries([...document.querySelectorAll("[data-build-upload]")]
           .map((input) => [input.dataset.buildUpload, input.value.trim()]).filter(([, target]) => target))};
     }
     return {...common,
@@ -411,6 +432,8 @@
     const item = (text) => list.append(Object.assign(document.createElement("li"), {textContent: text}));
     list.replaceChildren();
     if (d.actions.before_build) item("On this computer: " + (typeof d.actions.before_build === "string" ? d.actions.before_build : d.actions.before_build.program));
+    if (d.type && d.type !== "build") item(d.type === "test" ? "Tests, with the version of the build it takes and its commits; tags nothing"
+                                              : "Installs, with the version of the build it takes; tags nothing");
     item("Takes the first free of: " + d.build_on.join(", "));
     if (d.steps) {
       item("Brings the sources up to date: " + Object.entries(d.repositories).map(([n, r]) => `${n} (${r.branch})`).join(", "));

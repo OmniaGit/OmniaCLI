@@ -427,21 +427,55 @@ async def develop_commit(job: Job, repo, path: Path) -> tuple[str, str]:
     raise JobFailed(f"{repo.name}: no branch {repo.branch} in {repo.url}")
 
 
+async def stage_commit(job: Job, repo, path: Path, kind: str) -> tuple[str, str]:
+    """(branch, commit) a test or an install recipe takes, nothing merged
+    or pushed: develop the newest development branch, test the candidate
+    branch (the branch while there is none), production the branch."""
+    if kind == "develop":
+        return await develop_commit(job, repo, path)
+    for branch in ((repo.candidate, repo.branch) if kind == "test" else (repo.branch,)):
+        commit = await tip(path, branch)
+        if commit is not None:
+            job.log(f"{repo.name}: {branch} {commit}")
+            return branch, commit
+    raise JobFailed(f"{repo.name}: no branch {repo.candidate if kind == 'test' else repo.branch} in {repo.url}")
+
+
+async def pinned_commit(job: Job, repo, path: Path, given: dict) -> str:
+    """The commit given (the one the build a test takes was made from),
+    present in the clone at path."""
+    commit = str(given.get("commit") or "")
+    code, _ = await capture(["git", "-C", str(path), "cat-file", "-e", f"{commit}^{{commit}}"])
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or code:
+        raise JobFailed(f"{repo.name}: no commit {commit} in {repo.url} (taken from {given.get('from')})")
+    job.log(f"{repo.name}: {commit} (the commit {given.get('from')} was made from)")
+    return commit
+
+
 async def prepare(job: Job, recipe, build: str, builds_dir: Path, options: tuple[str, ...],
-                  kind: str) -> dict[str, dict[str, str]]:
+                  kind: str, pinned: dict[str, dict] | None = None) -> dict[str, dict[str, str]]:
     """Every repository of the recipe fetched (merged and pushed by the
     stage of a test or production build) and exported into the build's sources, its submodules inside:
     {repository: {branch, commit, merged, submodules: {path: {url,
-    commit}}}}."""
+    commit}}}}. A test or an install recipe merges and pushes nothing:
+    a repository of pinned ({name: {commit, from}}) takes that commit, the
+    others their stage's branch as it is (stage_commit)."""
     if kind not in KINDS:
         raise JobFailed(f"no kind of build {kind!r}: {', '.join(KINDS)}")
     sources = work_dir(builds_dir, build) / "sources"
+    # there even with no repository (an install): the machine looks at it
+    sources.mkdir(parents=True, exist_ok=True)
     found: dict[str, dict[str, str]] = {}
     for repo in recipe.repositories:
         job.log(f"--- {repo.name}: {repo.url}")
         path = await update_mirror(job, builds_dir, repo.url, options)
         merged: list[str] = []
-        if kind == "develop":
+        if getattr(recipe, "type", "build") != "build":
+            if repo.name in (pinned or {}):
+                branch, commit = "", await pinned_commit(job, repo, path, pinned[repo.name])
+            else:
+                branch, commit = await stage_commit(job, repo, path, kind)
+        elif kind == "develop":
             branch, commit = await develop_commit(job, repo, path)
         else:
             # test: the development branches into candidate (made from
@@ -454,6 +488,7 @@ async def prepare(job: Job, recipe, build: str, builds_dir: Path, options: tuple
             job.log(f"{repo.name}: {branch} {commit}")
         subs = await export_tree(job, builds_dir, repo.url, path, commit, sources / repo.name, options, repo.name)
         found[repo.name] = {"branch": branch, "commit": commit, **({"merged": merged} if merged else {}),
+                            **({"from": pinned[repo.name]["from"]} if repo.name in (pinned or {}) else {}),
                             **({"submodules": subs} if subs else {})}
     # what an earlier version of the recipe had, and this one has not
     if sources.is_dir():

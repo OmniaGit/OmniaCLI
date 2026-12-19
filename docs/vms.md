@@ -657,6 +657,36 @@ api-tray:
   with its sha256, checked there. Which build of each input a build took
   is in its result and its history (`inputs`); the Jobs page names an
   input whose recipe is missing or publishes nothing.
+- **Recipes that test or install** (`type: test` or `type: install`; the
+  default is `build`): a test runs its steps on the sources (no input:
+  unit tests) or on what a build made (its input, the installer or the
+  program); an install installs what a build made on the machine of
+  `build_on`, which may be a machine of role `test` as well as `build`.
+  Neither numbers anything: each run carries the version of the build it
+  takes (`version_of` names the input when there are several; a test of
+  the sources alone has none), in `OMNIA_BUILD_VERSION` and in its line of
+  the history (`type`), as many times as it runs. It merges, pushes and
+  tags nothing. A repository the build it takes has too (the same
+  address) is exported at the commit that build was made from, so the
+  tests match the program; the others at their stage's branch as it is
+  (develop: the newest development branch; test: `candidate_branch`,
+  `branch` while there is none; production: `branch`). It need make no
+  result; `product`, `names`, `upload`, `first_number` and `install_on`
+  are for a build only. Run by a linked OmniaCLI, it gets the version and
+  the commits from this one.
+
+  ```yaml
+  api-tray-tests:
+    type: test
+    build_on: [test-windows]
+    inputs: {tray: {recipe: api-tray}}
+    repositories:
+      api: {url: 'https://git.example.com/api.git', branch: '2026', dev_branches: [2026_dev_matteo]}
+    steps:
+      - script: 'C:\Windows\System32\cmd.exe'
+        args: ['/c', '{sources}\api\tests\run_tests.bat', '{inputs}\tray', '{output}']
+    results: '*.xml'
+  ```
 - **The sources** (first part of a run; alone: `POST
   /api/builds/<name>/sources` with `{"kind": "develop"}`, a job): OmniaCLI keeps one clone of each repository
   (`git clone --mirror`, in `<builds_dir>/git/<host>/<path>.git`, shared

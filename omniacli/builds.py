@@ -67,6 +67,18 @@ A build is made in one of two ways:
   - first_number: the lowest n of its versions (default 1), for a product
     that already carried versions <year>.1.<n> before it was built by a
     recipe: MultyCapture had 2026.1.1-2026.1.6, so its recipe has 7.
+  - type: what it does (2026-12-19): build (the default), test or install.
+    A test runs its steps on the sources (no input) or on what a build
+    made (its input); an install installs what a build made, on the
+    machine of build_on. Neither numbers anything: it carries the
+    version of the build it takes (version_of: which input, when it has
+    more than one; a test of the sources only, none), tags nothing,
+    merges and pushes nothing, and need not make results. Its sources
+    are the commits the build it takes was made from, for a repository
+    that build has too, else the branch of its stage as it is (develop:
+    the newest development branch; test: the candidate branch; production:
+    the branch). product, names, upload, first_number and install_on are
+    for a build only.
 
 Every run of a recipe carries a version, <year>.1.<n>, given to its steps
 as OMNIA_BUILD_VERSION and kept in the recipe's history (buildhistory.py).
@@ -133,8 +145,14 @@ from .virtualmachines import (MAX_COMMAND_TIMEOUT, Command, MachineRef, VirtualM
 BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # the keys of a build made by a script, and of one made by a recipe
 SCRIPT_KEYS = ("script", "sync", "output")
-RECIPE_KEYS = ("repositories", "venv", "tools", "services", "env", "steps", "results", "publish", "product",
-               "names", "upload", "inputs", "first_number")
+RECIPE_KEYS = ("type", "repositories", "venv", "tools", "services", "env", "steps", "results", "publish",
+               "product", "names", "upload", "inputs", "version_of", "first_number")
+# what a recipe does: builds a product (numbered, tagged), tests a product
+# or its sources, or installs a product; a test or an install carries the
+# version of the build it takes as input, and tags nothing
+RECIPE_TYPES = ("build", "test", "install")
+# the keys only a build recipe has: they name, number and send what it makes
+BUILD_ONLY_KEYS = ("product", "names", "upload", "first_number")
 # the kinds of a recipe's build (buildsources.py: which commit), and the
 # name each gives a result in publish when the recipe names its product
 KINDS = ("develop", "test", "production")
@@ -154,7 +172,7 @@ UPLOAD_TARGET = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,31}")
 DOUBLE_EXT = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst")
 KEYS = ("label", "build_on", "install_on", "install", "actions", "kept_by", *SCRIPT_KEYS, *RECIPE_KEYS)
 # what of a recipe goes to a linked OmniaCLI that builds it (linked_recipe)
-LINKED_KEYS = ("label", "repositories", "venv", "tools", "services", "env", "steps", "results")
+LINKED_KEYS = ("label", "type", "repositories", "venv", "tools", "services", "env", "steps", "results")
 # what a step's script and arguments may name: its paths in the machine
 PLACES = ("sources", "work", "output", "tools", "inputs", "venv", "python")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
@@ -324,6 +342,8 @@ class Recipe:
 
     repositories: list[Repository]
     steps: list[Command]
+    # build, test or install (RECIPE_TYPES)
+    type: str = "build"
     venv: Venv | None = None
     # paths in the tools folder, with /
     tools: list[str] = field(default_factory=list)
@@ -346,6 +366,17 @@ class Recipe:
     # the lowest n its builds take in <year>.1.<n>: above the versions a
     # product already carried before it was built by a recipe
     first_number: int = 1
+    # a test or an install with more than one input: the input whose
+    # version it carries
+    version_of: str = ""
+
+    def tested_input(self) -> str:
+        """The input whose build a test or an install carries the version
+        of: version_of, else the only input; "" for a build, or for a test
+        of the sources only (no input)."""
+        if self.type == "build":
+            return ""
+        return self.version_of or (self.inputs[0].name if len(self.inputs) == 1 else "")
 
     def published_name(self, kind: str, version: str, made: str) -> str:
         """The name in publish of the result made, in a build of kind."""
@@ -526,9 +557,19 @@ def check_places(text: str, where: str, python: bool) -> None:
 
 
 def parse_recipe(data: dict, where: str) -> Recipe:
-    if data.get("repositories") in (None, "", {}):
+    recipe_type = str(data.get("type") or "build").strip()
+    if recipe_type not in RECIPE_TYPES:
+        raise ConfigError(f"{where}: type is {', '.join(RECIPE_TYPES)}")
+    if recipe_type == "build" and data.get("repositories") in (None, "", {}):
         raise ConfigError(f"{where}: a recipe needs repositories (its sources)")
-    repositories = parse_repositories(data["repositories"], where)
+    if recipe_type != "build":
+        given = [k for k in BUILD_ONLY_KEYS if data.get(k) not in (None, "", {}, [])
+                 and not (k == "first_number" and str(data[k]).strip() == "1")]
+        if given:
+            raise ConfigError(f"{where}: a {recipe_type} recipe carries the version of the build it takes and names "
+                              f"nothing: {', '.join(given)} only for a build recipe")
+    repositories = parse_repositories(data["repositories"], where) \
+        if data.get("repositories") not in (None, "", {}) else []
     venv = None
     if data.get("venv") not in (None, "", {}):
         value = data["venv"]
@@ -627,10 +668,19 @@ def parse_recipe(data: dict, where: str) -> Recipe:
     if isinstance(first, bool) or not isinstance(first, (int, str)) or not str(first).strip().isdigit() \
             or not 1 <= int(first) <= MAX_FIRST_NUMBER:
         raise ConfigError(f"{where}: first_number is a whole number from 1 to {MAX_FIRST_NUMBER}")
-    return Recipe(repositories=repositories, steps=steps, venv=venv, tools=list(dict.fromkeys(tools)),
+    inputs = parse_inputs(data.get("inputs"), where)
+    version_of = str(data.get("version_of") or "").strip()
+    if version_of and recipe_type == "build":
+        raise ConfigError(f"{where}: version_of is for a test or an install recipe (a build has its own version)")
+    if version_of and version_of not in {i.name for i in inputs}:
+        raise ConfigError(f"{where}: version_of {version_of!r} is not one of its inputs")
+    if recipe_type != "build" and len(inputs) > 1 and not version_of:
+        raise ConfigError(f"{where}: with more than one input, version_of names the one whose version "
+                          f"the {recipe_type} carries")
+    return Recipe(repositories=repositories, steps=steps, type=recipe_type, venv=venv, tools=list(dict.fromkeys(tools)),
                   services=list(dict.fromkeys(services)), results=results, publish=publish, env=env,
-                  product=product, names=names, upload=upload, inputs=parse_inputs(data.get("inputs"), where),
-                  first_number=int(first))
+                  product=product, names=names, upload=upload, inputs=inputs,
+                  first_number=int(first), version_of=version_of)
 
 
 def parse_inputs(value, where: str) -> list[Input]:
@@ -700,6 +750,8 @@ def parse_build(name: str, data) -> Build:
     machine_actions = {m: parse_command(m.replace("_", "-"), actions[m], where)
                        for m in MACHINE_ACTIONS if actions.get(m) not in (None, "")}
     install_on = _refs(data.get("install_on"), where, "install_on", needed=False)
+    if install_on and recipe is not None and recipe.type != "build":
+        raise ConfigError(f"{where}: install_on is for a build recipe (an install recipe installs on build_on)")
     if machine_actions and not install_on:
         raise ConfigError(f"{where}: {', '.join(machine_actions)} with no machine in install_on")
     install = None
@@ -731,14 +783,17 @@ def check_machines(builds: dict[str, Build], vms: dict[str, VirtualMachine], lin
     on a link is, only that OmniaCLI knows)."""
     problems = []
     for build in builds.values():
-        for what, refs, role in (("build_on", build.build_on, "build"), ("install_on", build.install_on, "test")):
+        # a test or an install runs on a test machine, or on a build machine
+        # (a test of the sources)
+        runs_on = ("build", "test") if build.recipe is not None and build.recipe.type != "build" else ("build",)
+        for what, refs, roles in (("build_on", build.build_on, runs_on), ("install_on", build.install_on, ("test",))):
             for ref in refs:
                 if ref.link:
                     if ref.link not in links:
                         problems.append(f"{build.name}: {what} {ref}: no link {ref.link}")
                 elif ref.vm not in vms:
                     problems.append(f"{build.name}: {what} {ref}: no machine of this OmniaCLI")
-                elif vms[ref.vm].role and vms[ref.vm].role != role:
+                elif vms[ref.vm].role and vms[ref.vm].role not in roles:
                     problems.append(f"{build.name}: {what} {ref}: a {vms[ref.vm].role} machine")
     return problems
 
@@ -758,7 +813,10 @@ def to_dict(build: Build) -> dict:
         out["script"] = build.script.to_dict(DEFAULT_BUILD_TIMEOUT)
     if build.recipe is not None:
         recipe = build.recipe
-        out["repositories"] = {r.name: r.to_dict() for r in recipe.repositories}
+        if recipe.type != "build":
+            out["type"] = recipe.type
+        if recipe.repositories:
+            out["repositories"] = {r.name: r.to_dict() for r in recipe.repositories}
         if recipe.venv is not None:
             out["venv"] = recipe.venv.to_dict()
         if recipe.tools:
@@ -780,6 +838,8 @@ def to_dict(build: Build) -> dict:
             out["upload"] = dict(recipe.upload)
         if recipe.inputs:
             out["inputs"] = {i.name: i.to_dict() for i in recipe.inputs}
+        if recipe.version_of:
+            out["version_of"] = recipe.version_of
         if recipe.first_number != 1:
             out["first_number"] = recipe.first_number
     if build.output:

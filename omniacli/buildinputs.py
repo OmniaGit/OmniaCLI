@@ -80,7 +80,38 @@ def resolve(builds_dir: Path, recipe: "builds.Recipe", kind: str) -> list[dict]:
                                 "(changed since)")
             files.append({"name": path.name, "path": str(path), "size": path.stat().st_size, "sha256": digest})
         out.append({"name": given.name, "recipe": given.recipe, "version": entry.get("version"),
-                    "kind": buildhistory.kind_of(entry), "files": files})
+                    "kind": buildhistory.kind_of(entry), "files": files,
+                    "commits": {name: s["commit"] for name, s in (entry.get("sources") or {}).items()
+                                if isinstance(s, dict) and s.get("commit")}})
+    return out
+
+
+def same_repository(a: str, b: str) -> bool:
+    """Two addresses of the same repository (case, a final / or .git aside)."""
+    def norm(url: str) -> str:
+        url = url.strip().rstrip("/").lower()
+        return url[:-4] if url.endswith(".git") else url
+    return norm(a) == norm(b)
+
+
+def pinned_commits(recipe: "builds.Recipe", resolved: list[dict], recipes: dict) -> dict[str, dict]:
+    """For a test or an install recipe: {repository: {commit, from}}, the
+    commit a build it takes was made from, for each of its repositories
+    that build's recipe has too (the same address); the input it carries
+    the version of comes first. recipes: {name: builds.Recipe} of this
+    OmniaCLI."""
+    tested = recipe.tested_input()
+    ordered = sorted(resolved, key=lambda g: g["name"] != tested)
+    out: dict[str, dict] = {}
+    for repo in recipe.repositories:
+        for given in ordered:
+            other = recipes.get(given["recipe"])
+            match = next((r for r in (other.repositories if other is not None else [])
+                          if same_repository(r.url, repo.url) and given.get("commits", {}).get(r.name)), None)
+            if match is not None:
+                out[repo.name] = {"commit": given["commits"][match.name],
+                                  "from": f"{given['recipe']} {given['version']}"}
+                break
     return out
 
 

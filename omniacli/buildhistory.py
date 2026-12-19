@@ -15,6 +15,11 @@ written in git when it is not set (a build made by hand).
 A recipe a link sent is numbered by that link: its run carries the
 version, and the history here notes it as the link's.
 
+A test or an install recipe (builds.RECIPE_TYPES) numbers nothing: each
+run notes the version of the build it took ("" for a test of the sources
+only), as many times as it runs, with its type; the numbers of a build
+recipe never count them.
+
 Kept in builds_dir/history/<recipe>.json, every build with its version,
 job, its kind (develop, test or production; kind_of), times, status, the machine, the commits of each
 repository, the files it made with their sha256 and how long each phase
@@ -69,8 +74,8 @@ def _save(builds_dir: Path, build: str, entries: list[dict]) -> None:
 def next_version(entries: list[dict], year: int, first: int = 1) -> str:
     """<year>.1.<n>: n one above every number of that year in entries, and
     never below first (the recipe's first_number)."""
-    numbers = [int(m.group(2)) for e in entries
-               if (m := VERSION.fullmatch(str(e.get("version", "")))) and int(m.group(1)) == year]
+    numbers = [int(m.group(2)) for e in entries if e.get("type", "build") == "build"
+               and (m := VERSION.fullmatch(str(e.get("version", "")))) and int(m.group(1)) == year]
     return f"{year}.1.{max(max(numbers, default=0) + 1, first)}"
 
 
@@ -92,15 +97,22 @@ def kind_of(entry: dict) -> str:
 
 
 def start(builds_dir: Path, build: str, job: str, kind: str, version: str | None = None,
-          numbered_by: str = "", first: int = 1) -> str:
+          numbered_by: str = "", first: int = 1, recipe_type: str = "build") -> str:
     """A new build in the history, running: its version, the next one when
-    none is given, never below first (numbered_by: the link that gave it)."""
+    none is given, never below first (numbered_by: the link that gave it).
+    A test or an install (recipe_type) carries the version given, the one
+    of the build it took ("" or None: none), however many times it ran."""
     entries = load(builds_dir, build)
-    if version is None:
+    if recipe_type != "build":
+        version = version or ""
+    elif version is None:
         version = next_version(entries, datetime.date.today().year, first)
-    if any(e.get("version") == version for e in entries):
+    if recipe_type == "build" and any(e.get("version") == version and e.get("type", "build") == "build"
+                                      for e in entries):
         raise ValueError(f"the recipe {build} already has a build {version}")
     entry = {"version": version, "job": job, "kind": kind, "started": _now(), "status": "running"}
+    if recipe_type != "build":
+        entry["type"] = recipe_type
     if numbered_by:
         entry["numbered_by"] = numbered_by
     entries.append(entry)
@@ -109,10 +121,13 @@ def start(builds_dir: Path, build: str, job: str, kind: str, version: str | None
 
 
 def finish(builds_dir: Path, build: str, version: str, status: str, result: dict | None,
-           error: str | None = None, files: list[Path] | None = None) -> None:
-    """The build's end: status, the machine, the commits, the files made."""
+           error: str | None = None, files: list[Path] | None = None, job: str | None = None) -> None:
+    """The build's end: status, the machine, the commits, the files made.
+    Its line is the one of job when given (a test runs a version more than
+    once), else the one of version."""
     entries = load(builds_dir, build)
-    entry = next((e for e in entries if e.get("version") == version), None)
+    entry = next((e for e in reversed(entries) if (e.get("job") == job if job else e.get("version") == version)),
+                 None)
     if entry is None:
         return
     result = result or {}
