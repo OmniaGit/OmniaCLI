@@ -64,7 +64,7 @@ async def test_requires_auth(client):
     bad = "Basic " + base64.b64encode(b"admin:wrong").decode()
     assert (await client.get("/", headers={"Authorization": bad})).status_code == 401
     resp = await client.get("/", headers={"Authorization": AUTH})
-    assert resp.status_code == 200 and 'href="/servers/srv"><strong>srv</strong>' in resp.text
+    assert resp.status_code == 200 and 'href="/servers/srv" data-nav="srv"><strong>srv</strong>' in resp.text
     resp = await client.get("/servers/srv?view=both", headers={"Authorization": AUTH})
     assert resp.status_code == 200 and "DB_production" in resp.text and "DB_test" in resp.text
 

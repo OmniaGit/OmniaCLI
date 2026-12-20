@@ -109,6 +109,10 @@ async def test_a_flow_runs_its_blocks_in_order_on_the_same_commits(client, fake_
     page = (await client.get("/flows/new", headers=auth())).text
     assert "New flow" in page and 'data-fe-add="recipe"' in page
     assert (await client.get("/flows/nothing", headers=auth())).status_code == 404
+    # previous / next from a list: its items marked, the widget in every page
+    assert 'data-nav="app, tested"' in (await client.get("/flows", headers=auth())).text
+    page = (await client.get("/jobs", headers=auth())).text
+    assert f'href="/jobs/{data["id"]}" data-nav>' in page and '"omniacli-item-nav"' in page
     page = (await client.get(f"/jobs/{data['id']}", headers=auth())).text
     assert 'id="flow-chart"' in page and "const OmniaFlowChart" in page
     child = (await client.get(f"/jobs/{blocks['unit']['job']}", headers=auth())).text

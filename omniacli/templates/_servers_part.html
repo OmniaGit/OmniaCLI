@@ -22,7 +22,7 @@
     {% if loop.index0 == 0 and running %}<tr class="list-sep" data-list-sep><td colspan="3"><span>running</span></td></tr>{% endif %}
     {% if loop.index0 == running | length %}<tr class="list-sep" data-list-sep><td colspan="3"><span>available</span></td></tr>{% endif %}
     <tr {{ item(row.text) }} data-server="{{ row.name }}">
-      <td><div class="server-name"><a href="{{ row.base }}/servers/{{ row.name }}"><strong>{{ row.label }}</strong></a>
+      <td><div class="server-name"><a href="{{ row.base }}/servers/{{ row.name }}" data-nav="{{ row.label }}"><strong>{{ row.label }}</strong></a>
         {% if row.parent or row.stage != "production" %}{{ stage(row.stage, row.parent, row.base) }}{% endif %}
         <span class="view-buttons">
           {# the instance itself, at its domain or on localhost, in a new tab,
@@ -30,7 +30,7 @@
              its page here when its address is not known #}
           {% for role in ("production", "test") if role in row.roles %}
           {% if row.web.get(role) %}{% call instance_link(row.web[role], row.state.get(role), "button view-" ~ role, "Odoo of " ~ row.label ~ " " ~ role) %}{{ icon(role) }}{{ role | capitalize }}{% endcall %}
-          {% else %}<a class="button view-{{ role }}" href="{{ row.base }}/servers/{{ row.name }}?view={{ role }}" title="{{ role | capitalize }} of {{ row.label }}">{{ icon(role) }}{{ role | capitalize }}</a>{% endif %}
+          {% else %}<a class="button view-{{ role }}" href="{{ row.base }}/servers/{{ row.name }}?view={{ role }}" data-nav-also title="{{ role | capitalize }} of {{ row.label }}">{{ icon(role) }}{{ role | capitalize }}</a>{% endif %}
           {% endfor %}
         </span></div>
         {# shown and hidden by the Dashboard as jobs start and end #}

@@ -35,7 +35,7 @@ A new or cloned server is a <strong>draft</strong>: it goes live only when <stro
       <td colspan="4">
         <div class="actions" style="margin: 0">
           <button type="button" class="{{ 'btn-test' if server.active else 'btn-activate' }}" data-test="{{ server.name }}">{{ "Test" if server.active else "Test & activate" }}</button>
-          {% if not server.missing_plugin %}<a class="button btn-edit" href="{{ prefix }}/config/{{ server.name }}/edit">Edit</a>
+          {% if not server.missing_plugin %}<a class="button btn-edit" href="{{ prefix }}/config/{{ server.name }}/edit" data-nav="{{ server.name }}">Edit</a>
           <a class="button btn-clone" href="{{ prefix }}/config/{{ server.name }}/clone">Clone</a>{% endif %}
           {% if server.active %}<button type="button" data-deactivate="{{ server.name }}" {% if busy[server.name] %}disabled title="A job is running"{% endif %}>Set to draft</button>{% endif %}
           <button class="danger" data-name="{{ server.name }}" {% if busy[server.name] %}disabled title="A job is running"{% endif %}>Delete</button>

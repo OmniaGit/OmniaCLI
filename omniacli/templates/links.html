@@ -55,7 +55,7 @@ link through it; the URL is then <span class="mono">http://</span> as that serve
     {# the link and its SSH fields: one item of the list widget #}
     <tbody {{ item(link.name ~ " " ~ link.url ~ " " ~ (link.ssh.user ~ "@" ~ link.ssh.host if link.ssh else "")) }}>
     <tr data-link="{{ link.name }}">
-      <td><strong><a href="/links/{{ link.name }}/">{{ link.name }}</a></strong></td>
+      <td><strong><a href="/links/{{ link.name }}/" data-nav>{{ link.name }}</a></strong></td>
       <td><input type="text" class="url mono" value="{{ link.url }}" aria-label="URL of {{ link.name }}">
         {% if link.url.startswith("http://") and not link.ssh %}<br><span class="error">http: the token travels in clear, use it only through a VPN or an SSH tunnel</span>{% endif %}</td>
       <td><input type="password" class="token" placeholder="unchanged" autocomplete="off" aria-label="New token of {{ link.name }}"></td>

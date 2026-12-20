@@ -454,6 +454,9 @@ summary { cursor: pointer; color: var(--muted); }
 .crumbs a { color: var(--accent); text-decoration: none; }
 .crumbs a:hover { text-decoration: underline; }
 .crumbs [aria-current] { color: var(--text); }
+/* the list a page was opened from: previous and next (the script at the end) */
+.item-nav { display: flex; align-items: center; gap: 8px; margin: -6px 0 14px; font-size: 13px; }
+.item-nav .muted { min-width: 5em; text-align: center; }
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 16px; }
 @media (max-width: 700px) {
   main { padding: 16px; }
@@ -541,6 +544,68 @@ window.addEventListener("pageshow", (event) => { if (event.persisted) location.r
 {% block crumbs %}{% endblock %}
 {% block content %}{% endblock %}
 </main>
+{# Previous / next in the list this page was opened from: a click on an
+   item of a list ([data-nav] link, or [data-nav-href] row) keeps, for this
+   tab, the items of that list shown then, in their order; the item's page
+   then offers the one before and after. A page not opened from a list has
+   none. The list is the item's [data-nav-list] or [data-list], else its table. #}
+<script>
+(function () {
+  const KEY = "omniacli-item-nav";
+  const where = (href) => { const u = new URL(href, location.href); return u.pathname + u.search; };
+  const hrefOf = (el) => el.getAttribute("data-nav-href") || el.getAttribute("href");
+  const labelOf = (el) => el.getAttribute("data-nav") || el.dataset.navLabel || el.textContent.trim().split("\n")[0];
+  document.addEventListener("click", (event) => {
+    // [data-nav-also]: another way into an item (a server's Production button), not an item of its own
+    const item = event.target.closest("[data-nav], [data-nav-href], [data-nav-also]");
+    if (!item || event.button !== 0) return;
+    const list = item.closest("[data-nav-list], [data-list]") || item.closest("table") || document.body;
+    const seen = new Set(), items = [];
+    for (const el of list.querySelectorAll("[data-nav], [data-nav-href]")) {
+      if (!el.getClientRects().length) continue;   // hidden by a search or a fold
+      const href = where(hrefOf(el));
+      if (seen.has(href)) continue;
+      seen.add(href);
+      items.push({href, label: labelOf(el)});
+    }
+    try { sessionStorage.setItem(KEY, JSON.stringify({items, list: location.pathname + location.search})); } catch (e) {}
+  }, true);
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (e) {}
+  if (!kept || !kept.items || kept.items.length < 2) return;
+  const here = location.pathname + location.search;
+  let at = kept.items.findIndex((i) => i.href === here);
+  if (at < 0) {
+    // the same page with other options (a server's ?view=): by its path, when only one item has it
+    const same = kept.items.map((i, n) => [n, i.href.split("?")[0]]).filter(([, p]) => p === location.pathname);
+    if (same.length === 1) at = same[0][0];
+  }
+  if (at < 0) return;
+  const bar = document.createElement("nav");
+  bar.className = "item-nav";
+  bar.setAttribute("aria-label", "The list this page was opened from");
+  const step = (to, text) => {
+    const target = kept.items[to];
+    const el = document.createElement(target ? "a" : "span");
+    el.className = "button";
+    el.textContent = text;
+    if (target) { el.href = target.href; el.title = target.label; el.dataset.navStep = ""; }
+    else el.setAttribute("aria-disabled", "true"), el.style.opacity = ".45";
+    return el;
+  };
+  const count = Object.assign(document.createElement("span"), {className: "muted", textContent: `${at + 1} of ${kept.items.length}`});
+  const back = Object.assign(document.createElement("a"), {href: kept.list, textContent: "Back to the list"});
+  bar.append(step(at - 1, "◀ Previous"), count, step(at + 1, "Next ▶"), back);
+  const crumbs = document.querySelector("main nav.crumbs");
+  if (crumbs) crumbs.after(bar); else document.querySelector("main").prepend(bar);
+  // ← and → too, when no field has the keys
+  document.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest("input, textarea, select, [contenteditable]")) return;
+    const target = kept.items[at + (event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : NaN)];
+    if (target) location.href = target.href;
+  });
+})();
+</script>
 <footer class="site-foot muted">OmniaCLI {{ version }} · © 2026 OmniaSolutions S.n.c di Boscolo Matteo &amp; C · free software under the
   <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener">GNU AGPL v3</a></footer>
 </body>

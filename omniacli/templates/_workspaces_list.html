@@ -13,7 +13,7 @@
       <th title="what its containers receive and send, on the bridges of its projects">Network in / out</th>
       <th>Disk used / limit</th><th title="the real disk under its storage, with what the workspaces were promised there">Real disk</th></tr>
     {% for ws in workspaces %}
-    <tr class="ws-row" data-ws="{{ ws.name }}" tabindex="0" style="cursor: pointer" title="Edit {{ ws.name }}"
+    <tr class="ws-row" data-ws="{{ ws.name }}" data-nav-href="{{ prefix }}/workspaces?edit={{ ws.name | urlencode }}" data-nav-label="{{ ws.name }}" tabindex="0" style="cursor: pointer" title="Edit {{ ws.name }}"
         {{ item([ws.name, ws.label, ws.domain, ws.storage, ws.servers | join(" ")] | join(" ")) }}>
       <td><strong>{{ ws.name }}</strong>{% if ws.label %} <span class="muted">{{ ws.label }}</span>{% endif %}
         {% if ws.storage_problem %} <span class="error" title="{{ ws.storage_problem }}">⚠ unusable</span>{% endif %}</td>

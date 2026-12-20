@@ -172,7 +172,7 @@ async def test_links_page(mine):
     post = lambda url, body: mine.post(url, json=body, headers=as_user("admin", post=True))
     settings = mine.app.state.settings
     page = (await mine.get("/links", headers=as_user("admin"))).text
-    assert "<strong><a href=\"/links/cliente/\">cliente</a></strong>" in page and LINK_TOKEN not in page
+    assert "<strong><a href=\"/links/cliente/\" data-nav>cliente</a></strong>" in page and LINK_TOKEN not in page
     assert "the token travels in clear" in page  # cliente is http
     assert (await mine.get("/links", headers=as_user("dev"))).status_code == 403
 

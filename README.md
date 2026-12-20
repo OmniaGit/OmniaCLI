@@ -170,6 +170,13 @@ prepared before Test & activate. The job's log opens in a new tab.
   turns the Branch cell into a list of them. The Servers page (`/config`)
   has a search field: every word typed, in a server's name, status,
   database, repository names or branches.
+- **Previous and Next**: a page opened from a list (a server of the
+  Dashboard, a job, a workspace, a link, a server of the Servers page, a
+  flow) shows *◀ Previous*, *n of N*, *Next ▶* and *Back to the list* under
+  its path, and the ← and → keys do the same. The list is the one shown when
+  the item was clicked, in its order and only what its search left: the
+  browser keeps it for that tab (`sessionStorage`). A page opened another
+  way, or from a list of one item, has none.
 - **Discover** (Servers page, admins): for a machine where OmniaCLI is new.
   It finds the Odoo instances there, from the processes running (an
   `odoo-bin`, `odoo` or `openerp-server` started by a python) and from the

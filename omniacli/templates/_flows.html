@@ -21,7 +21,7 @@
       {% else %}<span class="muted">never run</span>{% endif %}</td>
     <td><div class="actions" style="margin: 0">
       <button type="button" data-flow-run {% if f.job or f.problems %}disabled{% endif %} title="Run it in its stage, {{ f.stage }}">Run</button>
-      <a class="button" href="{{ prefix }}/flows/{{ f.name | urlencode }}">Change</a>
+      <a class="button" href="{{ prefix }}/flows/{{ f.name | urlencode }}" data-nav="{{ f.label or f.name }}">Change</a>
       <button type="button" class="danger" data-flow-delete {% if f.job %}disabled{% endif %}>Delete</button>
     </div><span class="error" data-flow-error hidden></span></td>
   </tr>

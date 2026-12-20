@@ -317,7 +317,7 @@
     const tr = document.createElement("tr");
     tr.dataset.job = job.id;
     tr.dataset.servers = job.servers.join(" ");
-    const a = text("a", "", job.title); a.href = "{{ prefix }}/jobs/" + job.id;
+    const a = text("a", "", job.title); a.href = "{{ prefix }}/jobs/" + job.id; a.dataset.nav = "";
     tr.insertCell().appendChild(a);
     const servers = tr.insertCell();
     // as _jobs_table.html: the servers, then the virtual machines
