@@ -177,7 +177,7 @@ elif command == "showvminfo":
     print(f"Name:                        {vm['name']}\nState:                       {vm['state']}")
     print("\nShared folders:\n")
     for folder in vm.get("shared_folders", []):
-        line = f"Name: '{folder['name']}', Host path: '{folder['path']}' ({folder.get('kind', 'machine')} mapping), writable"
+        line = f"Name: '{folder['name']}', Host path: '{folder['path']}' ({folder.get('kind', 'machine')} mapping), {'readonly' if folder.get('readonly') else 'writable'}"
         if folder.get("automount"):
             line += ", auto-mount"
         if folder.get("mount_point"):
@@ -194,7 +194,7 @@ elif command == "sharedfolder":
             fail(f"Shared folder named '{name}' already exists")
         point = next((a.split("=", 1)[1] for a in args if a.startswith("--auto-mount-point=")), "")
         folders.append({"name": name, "path": option(args, "--hostpath"), "automount": "--automount" in args,
-                        "mount_point": point})
+                        "mount_point": point, "readonly": "--readonly" in args})
     elif args[1] == "remove":
         if not any(f["name"] == name for f in folders):
             fail(f"Could not find a shared folder named '{name}'")

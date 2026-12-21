@@ -5,6 +5,7 @@ name: a type never reaches into OmniaCLI by itself.
 
 git: GitService: the clones, the credentials, the working copies of the
 servers, the repositories the recipes and the flows name.
+spaces: spaceops.Spaces: the shared spaces, their files and their syncs.
 servers: ServerService: the servers, and what is done to them (serverops).
 machines: MachineService: the virtual machines, and their jobs."""
 
@@ -20,7 +21,7 @@ from ..config import ConfigError, Repository
 from ..ops import capture
 from ..jobs import JobManager
 
-NAMES = ("git", "servers", "machines")
+NAMES = ("git", "servers", "machines", "spaces")
 
 
 @dataclass

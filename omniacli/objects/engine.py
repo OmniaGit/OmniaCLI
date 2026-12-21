@@ -54,20 +54,27 @@ class Engine:
     def file(self, kind: ObjectType) -> Path:
         return self.folder / f"{kind.name}.yaml"
 
-    def records(self, kind: ObjectType) -> dict[str, store.Record]:
+    def records(self, kind: ObjectType, user=None) -> dict[str, store.Record]:
+        """{name: Record}; user: those it may know of."""
         if isinstance(kind, ListedType):
-            return {name: store.Record(name, found.workspace, found.label, found.value, {}, found.error)
-                    for name, found in kind.listed(self.context(kind)).items()}
-        return store.load(self.file(kind), kind)
+            found = {name: store.Record(name, one.workspace, one.label, one.value, one.data, one.error)
+                     for name, one in kind.listed(self.context(kind)).items()}
+        else:
+            found = store.load(self.file(kind), kind)
+        if user is None:
+            return found
+        ctx = self.context(kind, user)
+        return {name: r for name, r in found.items()
+                if (user.can("admin") if r.value is None else kind.visible(ctx, r.value))}
 
     @staticmethod
     def _kept_here(kind: ObjectType) -> None:
-        if isinstance(kind, ListedType):
+        if isinstance(kind, ListedType) and not kind.editable:
             raise Refused(f"A {kind.label.lower()} is made, changed and deleted on its own page"
                           + (f": {kind.page()}" if kind.page() else ""))
 
-    def record(self, kind: ObjectType, name: str) -> store.Record:
-        found = self.records(kind).get(name)
+    def record(self, kind: ObjectType, name: str, user=None) -> store.Record:
+        found = self.records(kind, user).get(name)
         if found is None:
             raise NotFound(f"No {kind.label.lower()} {name}")
         if found.error:
@@ -99,6 +106,9 @@ class Engine:
             why = await kind.conflict(self.context(kind), record.value, await self._others(kind, records, original))
             if why:
                 raise Refused(why)
+            if isinstance(kind, ListedType):
+                await kind.save(self.context(kind), original, record.value, record.label)
+                return record
             records.pop(original, None)
             records[name] = record
             await asyncio.to_thread(store.save, self.file(kind), records)
@@ -116,6 +126,9 @@ class Engine:
             users = [] if record.error else await kind.used_by(self.context(kind), record.value)
             if users:
                 raise Refused(f"{name} is in use, it is not deleted: {'; '.join(users)}")
+            if isinstance(kind, ListedType):
+                await kind.delete(self.context(kind), name)
+                return
             del records[name]
             await asyncio.to_thread(store.save, self.file(kind), records)
 

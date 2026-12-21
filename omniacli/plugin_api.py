@@ -719,10 +719,12 @@ class VmUsage:
 @dataclass(frozen=True)
 class VmShare:
     """A shared space of OmniaCLI as a machine gets it (vmshares.py): its
-    name, its folder on this computer, its drive letter ("" none)."""
+    name, its folder on this computer, its drive letter ("" none), and
+    whether it only reads it."""
     name: str
     path: str
     letter: str = ""
+    readonly: bool = False
 
 
 class VmHost(ABC):

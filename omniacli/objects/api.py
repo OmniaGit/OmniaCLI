@@ -149,6 +149,8 @@ class Listed:
     workspace: str = "main"
     # why its actions cannot be used now
     error: str = ""
+    # an editable type's: the object as its form shows it
+    data: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -251,6 +253,24 @@ class ObjectType(ABC):
         """More actions, of this object only (those its own plugin gives)."""
         return []
 
+    def visible(self, ctx: Context, obj: Any) -> bool:
+        """Whether ctx.caller may know of it; one it may not is told as one
+        that is not there."""
+        return True
+
+    def choices(self, ctx: Context) -> dict[str, list]:
+        """The choices of its form known only now: {field, or table.column:
+        [(value, label)]}."""
+        return {}
+
+    def pages(self, ctx: Context, obj: Any) -> list[tuple[str, str]]:
+        """More pages of the object: (label, path)."""
+        return []
+
+    def delete_note(self, obj: Any) -> str:
+        """What is told before it is deleted."""
+        return ""
+
     async def used_by(self, ctx: Context, obj: Any) -> list[str]:
         """Who uses it, in words; one in use is not deleted."""
         return []
@@ -275,10 +295,20 @@ class ObjectType(ABC):
 
 class ListedType(ObjectType):
     """A type whose objects are kept elsewhere: listed reads them where they
-    are, and they are made, changed and deleted there (page), not here."""
+    are, and they are made, changed and deleted there (page), not here;
+    unless it is editable: then save and delete do it where they are kept,
+    and it has fields, parse and to_dict as any type."""
 
     # who may open page(name)
     page_role: str = "admin"
+    editable: bool = False
+
+    async def save(self, ctx: Context, original: str, obj: Any, label: str) -> None:
+        """An editable type: obj new, or in the place of original."""
+        raise NotImplementedError
+
+    async def delete(self, ctx: Context, name: str) -> None:
+        raise NotImplementedError
 
     def fields(self) -> list:
         return []
@@ -299,6 +329,7 @@ class ListedType(ObjectType):
 
 
 _ASYNC = ("describe", "used_by", "conflict", "found")
+_ASYNC_LISTED = ("save", "delete")
 
 
 def contract_problems(cls) -> list[str]:
@@ -311,7 +342,8 @@ def contract_problems(cls) -> list[str]:
         problems.append(f"does not implement {', '.join(missing)}")
     if cls.api_version != OBJECT_API:
         problems.append(f"written for object API {cls.api_version!r}, this OmniaCLI has {OBJECT_API}")
-    problems += [f"{m} must be async def" for m in _ASYNC if not inspect.iscoroutinefunction(getattr(cls, m))]
+    waited = (*_ASYNC, *_ASYNC_LISTED) if issubclass(cls, ListedType) else _ASYNC
+    problems += [f"{m} must be async def" for m in waited if not inspect.iscoroutinefunction(getattr(cls, m))]
     return problems
 
 

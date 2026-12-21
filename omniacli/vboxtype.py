@@ -252,7 +252,7 @@ class VBoxLinux(VmType):
             wanted = {VBOX_PREFIX + s.name: s for s in shares}
             for name, folder in sorted(ours.items()):
                 share = wanted.get(name)
-                if share is None or folder["path"] != share.path or \
+                if share is None or folder["path"] != share.path or folder["readonly"] != share.readonly or \
                         folder["mount_point"].rstrip(":").upper() != share.letter:
                     await vbox.remove_shared_folder(m.uuid, name)
                     if share is None:
@@ -266,9 +266,10 @@ class VBoxLinux(VmType):
                     job.log(f"WARNING: {letter}: is taken on {vm.name} by {taken[letter]}: "
                             f"the shared space {share.name} gets no letter there (\\\\vboxsvr\\{name})")
                     letter = ""
-                await vbox.add_shared_folder(m.uuid, name, share.path, letter)
+                await vbox.add_shared_folder(m.uuid, name, share.path, letter, share.readonly)
                 job.log(f"Shared space {share.name} on {vm.name}: "
-                        + (f"{letter}: and " if letter else "") + f"\\\\vboxsvr\\{name}")
+                        + (f"{letter}: and " if letter else "") + f"\\\\vboxsvr\\{name}"
+                        + (", read only" if share.readonly else ""))
         except vbox.VBoxError as exc:
             raise JobFailed(f"{vm.name}: its shared spaces: {exc}") from None
 

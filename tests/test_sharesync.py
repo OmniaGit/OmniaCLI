@@ -261,12 +261,12 @@ async def test_a_space_synced_both_ways(pair, tmp_path):
     # the rows: the last sync, here and there
     [row] = (await here.get("/api/vm-shares", headers=_h(here))).json()["shares"]
     assert row["synced"]["office"]["under"] == "bin" and row["synced"]["office"]["sent"] == 1
-    page = (await here.get("/vms", headers=_h(here))).text
-    assert "with office:" in page and "<button type=\"button\" data-share-sync" in page
+    page = (await here.get("/objects/space/build", headers=_h(here))).text
+    assert "both ways" in page and "1 sent, 0 received" in page and 'data-object-action="sync"' in page
     page = (await here.get("/vms/shares/build", headers=_h(here))).text
     assert 'data-sync="/api/vm-shares/build/sync"' in page and 'id="files-compare"' in page
-    page = (await there.get("/vms", headers=_h(there))).text
-    assert "synced by office:" in page and "<button type=\"button\" data-share-sync" not in page
+    page = (await there.get("/objects/space/build", headers=_h(there))).text
+    assert "by its own OmniaCLI" in page and 'data-object-action="sync"' not in page
     page = (await there.get("/vms/shares/build", headers=_h(there))).text
     assert "Synced by the link office" in page and "data-sync=" not in page
 
@@ -293,7 +293,7 @@ async def test_sync_refused(pair):
     assert (await here.post("/api/vm-shares/build/sync?link=other", headers=_h(here))).status_code == 400
     # a file whose bytes are not the ones announced
     resp = await there.post("/api/vm-shares/build/sync/join", headers=_h(there))
-    assert resp.json() == {"created": True}
+    assert resp.json() == {"created": True, "machine": False}
     resp = await there.post("/api/vm-shares/build/sync/put?path=a.txt&sha256=00", headers=_h(there), content=b"x")
     assert resp.status_code == 409 and "changed while it was sent" in resp.json()["error"]
     resp = await there.post("/api/vm-shares/build/sync/put?path=../a.txt&sha256=00", headers=_h(there), content=b"x")

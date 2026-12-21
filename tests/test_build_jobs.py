@@ -454,7 +454,7 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     vm = fake_vbox()["vms"][0]
     builds_vm = client.settings.builds_dir / "vm"
     assert {"name": "omniacli-builds", "path": str(builds_vm), "automount": True,
-            "mount_point": "W:"} in vm["shared_folders"]
+            "mount_point": "W:", "readonly": False} in vm["shared_folders"]
     assert vm["ran"] == [
         ["C:\\Windows\\System32\\cmd.exe", "/c", "dir", "/b", "W:\\api-tray\\sources"],
         ["C:\\Python312\\python.exe", "-m", "venv", "C:\\omniacli\\venvs\\api-tray"],

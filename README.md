@@ -1415,8 +1415,8 @@ names.
 ### Objects
 
 The menu **Objects** holds what OmniaCLI works with, each thing written once
-and used wherever it is needed: the **Repository**, the **Server** and the
-**Virtual machine**; the others follow. An object belongs to a workspace, `main` when only the
+and used wherever it is needed: the **Repository**, the **Server**, the
+**Virtual machine** and the **Space**; the others follow. An object belongs to a workspace, `main` when only the
 machine's own is there. Its data are in `objects/<type>.yaml` beside the
 servers' file (mode 600); an object written wrong by hand is shown with its
 error and kept as it is. One in use is not deleted.
@@ -1463,6 +1463,7 @@ actions, each with its Check. They are the same the buttons of those pages do
 | the plugin's own, without a dialog of theirs | as the plugin says | as the plugin says |
 | Start, Shut down, Restart, Run a command | a machine | developer |
 | Run a program, Power off, Copy to a link | a machine | admin |
+| Sync, Copy to a space, Delete a file | a space | developer who writes in it |
 
 - A pull holds the folders it changes: two servers that share one never pull
   it together, whoever starts it (a button, a schedule, the auto update).
@@ -1470,6 +1471,10 @@ actions, each with its Check. They are the same the buttons of those pages do
   type, whose outputs are the next one's inputs.
 - The Check of a merge tries it on what is on the remotes now, and names the
   files in conflict.
+
+A **Space** is a folder for the machines and the users it is given to, synced
+with linked OmniaCLIs (docs/vms.md, "Shared spaces"). Who has no access to one
+does not see it.
 
 A type is an add-in, like the plugins: a subclass of
 `omniacli.objects.api.ObjectType`, declared by its package:
@@ -1483,7 +1488,8 @@ bell = "omniacli_bell:Bell"
 OmniaCLI. It says its data, its actions with what each takes and gives, and
 how each is simulated; pages, form, file, roles, jobs and locks are the same
 for every type. Objects kept elsewhere are a `ListedType`, which says where to
-read them and the page that changes them. `tests/test_objects.py` has a whole one in forty lines.
+read them and the page that changes them, or saves them there itself
+(`editable`). `tests/test_objects.py` has a whole one in forty lines.
 
 ### Scheduled actions
 

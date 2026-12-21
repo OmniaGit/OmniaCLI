@@ -386,11 +386,15 @@ class Summary:
     errors: list[str] = field(default_factory=list)
     only_here: int = 0
     only_there: int = 0
+    # what the direction of the sync leaves where it is
+    held: int = 0
 
     def text(self) -> str:
         out = f"{self.sent} sent, {self.received} received, {len(self.conflicts)} conflicts"
         if self.errors:
             out += f", {len(self.errors)} not synced"
+        if self.held:
+            out += f", {self.held} left as they are (the sync goes one way)"
         return out
 
 
@@ -476,18 +480,27 @@ def _said(resp: httpx.Response) -> str:
 
 
 async def sync(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: dict, space: str, root: Path,
-               state: SpaceState, under: str = "", now=None) -> Summary:
+               state: SpaceState, under: str = "", now=None, direction: str = "both", machine: str = "",
+               room=lambda more: "") -> Summary:
     """Sync the space (its folder under, "" all of it) with the link: the
     space made there first when missing. Returns what was done; each file
-    that could not be synced is in its errors, the others are done."""
+    that could not be synced is in its errors, the others are done.
+    direction: send or receive only what goes that way; a file changed on
+    both sides leaves both versions here all the same. machine: one there
+    that a command is about to use. room(bytes): why they do not fit here."""
     now = now or datetime.datetime.now
     try:
-        resp = await client.post(f"{space_url(space)}/join", headers=headers)
+        resp = await client.post(f"{space_url(space)}/join", headers=headers,
+                                 params={"machine": machine} if machine else {})
     except httpx.HTTPError as exc:
         raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
     joined = await _answer(link, resp, f"the shared space {space}")
     if joined.get("created"):
-        job.log(f"--- {link.name} had no shared space {space}: made there")
+        job.log(f"--- {link.name} had no shared space {space}: made there"
+                + ("" if machine else ", no machine nor user there sees it until its admin says so"))
+    if machine and joined.get("machine") is False:
+        job.log(f"WARNING: {machine} on {link.name} does not see the shared space {space}: "
+                f"an admin of {link.name} gives it the access")
     cache = state.hashes()
     job.log(f"--- the files here{f' under {under}' if under else ''}")
     local = await asyncio.to_thread(manifest, root, cache, under)
@@ -519,6 +532,13 @@ async def sync(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: d
                 if status == THERE:
                     summary.only_there += 1
                     continue
+                if (status == SEND and direction == "receive") or (status == RECEIVE and direction == "send"):
+                    summary.held += 1
+                    continue
+                if status in (RECEIVE, CONFLICT):
+                    why = room(there["size"])
+                    if why:
+                        raise SyncSkipped(why)
                 if status == SEND:
                     job.log(f"→ {rel}")
                     await _push(client, link, headers, space, root, rel, here["sha256"],
@@ -530,6 +550,15 @@ async def sync(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: d
                     await _pull(client, link, headers, space, root, rel, rel, there["sha256"],
                                 here["sha256"] if here else "", there["mtime"], cache)
                     kept.files[rel] = there["sha256"]
+                    summary.received += 1
+                elif direction == "receive":
+                    copy = conflict_name(rel, now(), lambda name: os.path.lexists(root.joinpath(*parts(name))))
+                    job.log(f"⚠ {rel}: changed here and on {link.name}: this one stays, not sent, "
+                            f"the one of {link.name} comes as {copy.rsplit('/', 1)[-1]}")
+                    await _pull(client, link, headers, space, root, rel, copy, there["sha256"], "",
+                                there["mtime"], cache)
+                    kept.files[rel] = there["sha256"]
+                    summary.conflicts.append(copy)
                     summary.received += 1
                 else:
                     copy = conflict_name(rel, now(), lambda name: os.path.lexists(root.joinpath(*parts(name))))

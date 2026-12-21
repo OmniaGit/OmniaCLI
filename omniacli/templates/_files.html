@@ -4,7 +4,7 @@
    entries made, renamed and deleted. Every page that shows files uses it.
 
    {% from "_files.html" import files with context %}
-   {{ files(api, title, sync) }}
+   {{ files(api, title, sync, write) }}
 
    api: the routes, all under one base (sharefiles.py does the work):
      GET  api?path=             {path, entries: [{name, kind dir|file, link, broken, size, modified}]}
@@ -21,9 +21,10 @@
      GET  sync/status?path=     {links: [{name, error, status: {name: status}, only_there: [entry]}]}
      POST sync?path=            {jobs: [id]}
      POST api/resolve           {path: the copy, keep: here|remote}
+   write false: only looked at and downloaded.
    The folder shown is kept in the page's #hash. One per page. -#}
 {% from "_icons.html" import icon %}
-{% macro files(api, title="", sync="") %}
+{% macro files(api, title="", sync="", write=true) %}
 {% include "_upload.html" %}
 <style>
 .files .files-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
@@ -44,18 +45,18 @@
 .files-editor textarea { box-sizing: border-box; width: 100%; height: 60vh; font-family: var(--mono); font-size: 13px;
   border: 1px solid var(--border); border-radius: var(--r); padding: 6px; background: var(--bg); color: var(--text); }
 </style>
-<div class="panel files" id="files" data-api="{{ prefix }}{{ api }}"{% if sync %} data-sync="{{ prefix }}{{ sync }}" data-jobs="{{ prefix }}/jobs"{% endif %}>
+<div class="panel files" id="files" data-api="{{ prefix }}{{ api }}"{% if sync %} data-sync="{{ prefix }}{{ sync }}" data-jobs="{{ prefix }}/jobs"{% endif %}{% if not write %} data-readonly{% endif %}>
   {% if title %}<h2 style="margin-top: 0">{{ title }}</h2>{% endif %}
   <div class="files-bar">
     <nav class="crumbs" aria-label="Folder"><ol id="files-crumbs"></ol></nav>
     <span style="flex: 1"></span>
-    <button type="button" id="files-upload">{{ icon("upload") }}Upload…</button>
+    <button type="button" id="files-upload"{% if not write %} hidden{% endif %}>{{ icon("upload") }}Upload…</button>
     <input type="file" id="files-input" multiple hidden>
-    <button type="button" id="files-mkdir">{{ icon("folder") }}New folder</button>
+    <button type="button" id="files-mkdir"{% if not write %} hidden{% endif %}>{{ icon("folder") }}New folder</button>
     <button type="button" id="files-refresh">{{ icon("restart") }}Refresh</button>
     {% if sync %}<button type="button" id="files-sync" hidden>{{ icon("sync") }}Sync now</button>{% endif %}
   </div>
-  <p class="muted" id="files-state" style="margin: 0 0 6px">Drop files here to upload them into this folder.</p>
+  <p class="muted" id="files-state" style="margin: 0 0 6px">{% if write %}Drop files here to upload them into this folder.{% else %}You read this space: its files are not changed from here.{% endif %}</p>
   <p class="error" id="files-error" hidden></p>
   <div class="scroll">
   <table>
@@ -81,7 +82,7 @@
     <textarea id="files-editor-text" spellcheck="false" wrap="off"></textarea>
     <p class="error" id="files-editor-error"></p>
     <div class="actions">
-      <button type="submit" value="save" id="files-editor-save">Save</button>
+      <button type="submit" value="save" id="files-editor-save"{% if not write %} hidden{% endif %}>Save</button>
       <button type="button" id="files-editor-cancel">Close</button>
     </div>
   </form>
@@ -112,6 +113,7 @@
 <script>
 (function () {
   const box = document.getElementById("files"), api = box.dataset.api, syncApi = box.dataset.sync || "";
+  const write = !("readonly" in box.dataset);
   const STATUS = {same: "synced", send: "to send", receive: "to receive", conflict: "changed on both sides",
     here: "only here: deleted there, not sent again", there: "only there: deleted here, not taken again"};
   const CONFLICT_COPY = /\.remote-\d{8}-\d{6}(-\d+)?$/;
@@ -201,18 +203,18 @@
         const a = document.createElement("a"); a.className = "button"; a.href = `${api}/download?path=${encodeURIComponent(path)}`;
         a.appendChild(iconOf("download")); a.appendChild(document.createTextNode("Download"));
         actions.appendChild(a);
-        actions.appendChild(button("Open", "View and edit it as text", () => edit(path)));
+        actions.appendChild(button("Open", write ? "View and edit it as text" : "View it as text", () => edit(path)));
         if (syncApi && CONFLICT_COPY.test(e.name)) {
           name.prepend(iconOf("sync-conflict"));
           name.title = "the other side's version of a file changed on both sides";
           actions.appendChild(button("Compare", "Compare it with the file and keep one", () => compare(path, e)));
         }
       }
-      actions.appendChild(button("Rename", e.link ? "Rename the link (not what it points to)" : "", async () => {
+      if (write) actions.appendChild(button("Rename", e.link ? "Rename the link (not what it points to)" : "", async () => {
         const to = prompt(`New name of ${e.name}:`, e.name);
         if (to && to !== e.name && await call("POST", `${api}/rename`, {path, name: to})) go(here);
       }));
-      actions.appendChild(button("Delete", e.link ? "Delete the link (not what it points to)" : "", async () => {
+      if (write) actions.appendChild(button("Delete", e.link ? "Delete the link (not what it points to)" : "", async () => {
         const what = e.link ? `the link ${e.name} (what it points to stays)` : e.kind === "dir" ? `the folder ${e.name} and all it holds` : e.name;
         if (confirm(`Delete ${what}?`) && await call("POST", `${api}/delete`, {path})) go(here);
       }));
@@ -319,7 +321,7 @@
   const input = document.getElementById("files-input");
   document.getElementById("files-upload").onclick = () => input.click();
   input.onchange = () => { const files = [...input.files]; input.value = ""; if (files.length) upload(files); };
-  const hasFiles = (ev) => ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
+  const hasFiles = (ev) => write && ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
   // a file dropped beside the list would make the browser open it
   for (const name of ["dragover", "drop"]) window.addEventListener(name, (ev) => { if (hasFiles(ev)) ev.preventDefault(); });
   box.addEventListener("dragover", (ev) => { if (!hasFiles(ev)) return; ev.preventDefault(); ev.dataTransfer.dropEffect = "copy"; box.classList.add("files-drop"); });
@@ -349,6 +351,7 @@
     document.getElementById("files-editor-info").textContent =
       `${data.encoding}${data.bom ? " with BOM" : ""}, ${data.crlf ? "Windows (CR LF)" : "Unix (LF)"} line ends: kept when saved`;
     text.value = data.text;
+    text.readOnly = !write;
     editorError.textContent = "";
     editor.showModal();
   }

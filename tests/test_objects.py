@@ -3,6 +3,7 @@
 """The common structure of the objects (omniacli/objects): the contract, an
 add-in from outside, the file, the engine; no type named by any of them."""
 import ast
+import re
 import asyncio
 from pathlib import Path
 
@@ -75,6 +76,8 @@ def test_the_structure_names_no_type():
     folder = Path(objects_package.__file__).parent
     types = [p.name for p in folder.iterdir() if (p / "__init__.py").is_file()]
     assert types
+    # whole words (a workspace is no space)
+    named = re.compile(r"(?<![a-z])(" + "|".join(types) + r")s?(?![a-z])")
     for file in ("api.py", "engine.py", "store.py", "routes.py"):
         tree = ast.parse((folder / file).read_text())
         docs = {id(n.body[0].value) for n in ast.walk(tree)
@@ -85,10 +88,10 @@ def test_the_structure_names_no_type():
             if isinstance(node, ast.Constant) and id(node) not in docs:
                 words.append(node.value)
             for word in words:
-                assert not any(isinstance(word, str) and t in word.lower() for t in types), (file, word)
+                assert not (isinstance(word, str) and named.search(word.lower())), (file, word)
     templates = folder.parent / "templates"
     for name in ("objects.html", "object.html", "_object_form.html", "_object_fields.html"):
-        assert not any(t in (templates / name).read_text().lower() for t in types), name
+        assert not named.search((templates / name).read_text().lower()), name
 
 
 def test_an_outside_type_imports_only_the_contract(bell):

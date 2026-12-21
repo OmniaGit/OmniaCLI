@@ -9,6 +9,7 @@ import dataclasses
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
+from ..spaceops import SpaceRefused
 from .api import ON_OBJECT, ON_PART, ActionRefused, ConfigError, JobFailed, ListedType, Table
 from .engine import Engine, Forbidden, NotFound, Refused
 
@@ -22,12 +23,15 @@ def _dialogs(engine: Engine, kind, record, user, part: str = "") -> list[dict]:
             if a.button and user.can(a.role)]
 
 
-def _form(kind) -> list[dict]:
-    """The fields of a type for the form's script."""
-    def one(f) -> dict:
+def _form(kind, known: dict | None = None) -> list[dict]:
+    """The fields of a type for the form's script; known: the choices there are now."""
+    known = known or {}
+
+    def one(f, where: str = "") -> dict:
         return {"key": f.key, "label": f.label, "kind": f.kind, "required": f.required,
-                "placeholder": f.placeholder, "help": f.help, "choices": [list(c) for c in f.choices]}
-    return [{"key": f.key, "label": f.label, "help": f.help, "columns": [one(c) for c in f.columns]}
+                "placeholder": f.placeholder, "help": f.help,
+                "choices": [list(c) for c in known.get(where + f.key, f.choices)]}
+    return [{"key": f.key, "label": f.label, "help": f.help, "columns": [one(c, f"{f.key}.") for c in f.columns]}
             if isinstance(f, Table) else one(f) for f in kind.fields()]
 
 
@@ -42,7 +46,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
         except Forbidden as exc:
             raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
-        except (Refused, ActionRefused, ConfigError, JobFailed) as exc:
+        except (Refused, ActionRefused, ConfigError, JobFailed, SpaceRefused) as exc:
             return JSONResponse({"error": str(exc)}, status_code=status.HTTP_400_BAD_REQUEST)
         except OSError as exc:
             return JSONResponse({"error": f"{exc.strerror}: {exc.filename}"}, status_code=500)
@@ -53,9 +57,9 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         except NotFound as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
 
-    def record_of(kind, name: str):
+    def record_of(kind, name: str, me):
         try:
-            return engine.record(kind, name)
+            return engine.record(kind, name, me)
         except NotFound as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
         except (Refused, ConfigError) as exc:
@@ -70,7 +74,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         kind = type_of(type)
         error, records = "", {}
         try:
-            records = engine.records(kind)
+            records = engine.records(kind, me)
         except ConfigError as exc:
             error = str(exc)
         rows = [{"name": r.name, "label": r.label, "error": r.error,
@@ -83,7 +87,8 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
             except (ConfigError, JobFailed) as exc:
                 error = str(exc)
         return templates.TemplateResponse(request, "objects.html", {
-            "kind": kind, "rows": rows, "error": error, "form": _form(kind),
+            "kind": kind, "rows": rows, "error": error,
+            "form": form_of(kind, me), "own": kept_here(kind),
             "file": "" if isinstance(kind, ListedType) else engine.file(kind), "page": page_of(kind),
             "looked": found, "proposed": [dataclasses.asdict(f) for f in proposed], "not_proposed": notes})
 
@@ -91,13 +96,21 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         """Where a listed type's objects are changed; "" for those kept here."""
         return kind.page(name) if isinstance(kind, ListedType) else ""
 
+    def kept_here(kind) -> bool:
+        """Whether its objects are made and changed with the form."""
+        return not isinstance(kind, ListedType) or kind.editable
+
+    def form_of(kind, me) -> list[dict]:
+        """The form, for who may use it."""
+        return _form(kind, kind.choices(engine.context(kind, me))) if me.can("admin") else []
+
     def config_text(record) -> str:
         return " ".join(str(x) for x in (record.name, record.label, record.data))
 
     @app.get("/objects/{type}/{name}")
     async def object_page(request: Request, type: str, name: str, me=Depends(anyone)):
         kind = type_of(type)
-        record = record_of(kind, name)
+        record = record_of(kind, name, me)
         try:
             view, users = await engine.view(kind, record)
         except (ConfigError, JobFailed) as exc:
@@ -106,10 +119,12 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
                    and (j.result or {}).get("object", {}).get("name") == name
                    and (j.result or {}).get("object", {}).get("type") == type]
         return templates.TemplateResponse(request, "object.html", {
-            "kind": kind, "record": record, "view": view, "users": users, "running": running, "form": _form(kind),
-            "data": form_data(record), "own_buttons": _dialogs(engine, kind, record, me),
+            "kind": kind, "record": record, "view": view, "users": users, "running": running, "form": form_of(kind, me),
+            "data": form_data(record) if me.can("admin") else {},
+            "pages": kind.pages(engine.context(kind, me), record.value),
+            "delete_note": kind.delete_note(record.value), "own_buttons": _dialogs(engine, kind, record, me),
             "page": page_of(kind, name) if isinstance(kind, ListedType) and me.can(kind.page_role) else "",
-            "listed": isinstance(kind, ListedType),
+            "own": kept_here(kind),
             "part_buttons": {p.key: _dialogs(engine, kind, record, me, p.key) for p in view.parts}})
 
     @app.get("/objects/{type}/{name}/{action}/fields")
@@ -117,7 +132,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
                                    me=Depends(anyone)):
         """The fields of an action's dialog, drawn."""
         kind = type_of(type)
-        record = record_of(kind, name)
+        record = record_of(kind, name, me)
 
         async def fields():
             asked = engine.action(kind, record, action, part)
@@ -144,7 +159,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
 
         async def rows():
             return {"objects": [{"name": r.name, "workspace": r.workspace, "error": r.error, **form_data(r)}
-                                for r in engine.records(kind).values() if isinstance(r.data, dict)]}
+                                for r in engine.records(kind, me).values() if isinstance(r.data, dict)]}
         return await told(rows())
 
     @app.post("/api/objects/{type}/save")
@@ -191,7 +206,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         part, values = values_of(payload)
 
         async def simulate():
-            record = record_of(kind, name)
+            record = record_of(kind, name, me)
             done = await engine.simulate(kind, record, engine.action(kind, record, action, part), me, part, values)
             return {"possible": done.possible, "lines": [{"level": lv, "text": t} for lv, t in done.lines],
                     "outputs": done.outputs}
@@ -206,7 +221,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         async def run():
             if me.kind == "token":
                 raise Forbidden("A token only reads")
-            record = record_of(kind, name)
+            record = record_of(kind, name, me)
             job = await engine.start(kind, record, engine.action(kind, record, action, part), me, part, values)
             return {"job": job.id}
         return await told(run())

@@ -526,14 +526,16 @@ def parse_shared_folders(text: str) -> list[dict]:
     one leaves out their mount points), as VirtualBox 7.0.26 writes them:
     Name: 'share', Host path: '/srv/share' (machine mapping), writable,
     auto-mount, mount-point: 'S:'. Each: name, path, kind (machine or
-    transient), automount, mount_point ("" none)."""
+    transient), automount, mount_point ("" none), readonly."""
     found = []
     for line in text.splitlines():
         m = _SHARED_FOLDER.match(line.strip())
         if m:
             point = re.search(r"mount-point: '([^']*)'", m["rest"])
+            how = m["rest"].split("mount-point:")[0]
             found.append({"name": m["name"], "path": m["path"], "kind": m["kind"],
-                          "automount": "auto-mount" in m["rest"], "mount_point": point.group(1) if point else ""})
+                          "automount": "auto-mount" in m["rest"], "mount_point": point.group(1) if point else "",
+                          "readonly": bool(re.search(r"\bread-?only\b", how))})
     return found
 
 
@@ -541,13 +543,14 @@ async def shared_folders(vm: str) -> list[dict]:
     return parse_shared_folders(await vbox("showvminfo", vm))
 
 
-async def add_shared_folder(vm: str, name: str, path: str, letter: str = "") -> None:
+async def add_shared_folder(vm: str, name: str, path: str, letter: str = "", readonly: bool = False) -> None:
     """A permanent shared folder (the VM stopped). With letter, mounted on
     it by the Guest Additions at the VM's start (*verified*: a Windows 11
     guest, VirtualBox 7.0.26, S: seen by guestcontrol's commands too);
     without, not mounted at all (an auto-mounted folder with no letter takes
     one the guest picks, and moves the others' letters)."""
     await vbox("sharedfolder", "add", vm, "--name", name, "--hostpath", path,
+               *(["--readonly"] if readonly else []),
                *(["--automount", f"--auto-mount-point={letter}:"] if letter else []))
 
 

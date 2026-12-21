@@ -960,8 +960,8 @@ def test_shares_file(tmp_path):
     assert config.shares["output"].to_dict() == {"scope": "local", "letter": "T"}
     vmshares.save(path, config)
     assert vmshares.load(path).shares == config.shares
-    assert [s.name for s in vmshares.of_machine(None, config)] == ["output", "scripts"]
-    assert [s.name for s in vmshares.of_machine(["scripts", "gone"], config)] == ["scripts"]
+    assert [s.name for s, _ in vmshares.of_machine("m", None, config)] == ["output", "scripts"]
+    assert [s.name for s, _ in vmshares.of_machine("m", ["scripts", "gone"], config)] == ["scripts"]
     for data, message in [({"shares": {"Bad": {}}}, "lower case"), ({"shares": {"a": {"scope": "all"}}}, "local or linked"),
                           ({"shares": {"a": {"letter": "C"}}}, "D to Z"),
                           ({"shares": {"a": {"letter": "S"}, "b": {"letter": "S"}}}, "both take S:"),
@@ -979,10 +979,11 @@ def test_shared_folders_in_showvminfo():
         "mount-point: 'S:'",
         "Name: 'omnitest', Host path: '/tmp/x' (transient mapping), readonly"])
     assert vbox.parse_shared_folders(text) == [
-        {"name": "share", "path": "/home/u/share", "kind": "machine", "automount": True, "mount_point": ""},
-        {"name": "omniacli-scripts", "path": "/data/shares/scripts", "kind": "machine", "automount": True,
-         "mount_point": "S:"},
-        {"name": "omnitest", "path": "/tmp/x", "kind": "transient", "automount": False, "mount_point": ""}]
+        {"name": "share", "path": "/home/u/share", "kind": "machine", "automount": True, "mount_point": "",
+         "readonly": False},
+        {"name": "omniacli-scripts", "path": "/data/shares/scripts", "kind": "machine", "readonly": False,
+         "automount": True, "mount_point": "S:"},
+        {"name": "omnitest", "path": "/tmp/x", "kind": "transient", "readonly": True, "automount": False, "mount_point": ""}]
 
 
 async def test_shared_spaces_reach_the_machines(client, fake_vbox, tmp_path):
@@ -999,6 +1000,7 @@ async def test_shared_spaces_reach_the_machines(client, fake_vbox, tmp_path):
         assert resp.status_code == 200, resp.text
 
     async def share(**body):
+        body = {"machines": {"build": "write"}, **body} if "folder" not in body and "original" not in body else body
         return await client.post("/api/vm-shares/save", headers=auth(), json=body)
     folder = tmp_path / "shares"
     assert (await share(folder=str(folder))).status_code == 200
@@ -1010,17 +1012,16 @@ async def test_shared_spaces_reach_the_machines(client, fake_vbox, tmp_path):
     assert (await share(name="xs", letter="X")).status_code == 200
     assert "only while there is no share" in (await share(folder=str(tmp_path / "elsewhere"))).json()["error"]
 
-    # other sees only scripts; a new space reaches it too
-    resp = await client.post("/api/virtual-machines/save", headers=auth(), json={
-        "original": "other", "name": "other", "type": "vbox_linux", "values": {"vm": "old", "settle": 0},
-        "shares": ["scripts"]})
-    assert resp.status_code == 200, resp.text
-    assert (await share(name="logs")).status_code == 200
-    machines = yaml.safe_load(client.settings.virtual_machines_file.read_text())
-    assert "shares" not in machines["build"] and machines["other"]["shares"] == ["logs", "scripts"]
+    # who sees what is each space's: a machine reads, or writes, on a letter of its own
+    assert (await share(original="scripts", name="scripts", machines={
+        "build": "write", "other": {"access": "read", "letter": "T"}})).status_code == 200
+    assert "No virtual machine ghost" in (await share(name="logs", machines={"ghost": "read"})).json()["error"]
+    assert "both take T: on other" in (await share(name="logs", letter="T", machines={"other": "read"})).json()["error"]
+    assert (await share(name="nobody", machines={})).status_code == 200
+    assert (await share(name="logs", machines={"build": "write", "other": "write"})).status_code == 200
     listed = (await client.get("/api/vm-shares", headers=auth())).json()
     assert {s["name"]: s["machines"] for s in listed["shares"]} == {
-        "logs": ["build", "other"], "out": ["build"], "scripts": ["build", "other"], "xs": ["build"]}
+        "logs": ["build", "other"], "nobody": [], "out": ["build"], "scripts": ["build", "other"], "xs": ["build"]}
 
     # the start attaches them; Z: is the VM's own: out gets no letter
     job = (await client.post("/api/virtual-machines/build/start", headers=auth())).json()["job"]
@@ -1036,7 +1037,7 @@ async def test_shared_spaces_reach_the_machines(client, fake_vbox, tmp_path):
     assert "WARNING: X: is taken on build by its shared folder work:" in log
     assert "WARNING: Z: is taken on build by the guest's letters for its shared folders share" in log
     page = (await client.get("/vms", headers=auth())).text
-    assert "logs, out (Z:), scripts (S:), xs (X:)" in page and 'data-share-row="scripts"' in page
+    assert "logs, out (Z:), scripts (S:), xs (X:)" in page and "logs, scripts (T:), read only" in page
 
     # renamed, a letter changed, one removed: at the next start
     await client.post("/api/virtual-machines/build/poweroff", headers=auth())
@@ -1047,7 +1048,8 @@ async def test_shared_spaces_reach_the_machines(client, fake_vbox, tmp_path):
     (folder / "scripts" / "build.bat").write_text("echo hi")
     assert (await share(original="scripts", name="tools", letter="R")).status_code == 200
     assert (folder / "tools" / "build.bat").exists() and not (folder / "scripts").exists()
-    assert yaml.safe_load(client.settings.virtual_machines_file.read_text())["other"]["shares"] == ["logs", "tools"]
+    kept = yaml.safe_load(client.settings.vm_shares_file.read_text())["shares"]["tools"]
+    assert kept["machines"] == {"build": {"access": "write"}, "other": {"access": "read", "letter": "T"}}
     resp = await client.post("/api/vm-shares/logs/delete", headers=auth())
     assert resp.json()["kept"] == str(folder / "logs") and (folder / "logs").is_dir()
     data = await wait_job(client, (await client.post("/api/virtual-machines/build/start", headers=auth())).json()["job"])
@@ -1145,11 +1147,11 @@ async def test_share_files_through_the_routes(client, tmp_path):
     page = await client.get("/vms/shares/scripts", headers=auth())
     assert page.status_code == 200 and 'data-api="/api/vm-shares/scripts/files"' in page.text
     assert "\\\\vboxsvr\\omniacli-scripts" in page.text
-    assert 'href="/vms/shares/scripts">Files</a>' in (await client.get("/vms", headers=auth())).text
-    # a developer sees none of it
+    assert 'href="/objects/space/scripts"' in (await client.get("/vms", headers=auth())).text
+    # a token is given none of it: a space it cannot read is one that is not there
     from .test_vbox import DEV_TOKEN
     dev = {"Authorization": f"Bearer {DEV_TOKEN}"}
-    assert (await client.get(f"{api}?path=", headers=dev)).status_code == 403
+    assert (await client.get(f"{api}?path=", headers=dev)).status_code == 404
 
 
 async def test_a_command_sent_to_a_linked_backup_syncs_the_spaces(linked, tmp_path, monkeypatch):
@@ -1160,8 +1162,10 @@ async def test_a_command_sent_to_a_linked_backup_syncs_the_spaces(linked, tmp_pa
         resp = await client.post("/api/vm-shares/save", headers=auth() | {"Origin": str(client.base_url)},
                                  json={"folder": str(tmp_path / f"{client.base_url.host}-spaces")})
         assert resp.status_code == 200, resp.text
-    for share in ({"name": "work", "scope": "linked", "links": ["office"]},
-                  {"name": "other", "scope": "linked"}, {"name": "tools", "scope": "local"}):
+    seen_by = {"build": "write"}
+    for share in ({"name": "work", "scope": "linked", "links": ["office"], "machines": seen_by},
+                  {"name": "other", "scope": "linked", "machines": seen_by},
+                  {"name": "tools", "scope": "local", "machines": seen_by}):
         assert (await _post_json(here, "/api/vm-shares/save", share)).status_code == 200
     work_here, work_there = tmp_path / "omniacli.test-spaces" / "work", tmp_path / "there.test-spaces" / "work"
     (work_here / "build.bat").write_text("echo build\n")

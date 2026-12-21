@@ -18,6 +18,7 @@
   {{ facts(view.facts) }}
   {{ notes(view.notes) }}
   {{ buttons(own_buttons) }}
+  {% if pages %}<div class="actions">{% for text, path in pages %}<a class="button" href="{{ prefix }}{{ path }}">{{ text }}</a>{% endfor %}</div>{% endif %}
 </div>
 {% for title, columns, rows in view.tables %}
 <h2 class="section-title">{{ title }}</h2>
@@ -40,7 +41,7 @@
 <h2 class="section-title">Used in</h2>
 <div class="panel">{% for user in users %}<div>{{ user }}</div>{% else %}<span class="muted">Nothing uses it.</span>{% endfor %}</div>
 {% if page %}<div class="actions"><a class="button" href="{{ prefix }}{{ page }}">Its page</a></div>{% endif %}
-{% if is_admin and not listed %}<div class="actions">
+{% if is_admin and own %}<div class="actions">
   <button type="button" id="object-change">Change…</button>
   <button type="button" class="danger" id="object-delete" {% if users %}disabled title="It is in use: it is not deleted"{% endif %}>Delete</button>
 </div>{% endif %}
@@ -61,7 +62,7 @@
 </dialog>
 {% include "_checklist.html" %}
 {% include "_object_post.html" %}
-{% if not listed %}{% include "_object_form.html" %}{% endif %}
+{% if own and is_admin %}{% include "_object_form.html" %}{% endif %}
 <script>
 (function () {
   const page = {{ (prefix ~ "/objects/" ~ kind.name ~ "/" ~ (record.name | urlencode)) | tojson }};
@@ -131,7 +132,7 @@
   document.getElementById("object-change")?.addEventListener("click", () =>
     omniaObjectForm.open({{ record.name | tojson }}, {{ data | tojson }}));
   document.getElementById("object-delete")?.addEventListener("click", async () => {
-    if (!confirm({{ ("Delete " ~ record.name ~ "?") | tojson }})) return;
+    if (!confirm({{ ("Delete " ~ record.name ~ "? " ~ delete_note) | tojson }})) return;
     const done = await omniaPost(`${api}/delete`);
     done.error ? alert(done.error) : location.href = {{ (prefix ~ "/objects/" ~ kind.name) | tojson }};
   });

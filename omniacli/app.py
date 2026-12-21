@@ -43,7 +43,7 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
 from . import (backupchoices, buildhistory, buildinputs, builds, buildlinks, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher, serverops,
-               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, sharefiles, sharesync,
+               sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, spaceroutes,
                uploads, workspacehelper, workspaceops)
 from .accesslog import AccessLog
 from .diskhistory import DiskHistory, DiskRecorder
@@ -115,6 +115,7 @@ from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, prox
 from .logtail import read_since
 from .metrics import Sampler
 from .scheduler import AutoUpdater
+from .spaceops import Spaces
 from .sessions import BAN_AFTER, COOKIE, LIFETIME, LOCK, BanList, LoginLimiter, SessionStore
 
 
@@ -3552,6 +3553,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             refused = await store_access(web)
             if refused:
                 return refused
+            # nor the shared spaces: another user of that name starts with none
+            await spaces.user_gone(name)
             return {"ok": True, **({"warning": warning} if warning else {})}
 
     @app.post("/api/access/links/save", dependencies=[Depends(admin)])
@@ -3837,9 +3840,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                "can_run": bool(vm_type and vm_type.can_run_commands),
                "uses_credentials": bool(vm_type and vm_type.uses_credentials), "account": "",
                "settings": virtualmachines.to_dict(vm, vm_type),
-               "can_share": bool(vm_type and vm_type.can_share), "shares_chosen": vm.shares,
-               "shares": [{"name": sh.name, "letter": sh.letter}
-                          for sh in vmshares.of_machine(vm.shares, shares_config())]}
+               "can_share": bool(vm_type and vm_type.can_share), "shares": [
+                   {"name": sh.name, "letter": how.letter, "write": how.access == vmshares.WRITE}
+                   for sh, how in machine_spaces(vm)]}
         if vm.error:
             return row
         why = vm_type.available()
@@ -3876,9 +3879,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             machines = list(await asyncio.gather(*(vm_row(vm) for vm in vms.values())))
         problems = virtualmachines.check_backups(vms, set(settings.link_targets))
         try:
-            config = vmshares.load(settings.vm_shares_file)
-            shares = [share_row(config, config.shares[n], vms) for n in sorted(config.shares)]
-            shares_folder = str(config.folder)
+            config = spaces.load()
+            shares, shares_folder = sorted(config.shares), str(config.folder)
         except ConfigError as exc:
             shares, shares_folder = [], ""
             problems = [*problems, str(exc)]
@@ -3912,7 +3914,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "links": sorted(settings.link_targets), "machines_file": settings.virtual_machines_file,
             "shares": shares, "shares_folder": shares_folder, "shares_file": settings.vm_shares_file,
             "storages": storages, "storages_file": settings.vm_storages_file,
-            "backup_links": backup_links, "letters": vmshares.LETTERS})
+            "backup_links": backup_links})
 
     # --- virtual machines (virtualmachines.py, docs/vms.md) ----------------
 
@@ -3957,15 +3959,6 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             data["role"] = role
         if payload.get("commands"):
             data["commands"] = payload["commands"]
-        if isinstance(payload.get("shares"), list):
-            chosen = sorted({str(x) for x in payload["shares"]})
-            known = vm_shares().shares
-            unknown = [n for n in chosen if n not in known]
-            if unknown:
-                return refuse(f"No shared space {', '.join(unknown)}")
-            # all of them: none named, so a new one reaches it too
-            if set(chosen) != set(known):
-                data["shares"] = chosen
         backup_vm = str(payload.get("backup_vm") or "").strip()
         if backup_vm:
             data["backup"] = {"vm": backup_vm, **({"link": str(payload["backup_link"]).strip()}
@@ -3981,6 +3974,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"A job is running on {original}: change it when it ends")
             if data["type"] not in types:
                 return refuse(f"No type {data['type'] or '(none)'} of virtual machine is loaded")
+            if original and vms[original].shares is not None:
+                # the spaces written before the accesses that it names
+                data["shares"] = list(vms[original].shares)
             try:
                 vm = virtualmachines.parse_machine(name, data, types)
             except ConfigError as exc:
@@ -4018,6 +4014,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             vms[name] = vm
             try:
                 await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, types)
+                if original and original != name:
+                    await spaces.machine_renamed(original, name)
             except OSError as exc:
                 return refuse(f"Cannot write {settings.virtual_machines_file}: {exc}", 500)
         return {"ok": True}
@@ -4038,450 +4036,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             del vms[name]
             try:
                 await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
+                await spaces.machine_renamed(name, "")
             except OSError as exc:
                 return refuse(f"Cannot write {settings.virtual_machines_file}: {exc}", 500)
         return {"ok": True}
 
-    # what the syncs of the shared spaces know (sharesync.SpaceState)
-    share_sync_dir = settings.vm_shares_file.parent / "vm_shares_sync"
+    # --- the shared spaces of the machines (spaceops.py) ---------------------
 
-    def shares_config() -> "vmshares.Shares":
-        """The shares for the rows: a file that cannot be read shows none."""
+    spaces = Spaces(settings, jobs, link_clients, vms_lock, lambda: virtual_machines_or_none())
+    spaceroutes.install(app, spaces, _TEMPLATES, access_log, anyone, admin)
+
+    def machine_spaces(vm: "virtualmachines.VirtualMachine") -> list:
+        """[(share, how the machine sees it)]; a file that cannot be read shows none."""
         try:
-            return vmshares.load(settings.vm_shares_file)
+            return vmshares.of_machine(vm.name, vm.shares, spaces.load())
         except ConfigError:
-            return vmshares.Shares(folder=vmshares.default_folder(settings.vm_shares_file))
-
-    def vm_shares() -> "vmshares.Shares":
-        try:
-            return vmshares.load(settings.vm_shares_file)
-        except ConfigError as exc:
-            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
-
-    def share_row(config: "vmshares.Shares", share: "vmshares.Share", vms: dict) -> dict:
-        state = sharesync.SpaceState(share_sync_dir, share.name)
-        return {**share.to_dict(), "name": share.name, "links": share.links, "path": str(config.path(share.name)),
-                "machines": sorted(n for n, vm in vms.items() if vm.shares is None or share.name in vm.shares),
-                # its last sync with each of its links, and the linked OmniaCLIs that synced with it
-                "synced": {n: state.link(n).last for n in share.links}, "synced_by": state.by()}
-
-    @app.get("/api/vm-shares", dependencies=[Depends(admin)])
-    async def vm_shares_list():
-        config, vms = vm_shares(), virtual_machines()
-        return {"folder": str(config.folder), "folder_set": config.folder_set,
-                "shares": [share_row(config, config.shares[n], vms) for n in sorted(config.shares)]}
-
-    @app.post("/api/vm-shares/save", dependencies=[Depends(admin)])
-    async def vm_share_save(payload: dict = Body(...)):
-        """A shared space added or changed (original: its name before), or,
-        with folder, the folder of the shares' folders."""
-        async with vms_lock:
-            config, vms = vm_shares(), virtual_machines()
-            if "folder" in payload:
-                folder = str(payload.get("folder") or "").strip()
-                if folder and not os.path.isabs(folder):
-                    return refuse("The folder is an absolute path")
-                if config.shares and (Path(folder) if folder else vmshares.default_folder(
-                        settings.vm_shares_file)) != config.folder:
-                    return refuse("The shares' folder changes only while there is no share: "
-                                  "their folders would stay behind")
-                config.folder_set = folder
-                config.folder = Path(folder) if folder else vmshares.default_folder(settings.vm_shares_file)
-            else:
-                original = str(payload.get("original") or "").strip()
-                name = str(payload.get("name") or "").strip()
-                try:
-                    share = vmshares.parse_share(name, {k: payload.get(k) for k in ("scope", "label", "letter", "links")
-                                                        if payload.get(k) not in (None, "")})
-                except ConfigError as exc:
-                    return refuse(str(exc))
-                if original and original not in config.shares:
-                    return refuse(f"No shared space {original}", status.HTTP_404_NOT_FOUND)
-                if name != original and name in config.shares:
-                    return refuse(f"A shared space named {name} already exists")
-                missing = [n for n in share.links if n not in settings.link_targets]
-                if missing:
-                    return refuse(f"No link {', '.join(missing)}")
-                if original and original != name:
-                    old, new = config.path(original), config.path(name)
-                    if new.exists():
-                        return refuse(f"{new} exists already: the space cannot take that name")
-                    if old.exists():
-                        await asyncio.to_thread(old.rename, new)
-                    await asyncio.to_thread(sharesync.move_state, share_sync_dir, original, name)
-                    del config.shares[original]
-                    for vm in vms.values():
-                        if vm.shares is not None and original in vm.shares:
-                            vm.shares = sorted({*vm.shares, name} - {original})
-                elif not original:
-                    # a new space reaches every machine, those that name their own too
-                    for vm in vms.values():
-                        if vm.shares is not None:
-                            vm.shares = sorted({*vm.shares, name})
-                config.shares[name] = share
-                try:
-                    vmshares.check_letters(config.shares)
-                except ConfigError as exc:
-                    return refuse(str(exc))
-            try:
-                await asyncio.to_thread(vmshares.make_folders, config)
-                await asyncio.to_thread(vmshares.save, settings.vm_shares_file, config)
-                await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
-            except OSError as exc:
-                return refuse(f"Cannot write the shared spaces: {exc}", 500)
-        return {"ok": True}
-
-    @app.post("/api/vm-shares/{name}/delete", dependencies=[Depends(admin)])
-    async def vm_share_delete(name: str):
-        """A shared space taken off OmniaCLI and its machines (at their next
-        start): its folder and its files stay on this computer."""
-        async with vms_lock:
-            config, vms = vm_shares(), virtual_machines()
-            if name not in config.shares:
-                return refuse(f"No shared space {name}", status.HTTP_404_NOT_FOUND)
-            del config.shares[name]
-            for vm in vms.values():
-                if vm.shares is not None and name in vm.shares:
-                    vm.shares = [n for n in vm.shares if n != name]
-            try:
-                await asyncio.to_thread(vmshares.save, settings.vm_shares_file, config)
-                await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
-            except OSError as exc:
-                return refuse(f"Cannot write the shared spaces: {exc}", 500)
-        # what its syncs knew goes: the files stay
-        await asyncio.to_thread(sharesync.drop_state, share_sync_dir, name)
-        return {"ok": True, "kept": str(config.path(name))}
-
-    # --- the files of a shared space: the file explorer (_files.html) -------
-
-    def share_root(name: str) -> Path:
-        config = vm_shares()
-        if name not in config.shares:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No shared space {name}")
-        root = config.path(name)
-        root.mkdir(parents=True, exist_ok=True)
-        return root
-
-    def file_refused(exc: "sharefiles.FileRefused"):
-        return refuse(str(exc), exc.code)
-
-    @app.get("/vms/shares/{name}", dependencies=[Depends(admin)])
-    async def vm_share_page(request: Request, name: str):
-        root = share_root(name)
-        share = vm_shares().shares[name]
-        synced = share.scope == "linked" and bool(share.links)
-        return _TEMPLATES.TemplateResponse(request, "vm_share.html", {
-            "share": share, "root": str(root), "synced_by": sharesync.SpaceState(share_sync_dir, name).by(),
-            "api": f"/api/vm-shares/{quote(name, safe='')}/files",
-            "sync": f"/api/vm-shares/{quote(name, safe='')}/sync" if synced else ""})
-
-    @app.get("/api/vm-shares/{name}/files", dependencies=[Depends(admin)])
-    async def vm_share_files(name: str, path: str = ""):
-        try:
-            return {"path": "/".join(sharefiles.parts(path)),
-                    "entries": await asyncio.to_thread(sharefiles.list_dir, share_root(name), path)}
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-
-    @app.get("/api/vm-shares/{name}/files/download")
-    async def vm_share_download(request: Request, name: str, path: str, me: Principal = Depends(admin)):
-        try:
-            target = sharefiles.a_file(share_root(name), path)
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-        who = f" for {me.on_behalf}" if me.on_behalf else ""
-        access_log.record("download", me.kind, me.name, request.client.host if request.client else "",
-                          f"shared space {name}: {path}{who}")
-        return FileResponse(target, media_type="application/octet-stream", filename=target.name)
-
-    @app.get("/api/vm-shares/{name}/files/text", dependencies=[Depends(admin)])
-    async def vm_share_text(name: str, path: str):
-        try:
-            return await asyncio.to_thread(sharefiles.read_text, share_root(name), path)
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-
-    @app.post("/api/vm-shares/{name}/files/text", dependencies=[Depends(admin)])
-    async def vm_share_text_save(name: str, payload: dict = Body(...)):
-        if not isinstance(payload.get("text"), str):
-            return refuse("No text")
-        try:
-            await asyncio.to_thread(sharefiles.write_text, share_root(name), str(payload.get("path") or ""),
-                                    payload["text"], str(payload.get("encoding") or "utf-8"),
-                                    bool(payload.get("crlf")), bool(payload.get("bom")))
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-        except OSError as exc:
-            return refuse(f"Cannot write it: {exc.strerror or exc}", 500)
-        return {"ok": True}
-
-    @app.post("/api/vm-shares/{name}/files/upload")
-    async def vm_share_upload(request: Request, name: str, path: str = "", file: str = Query("", alias="name"),
-                              me: Principal = Depends(admin)):
-        """A file (the raw body, _upload.html) into a folder of the space; a
-        name already there: the file gets name-1.ext."""
-        try:
-            folder = sharefiles.resolve(share_root(name), path)
-            file = sharefiles.check_new_name(file)
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-        if not folder.is_dir():
-            return refuse(f"No folder {path or '/'}", status.HTTP_404_NOT_FOUND)
-        length = request.headers.get("content-length", "")
-        if length.isdigit() and int(length) > vmshares.UPLOAD_MAX:
-            return refuse(f"{file}: more than {vmshares.UPLOAD_MAX >> 30} GiB", 413)
-        free = shutil.disk_usage(folder).free
-        if free - (int(length) if length.isdigit() else 0) < puller.MIN_FREE:
-            return refuse(f"{file}: {free >> 20} MiB free here, not enough", status.HTTP_507_INSUFFICIENT_STORAGE)
-        try:
-            dest = await shell.save_drop(folder, file, request.stream(), limit=vmshares.UPLOAD_MAX)
-        except shell.DropRefused as exc:
-            return refuse(str(exc), 413)
-        except ClientDisconnect:
-            return refuse(f"{file}: the upload was interrupted")
-        except OSError as exc:
-            return refuse(f"{file}: {exc.strerror or exc}", 500)
-        who = f" for {me.on_behalf}" if me.on_behalf else ""
-        access_log.record("action", me.kind, me.name, request.client.host if request.client else "",
-                          f"shared space {name}: {'/'.join([*sharefiles.parts(path), dest.name])} uploaded "
-                          f"({dest.stat().st_size} bytes){who}"[:300])
-        return {"name": dest.name, "renamed": dest.name != file}
-
-    @app.post("/api/vm-shares/{name}/files/{what}", dependencies=[Depends(admin)])
-    async def vm_share_file_action(name: str, what: str, payload: dict = Body(...)):
-        """mkdir (name, in folder path), rename (path to name), delete (path),
-        resolve (path: a conflict's copy; keep: here or remote)."""
-        path, new = str(payload.get("path") or ""), str(payload.get("name") or "")
-        actions = {"mkdir": lambda root: sharefiles.make_dir(root, path, new),
-                   "rename": lambda root: sharefiles.rename(root, path, new),
-                   "delete": lambda root: sharefiles.delete(root, path),
-                   # a conflict of a sync decided (sharesync.resolve)
-                   "resolve": lambda root: sharesync.resolve(root, path, str(payload.get("keep") or ""))}
-        if what not in actions:
-            return refuse(f"No action {what}", status.HTTP_404_NOT_FOUND)
-        try:
-            done = await asyncio.to_thread(actions[what], share_root(name))
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-        except OSError as exc:
-            return refuse(f"{path or new}: {exc.strerror or exc}", 500)
-        return {"ok": True, "path": done or ""}
-
-    # --- a shared space synced with a linked OmniaCLI (sharesync.py) ---------
-
-    def sync_refused(exc: Exception):
-        return refuse(str(exc), exc.code if isinstance(exc, sharefiles.FileRefused) else status.HTTP_409_CONFLICT)
-
-    # what the master calls through its link: the space made, its files
-    # listed, a file read or written, the sync's end recorded
-
-    @app.post("/api/vm-shares/{name}/sync/join")
-    async def vm_share_join(request: Request, name: str, me: Principal = Depends(admin)):
-        """The space made when missing (synced, no letter, every machine),
-        for a linked OmniaCLI that syncs with it."""
-        async with vms_lock:
-            config, vms = vm_shares(), virtual_machines()
-            if name in config.shares:
-                if config.shares[name].scope != "linked":
-                    # its machines' own: never written by another OmniaCLI unasked
-                    return refuse(f"its shared space {name} is local (its own machines only): set it synced "
-                                  "on that OmniaCLI to sync it", status.HTTP_409_CONFLICT)
-                return {"created": False}
-            try:
-                share = vmshares.parse_share(name, {"scope": "linked"})
-            except ConfigError as exc:
-                return refuse(str(exc))
-            config.shares[name] = share
-            for vm in vms.values():
-                if vm.shares is not None:
-                    vm.shares = sorted({*vm.shares, name})
-            try:
-                await asyncio.to_thread(vmshares.make_folders, config)
-                await asyncio.to_thread(vmshares.save, settings.vm_shares_file, config)
-                await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
-            except OSError as exc:
-                return refuse(f"Cannot write the shared spaces: {exc}", 500)
-        who = f" for {me.on_behalf}" if me.on_behalf else ""
-        access_log.record("action", me.kind, me.name, request.client.host if request.client else "",
-                          f"shared space {name} made for a sync{who}")
-        return {"created": True}
-
-    @app.get("/api/vm-shares/{name}/sync/manifest", dependencies=[Depends(admin)])
-    async def vm_share_manifest(name: str, path: str = "", depth: int = 0):
-        root, state = share_root(name), sharesync.SpaceState(share_sync_dir, name)
-
-        def listed():
-            cache = state.hashes()
-            found = sharesync.manifest(root, cache, path, depth or None)
-            cache.save()
-            return found
-        try:
-            return await asyncio.to_thread(listed)
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-
-    @app.get("/api/vm-shares/{name}/sync/get", dependencies=[Depends(admin)])
-    async def vm_share_get(name: str, path: str):
-        """A file as a sync takes it: never through a symbolic link."""
-        root = share_root(name)
-        try:
-            names = sharefiles.parts(path)
-            folder = sharesync.real_folder(root, "/".join(names[:-1]))
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-        full = folder / names[-1] if folder is not None and names else None
-        if full is None or not full.is_file() or full.is_symlink():
-            return refuse(f"No file {path}", status.HTTP_404_NOT_FOUND)
-        return FileResponse(full, media_type="application/octet-stream")
-
-    @app.post("/api/vm-shares/{name}/sync/put")
-    async def vm_share_put(request: Request, name: str, path: str, sha256: str, expect: str = "",
-                           mtime: float | None = None, me: Principal = Depends(admin)):
-        """A file a sync sends (the raw body): written whole, when its bytes
-        give sha256 and the file here is still expect ("" none)."""
-        root = share_root(name)
-        length = request.headers.get("content-length", "")
-        if length.isdigit() and int(length) > vmshares.UPLOAD_MAX:
-            return refuse(f"{path}: more than {vmshares.UPLOAD_MAX >> 30} GiB", 413)
-        try:
-            receiving = await asyncio.to_thread(sharesync.Receiving, root, path, sha256, expect, mtime)
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-        try:
-            free = shutil.disk_usage(receiving.dest.parent).free
-            if free - (int(length) if length.isdigit() else 0) < puller.MIN_FREE:
-                return refuse(f"{path}: {free >> 20} MiB free there, not enough",
-                              status.HTTP_507_INSUFFICIENT_STORAGE)
-            async for chunk in request.stream():
-                if receiving.size + len(chunk) > vmshares.UPLOAD_MAX:
-                    return refuse(f"{path}: more than {vmshares.UPLOAD_MAX >> 30} GiB", 413)
-                await asyncio.to_thread(receiving.write, chunk)
-            await asyncio.to_thread(receiving.finish)
-        except (sharesync.SyncSkipped, sharefiles.FileRefused) as exc:
-            return sync_refused(exc)
-        except ClientDisconnect:
-            return refuse(f"{path}: the transfer was interrupted")
-        except OSError as exc:
-            return refuse(f"{path}: {exc.strerror or exc}", 500)
-        finally:
-            await asyncio.to_thread(receiving.abort)
-        who = f" for {me.on_behalf}" if me.on_behalf else ""
-        access_log.record("action", me.kind, me.name, request.client.host if request.client else "",
-                          f"shared space {name}: {path} received from a sync ({receiving.size} bytes){who}"[:300])
-        return {"ok": True}
-
-    @app.post("/api/vm-shares/{name}/sync/done")
-    async def vm_share_sync_done(request: Request, name: str, payload: dict = Body(...),
-                                 me: Principal = Depends(admin)):
-        """A linked OmniaCLI ended a sync of this space: recorded, its row
-        tells it, the access log too."""
-        share_root(name)
-        counts = {k: int(payload.get(k) or 0) for k in ("sent", "received", "conflicts", "errors")}
-        last = {"when": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                "user": me.on_behalf, "under": str(payload.get("under") or ""), **counts}
-        await asyncio.to_thread(sharesync.SpaceState(share_sync_dir, name).record_by,
-                                me.name if me.kind == "link" else f"{me.kind} {me.name}", last)
-        who = f" for {me.on_behalf}" if me.on_behalf else ""
-        access_log.record("action", me.kind, me.name, request.client.host if request.client else "",
-                          f"shared space {name} synced: {counts['sent']} files sent from here, "
-                          f"{counts['received']} received{who}"[:300])
-        return {"ok": True}
-
-    # what this OmniaCLI (the master) does
-
-    def sync_links(name: str, link: str = "") -> tuple["vmshares.Share", list[LinkTarget]]:
-        share = vm_shares().shares.get(name)
-        if share is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, f"No shared space {name}")
-        names = [link] if link else share.links
-        if share.scope != "linked" or not names or any(n not in share.links for n in names):
-            raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                                f"The shared space {name} is not synced with {link or 'any link'}")
-        missing = [n for n in names if n not in settings.link_targets]
-        if missing:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"No link {', '.join(missing)}")
-        return share, [settings.link_targets[n] for n in names]
-
-    # one sync of a space with a link at a time, whoever starts it (Sync now,
-    # a command sent to a backup): each keeps what the files were at its end
-    sync_locks: dict[tuple[str, str], asyncio.Lock] = {}
-
-    async def sync_share(job: Job, name: str, link: LinkTarget, user: str, under: str = "") -> "sharesync.Summary":
-        lock = sync_locks.setdefault((name, link.name), asyncio.Lock())
-        if lock.locked():
-            job.log(f"--- the shared space {name} is being synced with {link.name}: waiting for it")
-        async with lock:
-            try:
-                root = share_root(name)
-            except HTTPException as exc:
-                raise JobFailed(str(exc.detail)) from None
-            return await sharesync.sync(job, link_clients.client(link), link, link_headers(link, user, "admin"),
-                                        name, root, sharesync.SpaceState(share_sync_dir, name), under)
-
-    def share_sync_job(name: str, link: LinkTarget, source: str, user: str, under: str = "") -> Job:
-        """A job: the space (its folder under) synced with the link."""
-        share_root(name)
-
-        async def action(job):
-            summary = await sync_share(job, name, link, user, under)
-            job.result = {**(job.result or {}), "sync": {"link": link.name, "sent": summary.sent,
-                                                         "received": summary.received,
-                                                         "conflicts": summary.conflicts}}
-            job.log(f"--- {summary.text()}")
-            if summary.errors:
-                raise JobFailed(f"{len(summary.errors)} files not synced: {'; '.join(summary.errors[:3])}"
-                                + (" ..." if len(summary.errors) > 3 else ""))
-        where = f" ({under})" if under else ""
-        return jobs.submit(f"Sync the shared space {name}{where} with {link.name}",
-                           [f"share/{name}", f"link/{link.name}/share/{name}"], source, action, kind="share")
-
-    @app.post("/api/vm-shares/{name}/sync")
-    async def vm_share_sync(name: str, link: str = "", path: str = "", me: Principal = Depends(admin)):
-        """Sync now: the space (its folder path) with its links, or one."""
-        try:
-            under = "/".join(sharefiles.parts(path))
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-        _, links = sync_links(name, link)
-        return {"jobs": [share_sync_job(name, target, f"manual: {me}", me.name, under).id for target in links]}
-
-    @app.get("/api/vm-shares/{name}/sync/status")
-    async def vm_share_sync_status(name: str, path: str = "", me: Principal = Depends(admin)):
-        """The sync status of the entries of a folder, per link: {links:
-        [{name, error, status: {name: status}, only_there: [entry]}]}."""
-        share = vm_shares().shares.get(name)
-        if share is None:
-            return refuse(f"No shared space {name}", status.HTTP_404_NOT_FOUND)
-        root, state = share_root(name), sharesync.SpaceState(share_sync_dir, name)
-        try:
-            under = "/".join(sharefiles.parts(path))
-        except sharefiles.FileRefused as exc:
-            return file_refused(exc)
-
-        def listed():
-            cache = state.hashes()
-            found = sharesync.manifest(root, cache, under, 1)
-            cache.save()
-            return found
-        local = await asyncio.to_thread(listed)
-        names = share.links if share.scope == "linked" else []
-
-        async def of_link(link_name: str) -> dict:
-            out = {"name": link_name, "error": "", "status": {}, "only_there": [],
-                   "last": state.link(link_name).last}
-            link = settings.link_targets.get(link_name)
-            if link is None:
-                return {**out, "error": f"no link {link_name}"}
-            client, headers = link_clients.client(link), link_headers(link, me.name, "admin")
-            try:
-                # None: not made there yet, everything goes
-                remote = await sharesync.remote_manifest(client, link, headers, name, under, 1,
-                                                         timeout=sharesync.STATUS_TIMEOUT, missing_ok=True)
-            except JobFailed as exc:
-                return {**out, "error": str(exc)}
-            return {**out, **sharesync.folder_status(local, remote, state.link(link_name), under)}
-        return {"links": list(await asyncio.gather(*(of_link(n) for n in names))),
-                "conflict_copy": sharesync.CONFLICT_COPY.pattern}
+            return []
 
     def builds_machine(vm: "virtualmachines.VirtualMachine") -> bool:
         """A machine that builds recipes: role build, or named by a recipe's build_on."""
@@ -4510,12 +4080,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     async def start_machine(job: Job, vm: "virtualmachines.VirtualMachine", vm_type) -> None:
         """Start it, its shared spaces attached first when it is stopped."""
         if vm_type.can_share and (await vm_type.state(vm)).state == "stopped":
-            config = vm_shares()
-            chosen = vmshares.of_machine(vm.shares, config)
+            try:
+                config = spaces.load()
+            except ConfigError as exc:
+                raise JobFailed(f"{vm.name}: its shared spaces: {exc}") from None
             await asyncio.to_thread(vmshares.make_folders, config)
-            given = [VmShare(s.name, str(config.path(s.name)), s.letter) for s in chosen]
+            given = [VmShare(share.name, str(config.path(share.name)), how.letter, how.access != vmshares.WRITE)
+                     for share, how in vmshares.of_machine(vm.name, vm.shares, config)]
             if builds_machine(vm):
-                given.append(await asyncio.to_thread(builds_share, job, chosen))
+                given.append(await asyncio.to_thread(builds_share, job, list(given)))
             await vm_type.apply_shares(job, vm, given)
         await vm_type.start(job, vm)
 
@@ -4732,7 +4305,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job.log(f"--- {why}: its backup {vm.backup} runs {command}")
         spaces = backup_spaces(job, vm, link)
         for name in spaces:
-            await sync_for_backup(job, name, link, user, "before")
+            await sync_for_backup(job, name, link, user, "before", vm.backup.vm)
         client, headers = link_clients.client(link), link_headers(link, user, "admin")
         what = f"the command {command} of {vm.backup.vm}"
         try:
@@ -4757,7 +4330,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise JobFailed(f"{command} on {vm.backup} {data['status']}: {data.get('error') or 'no reason given'}")
         if not_back:
             raise JobFailed(f"{command} ran on {vm.backup}, but the shared space {', '.join(not_back)} "
-                            "could not be synced after it: Sync now on its row")
+                            "could not be synced after it: Sync on its page")
 
     def backup_spaces(job: Job, vm: "virtualmachines.VirtualMachine", link: LinkTarget) -> list[str]:
         """The synced spaces the machine sees that are synced with the link
@@ -4768,7 +4341,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             job.log(f"WARNING: no shared space synced: {exc}")
             return []
         names = []
-        for share in vmshares.of_machine(vm.shares, config):
+        for share, _ in vmshares.of_machine(vm.name, vm.shares, config):
             if share.scope != "linked":
                 continue
             if link.name in share.links:
@@ -4778,12 +4351,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         f"{vm.backup} does not get its files")
         return names
 
-    async def sync_for_backup(job: Job, name: str, link: LinkTarget, user: str, when: str) -> None:
+    async def sync_for_backup(job: Job, name: str, link: LinkTarget, user: str, when: str,
+                              machine: str = "") -> None:
         """A space synced around a command sent to a backup: a file that
         could not be synced is a warning, a link that does not answer stops
         the job (before: the command is not sent)."""
         job.log(f"--- the shared space {name}: synced with {link.name} {when} the command")
-        summary = await sync_share(job, name, link, user)
+        summary = await spaces.sync(job, name, link, user, machine=machine)
         job.log(f"--- the shared space {name}: {summary.text()}")
         if summary.errors:
             job.log(f"WARNING: {len(summary.errors)} files of {name} not synced: {'; '.join(summary.errors[:5])}"
@@ -4998,7 +4572,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
         async def action(job):
             for space, folder in build_def.sync:
-                await sync_build_space(job, space, folder, link, user, "before")
+                await sync_build_space(job, space, folder, link, user, "before", ref.vm)
             client, headers = link_clients.client(link), link_headers(link, user, "admin")
             what_there = f"the step on {ref.vm}"
             try:
@@ -5022,20 +4596,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise JobFailed(f"on {name}: {data['status']}: {data.get('error') or 'no reason given'}")
             if not_back:
                 raise JobFailed(f"ran on {name}, but the shared space {', '.join(not_back)} could not be "
-                                "synced after it: Sync now on its row")
+                                "synced after it: Sync on its page")
 
         step = jobs.submit(f"{label} on {name}", [f"link/{ref.link}/vm/{ref.vm}"], source, action,
                            kind="machine", machines=[name])
         build_steps.setdefault(build, []).append(step.id)
         return step
 
-    async def sync_build_space(job: Job, space: str, folder: str, link: LinkTarget, user: str, when: str) -> None:
+    async def sync_build_space(job: Job, space: str, folder: str, link: LinkTarget, user: str, when: str,
+                               machine: str = "") -> None:
         """A space of a build's sync (its folder, "" all of it) synced with the
         link around a step: a file not synced is a warning, a link that does not
         answer stops the step (before: it is not sent)."""
         where = f"{space}/{folder}" if folder else space
         job.log(f"--- the shared space {where}: synced with {link.name} {when} the step")
-        summary = await sync_share(job, space, link, user, folder)
+        summary = await spaces.sync(job, space, link, user, folder, machine)
         job.log(f"--- the shared space {where}: {summary.text()}")
         if summary.errors:
             job.log(f"WARNING: {len(summary.errors)} files of {where} not synced: {'; '.join(summary.errors[:5])}"
@@ -8053,6 +7628,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         "servers": ServerService(settings, jobs, link_clients, consumers, run_state),
         "machines": MachineService(virtual_machines, vm_row, machine_job, machine_would, copy_machine, copy_would,
                                    lambda: sorted(settings.link_targets), machine_users),
+        "spaces": spaces,
     }, settings.user_email), _TEMPLATES, anyone, admin)
 
     # --- the caller's own password --------------------------------------

@@ -2,7 +2,7 @@
 {% extends "base.html" %}
 {% block title %}{{ share.name }} · Shared spaces · OmniaCLI{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
-{{ crumbs([("Dashboard", "/"), ("Virtual machines", "/vms"), ("Shared space " ~ share.name, None)]) }}
+{{ crumbs([("Dashboard", "/"), ("Spaces", "/objects/space"), (share.name, "/objects/space/" ~ share.name), ("Files", None)]) }}
 {% endblock %}
 {% block content %}
 {% from "_files.html" import files with context %}
@@ -12,7 +12,7 @@
 · on this computer <span class="mono">{{ root }}</span></p>
 {% if synced_by %}<p class="muted">Synced by {% for link, last in synced_by | dictsort %}the link {{ link }} (last on <time data-when="{{ last.when }}">{{ last.when }}</time>){% if not loop.last %}, {% endif %}{% endfor %}:
 its files on this computer are kept in step with that OmniaCLI's when it syncs.</p>{% endif %}
-{{ files(api, sync=sync) }}
+{{ files(api, sync=sync, write=write) }}
 <script>
 for (const t of document.querySelectorAll("time[data-when]")) t.textContent = new Date(t.dataset.when).toLocaleString();
 </script>

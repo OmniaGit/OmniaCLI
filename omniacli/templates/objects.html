@@ -8,7 +8,7 @@
 <p class="muted">{{ kind.about }}{% if file %} Kept in <span class="mono">{{ file }}</span>.{% endif %}</p>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
 {% if page and is_admin %}<div class="actions" style="margin-bottom: 12px"><a class="button" href="{{ prefix }}{{ page }}">Add, change or remove one</a></div>{% endif %}
-{% if is_admin and not error and file %}
+{% if is_admin and not error and own %}
 <div class="actions" style="margin-bottom: 12px">
   <button type="button" id="object-new">New…</button>
   {% if kind.offers_found and not looked %}<a class="button" href="?found=1" title="What OmniaCLI already knows, to confirm: nothing is saved before">Propose from what is there</a>{% endif %}
@@ -55,7 +55,7 @@
 </div></div>
 {% include "_list.html" %}
 {% include "_object_post.html" %}
-{% if file %}{% include "_object_form.html" %}{% endif %}
+{% if own and is_admin %}{% include "_object_form.html" %}{% endif %}
 <script>
 document.getElementById("object-new")?.addEventListener("click", () => omniaObjectForm.open());
 for (const button of document.querySelectorAll("[data-object-delete]")) {

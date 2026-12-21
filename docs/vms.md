@@ -350,8 +350,8 @@ a file of `/etc/modprobe.d` leaves it to KVM only while a VM of KVM runs.
 
 Folders OmniaCLI makes and attaches to its machines, to pass scripts and
 files between this computer and them, and between OmniaCLIs. They
-are kept in `vm_shares.yaml` next to the machines' file, and set in the
-section **Shared spaces** of the page (admins only):
+are kept in `vm_shares.yaml` next to the machines' file, and set on
+their own page, **Objects > Spaces** (admins only):
 
 ```yaml
 folder: /media/data/omniacli-shares   # where their folders are; default: vm_shares/ next to the file
@@ -360,17 +360,33 @@ shares:
     label: The build scripts
     scope: local       # local: the machines of this OmniaCLI; linked: synced with the OmniaCLIs of links
     letter: S          # its drive letter in a Windows guest (D to Z), or none
+    machines:          # the machines that see it
+      build: {access: write}
+      tests: {access: read, letter: T}   # read only, on a letter of its own
+    users: {anna: read}                  # read or write; the admins reach them all
+    limit_gb: 20
   output:
     scope: linked
     links: [office]
+    directions: {office: receive}        # send or receive; left out: both ways
+    machines: {build: {access: write}}
 ```
 
 - Each space is the folder `<folder>/<name>`, made when the space is
   saved. Put symbolic links in it at will: the guest follows them, for
   reading and writing (*verified*, Windows 11 guest, VirtualBox 7.0.26).
-- A machine sees every space unless it names its own (its form,
-  **Shared spaces**; `shares: [...]` in `virtual_machines.yaml`). A new
-  space reaches every machine, those that name their own too.
+- **A new space is reached by the admins only**: each machine and user is
+  given it, to read or to read and write. A space written before the
+  accesses (no key `machines`) is seen by the machines as it was then,
+  until it is changed: its form starts from those that see it.
+- A machine that only reads cannot write, replace nor delete ("The media is
+  write protected", *verified*, Windows 10 guest): its shared folder is
+  `readonly` in VirtualBox (7.0.26).
+- A user reads and downloads; to write it needs the developer role too. A
+  user who is no admin never goes through a symbolic link: what it leads to
+  was given to the machines.
+- **Size limit**: what OmniaCLI writes (an upload, a copy, a sync) stops
+  there. A machine writes on the disk by itself, and is not stopped.
 - They are attached **when OmniaCLI starts the machine** (Start, Restart,
   a command that starts it), while it is stopped: a VirtualBox VM gets the
   permanent shared folder `omniacli-<name>`, mounted on the space's letter;
@@ -388,8 +404,11 @@ shares:
 - Removing a space takes it off OmniaCLI and its machines: its folder and
   files stay. Renaming it renames its folder. The folder of the spaces
   changes only while there is none.
-- **Files** on a space's row opens its file explorer (`/vms/shares/<name>`,
-  the widget `_files.html`, admins only): browse its folders (the folder is
+- **Copy to a space** copies a file or a folder into another space: a file
+  that differs there stops the copy before it starts, unless **Replace** is
+  ticked. **Delete a file** deletes one named file.
+- **Files** on a space's page opens its file explorer (`/vms/shares/<name>`,
+  the widget `_files.html`, for who has access): browse its folders (the folder is
   kept in the address, `#tools/bin`), upload files with the button or by
   dropping them on the list (up to 8 GiB each; a name already there gets
   `name-1.ext`, never replaced), download, make a folder, rename and delete
@@ -407,13 +426,18 @@ shares:
 #### Synced spaces
 
 A space with `scope: linked` is synced with the space of the same name on
-the OmniaCLIs of its `links` (a new space starts with the links of the
-machines' backups ticked). The OmniaCLI whose space names the link is the
+the OmniaCLIs of its `links`. The OmniaCLI whose space names the link is the
 **master** of that sync; the other one makes the space when it does not
-have it yet (synced, no letter, every machine), and its row says
-`synced by <link>`. The link needs the **admin** role there.
+have it yet (synced, no letter), and its page tells its syncs. The link
+needs the **admin** role there. The accesses do not travel: a space made
+so is seen by the machine a command is about to go to, and by no other
+machine or user until an admin there says so. When that machine does not
+see a space that was there already, the job's log says it.
 
-- **Both ways, new and updated files only, nothing deleted.** A file
+- **Both ways** unless its `directions` say `send` or `receive`: what would
+  go the other way is counted in the log and left. A file changed on both
+  sides leaves both versions here all the same.
+- **New and updated files only, nothing deleted.** A file
   deleted on one side stays on the other, and is not taken back.
 - **Which side changed a file** is told by the file as it was at the last
   sync (its sha256, kept here in `vm_shares_sync/<space>/` next to
@@ -434,8 +458,8 @@ have it yet (synced, no letter, every machine), and its row says
   still the one the sync listed. A file changed while it was synced is
   left for the next sync. A file keeps its time, and the permissions of
   the file it replaces.
-- **When:** **Sync now** on the space's row (the whole space, each link a
-  job), or in the file explorer (the folder shown); and around every
+- **When:** **Sync** on the space's page (Check tells what would go), or
+  **Sync now** in the file explorer (the folder shown); and around every
   command a machine sends to its backup on a linked OmniaCLI (the page,
   `omniacli machine run`, the MCP tools alike): the synced spaces the
   machine sees that name the backup's link are synced **before** the
@@ -450,7 +474,7 @@ have it yet (synced, no letter, every machine), and its row says
 - **The file explorer** shows each entry's status against each link:
   synced, to send, to receive, changed on both sides, only here (deleted
   there), only there (deleted here); the files and folders there only are
-  listed too. The space's row shows each link's last sync (when, files
+  listed too. The space's page shows each link's last sync (when, files
   sent and received, conflicts, files not synced).
 - Each side's access log records the sync (the master: the job; the other
   side: the space made, and the files sent and received).
