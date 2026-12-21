@@ -1,0 +1,158 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{% extends "base.html" %}
+{% block title %}Screen of {{ vm.name }} · OmniaCLI{% endblock %}
+{% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
+{{ crumbs([("Dashboard", "/"), ("Virtual machines", "/vms"), (vm.name, "/objects/machine/" ~ vm.name), ("Screen", None)]) }}
+{% endblock %}
+{% block content %}
+<style>
+  #screen { background: #000; display: flex; flex-direction: column; }
+  #screen canvas { display: block; margin: auto; max-width: 100%; max-height: calc(100vh - 230px); outline: none; cursor: default; }
+  #screen:fullscreen { justify-content: center; }
+  #screen:fullscreen canvas { max-height: 100vh; }
+  #screen canvas.held { cursor: not-allowed; }
+</style>
+<h1>{{ vm.name }} <span class="muted" style="font-size: 14px" id="screen-state">connecting…</span></h1>
+<div class="actions" style="margin: 0 0 10px">
+  <button type="button" data-keys="ControlLeft AltLeft Delete">Ctrl+Alt+Del</button>
+  <button type="button" data-keys="MetaLeft" title="The browser's computer may keep its own Windows key">Windows key</button>
+  <button type="button" data-keys="AltLeft Tab">Alt+Tab</button>
+  <button type="button" id="screen-full">Full screen</button>
+</div>
+<p class="notice" id="screen-held" hidden></p>
+<div id="screen"><canvas tabindex="0" width="1024" height="768"></canvas></div>
+<p class="muted">Click on it to type in it. The keys go by their place on the keyboard: the letters are those of the machine's own layout. The machine keeps running when this page closes.</p>
+<script>
+(() => {
+  // the PC's scancodes (set 1) by the place of the key; 0x100: with the prefix E0
+  const CODES = {Escape: 1, Minus: 12, Equal: 13, Backspace: 14, Tab: 15, BracketLeft: 26, BracketRight: 27, Enter: 28,
+    ControlLeft: 29, Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42, Backslash: 43, IntlBackslash: 86, Comma: 51,
+    Period: 52, Slash: 53, ShiftRight: 54, NumpadMultiply: 55, AltLeft: 56, Space: 57, CapsLock: 58, NumLock: 69,
+    ScrollLock: 70, Numpad7: 71, Numpad8: 72, Numpad9: 73, NumpadSubtract: 74, Numpad4: 75, Numpad5: 76, Numpad6: 77,
+    NumpadAdd: 78, Numpad1: 79, Numpad2: 80, Numpad3: 81, Numpad0: 82, NumpadDecimal: 83, F11: 87, F12: 88,
+    NumpadEnter: 0x11C, ControlRight: 0x11D, NumpadDivide: 0x135, PrintScreen: 0x137, AltRight: 0x138, Home: 0x147,
+    ArrowUp: 0x148, PageUp: 0x149, ArrowLeft: 0x14B, ArrowRight: 0x14D, End: 0x14F, ArrowDown: 0x150, PageDown: 0x151,
+    Insert: 0x152, Delete: 0x153, MetaLeft: 0x15B, MetaRight: 0x15C, ContextMenu: 0x15D};
+  for (let i = 1; i <= 10; i++) { CODES["F" + i] = 58 + i; CODES["Digit" + i % 10] = 1 + i; }
+  [["QWERTYUIOP", 16], ["ASDFGHJKL", 30], ["ZXCVBNM", 44]].forEach(([row, from]) =>
+    [...row].forEach((letter, i) => { CODES["Key" + letter] = from + i; }));
+  const scancodes = (code, up) => {
+    const value = CODES[code];
+    return value === undefined ? [] : [...(value & 0x100 ? [0xE0] : []), (value & 0x7F) | (up ? 0x80 : 0)];
+  };
+
+  const box = document.getElementById("screen"), canvas = box.querySelector("canvas"), pen = canvas.getContext("2d");
+  const stateText = document.getElementById("screen-state"), heldBox = document.getElementById("screen-held");
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "{{ prefix }}/vms/{{ vm.name | urlencode }}/screen/ws";
+  let socket = null, tries = 0;
+  const tell = (message) => { if (socket && socket.readyState === 1) socket.send(JSON.stringify(message)); };
+  // drawn, and the page is looked at: the next frame may come
+  const next = () => { if (!document.hidden) tell({ack: 1}); };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tell({all: 1}); });
+
+  async function draw(buffer) {
+    const head = new DataView(buffer), width = head.getUint16(0), height = head.getUint16(2), count = head.getUint16(4);
+    const body = new Blob([new Uint8Array(buffer, 6 + 4 * count)]).stream().pipeThrough(new DecompressionStream("deflate"));
+    const pixels = await new Response(body).arrayBuffer();
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    let at = 0;
+    for (let i = 0; i < count; i++) {
+      const y = head.getUint16(6 + 4 * i), rows = head.getUint16(8 + 4 * i), size = width * rows * 4;
+      pen.putImageData(new ImageData(new Uint8ClampedArray(pixels, at, size), width, rows), 0, y);
+      at += size;
+    }
+  }
+
+  function connect() {
+    socket = new WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    socket.onmessage = async (event) => {
+      tries = 0;
+      if (typeof event.data !== "string") { try { await draw(event.data); } finally { next(); } return; }
+      const said = JSON.parse(event.data);
+      if (said.state === "off") {
+        stateText.textContent = "it is off: its screen comes when it starts (Virtual machines page)";
+        pen.fillRect(0, 0, canvas.width, canvas.height);
+      } else if (said.state === "on") {
+        stateText.textContent = said.absolute ? "" : "without its Guest Additions the pointer may drift from yours";
+      }
+      if ("held" in said) {
+        heldBox.hidden = !said.held;
+        heldBox.textContent = said.held ? `Only to look at, now: ${said.held}. The mouse and the keyboard work when it ends.` : "";
+        canvas.classList.toggle("held", !!said.held);
+      }
+    };
+    socket.onclose = (event) => {
+      down.clear();
+      // refused, or its program ended: said; the network: tried again
+      if (event.code === 1008 || event.code === 1011 || ++tries > 5) {
+        stateText.textContent = event.reason || "the connection ended: reload the page";
+        return;
+      }
+      stateText.textContent = "the connection ended, trying again…";
+      setTimeout(connect, 2000);
+    };
+  }
+
+  const down = new Set();
+  canvas.addEventListener("keydown", (event) => {
+    const keys = scancodes(event.code);
+    if (!keys.length) return;
+    event.preventDefault();
+    down.add(event.code);
+    tell({k: keys});
+  });
+  canvas.addEventListener("keyup", (event) => {
+    event.preventDefault();
+    if (down.delete(event.code)) tell({k: scancodes(event.code, true)});
+  });
+  // a key let go elsewhere would stay down in the machine
+  canvas.addEventListener("blur", () => {
+    for (const code of down) tell({k: scancodes(code, true)});
+    down.clear();
+  });
+  for (const button of document.querySelectorAll("[data-keys]")) {
+    button.onclick = () => {
+      const codes = button.dataset.keys.split(" ");
+      tell({k: [...codes.flatMap((c) => scancodes(c)), ...codes.reverse().flatMap((c) => scancodes(c, true))]});
+      canvas.focus();
+    };
+  }
+  const full = document.getElementById("screen-full");
+  full.hidden = !box.requestFullscreen;
+  full.onclick = async () => {
+    await box.requestFullscreen();
+    canvas.focus();
+    // where the browser allows it, Alt+Tab, Esc and the Windows key go to the machine too
+    if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {});
+  };
+
+  // the browser's buttons are left 1, right 2, middle 4: VirtualBox's too
+  let waiting = null, wheel = 0;
+  const where = (event) => {
+    const r = canvas.getBoundingClientRect(), limit = (v, max) => Math.max(0, Math.min(max - 1, Math.round(v)));
+    return [limit((event.clientX - r.left) * canvas.width / r.width, canvas.width),
+            limit((event.clientY - r.top) * canvas.height / r.height, canvas.height)];
+  };
+  const mouse = (event, turn) => tell({m: [...where(event), turn || 0, event.buttons & 7]});
+  canvas.addEventListener("pointermove", (event) => {
+    if (!waiting) requestAnimationFrame(() => { mouse(waiting); waiting = null; });
+    waiting = event;
+  });
+  canvas.addEventListener("pointerdown", (event) => {
+    event.preventDefault(); canvas.focus(); canvas.setPointerCapture(event.pointerId); mouse(event);
+  });
+  // a second button pressed or let go comes as a move: sent at once
+  canvas.addEventListener("mousedown", (event) => { event.preventDefault(); mouse(event); });
+  canvas.addEventListener("mouseup", (event) => { event.preventDefault(); mouse(event); });
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+  canvas.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    wheel += event.deltaY / (event.deltaMode === 0 ? 100 : 3);
+    const turns = Math.trunc(wheel);
+    if (turns) { wheel -= turns; mouse(event, turns); }
+  }, {passive: false});
+  connect();
+})();
+</script>
+{% endblock %}

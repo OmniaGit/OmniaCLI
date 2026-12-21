@@ -98,7 +98,7 @@ from .config import (
     server_text,
     server_to_dict,
 )
-from . import machinebalance, vmcopy
+from . import machinebalance, screens, vmcopy
 from . import desktopstep, flowrun, flows, recipeops
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
@@ -109,7 +109,7 @@ from .objects.services import GitService, MachineService, ServerService, UploadS
 from .fields import field_value as _field_value
 from .jobs import KINDS, QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
-                         VmHost, VmShare, VmState, restore_fetched)
+                         VmHost, VmShare, VmState, VmType, restore_fetched)
 from .pullcrypto import new_key
 from .links import LIST_TIMEOUT, LinkClients, describe_error, link_headers, proxy_websocket
 from .logtail import read_since
@@ -3842,6 +3842,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                "commands": [{"name": c.name, "label": c.label, "script": c.script, "args": shlex.join(c.args),
                              "timeout": c.timeout} for c in vm.commands.values()],
                "variables": dict(vm.variables), "can_run": bool(vm_type and vm_type.can_run_commands),
+               "can_show": bool(vm_type and vm_type.can_show),
                "uses_credentials": bool(vm_type and vm_type.uses_credentials), "account": "",
                "settings": virtualmachines.to_dict(vm, vm_type),
                "can_share": bool(vm_type and vm_type.can_share), "shares": [
@@ -3919,6 +3920,55 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             "shares": shares, "shares_folder": shares_folder, "shares_file": settings.vm_shares_file,
             "storages": storages, "storages_file": settings.vm_storages_file,
             "backup_links": backup_links})
+
+    # --- the screen of a machine (screens.py) ------------------------------
+
+    def screen_of(name: str) -> "tuple[virtualmachines.VirtualMachine, VmType]":
+        vm = a_machine(name)
+        vm_type = vm_types().get(vm.type)
+        if vm.error or vm_type is None or not vm_type.can_show:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, vm.error or f"{name} shows no screen")
+        return vm, vm_type
+
+    @app.get("/vms/{name}/screen", dependencies=[Depends(admin)])
+    async def vm_screen_page(request: Request, name: str):
+        return _TEMPLATES.TemplateResponse(request, "vm_screen.html", {"vm": screen_of(name)[0]})
+
+    @app.websocket("/vms/{name}/screen/ws")
+    async def vm_screen_socket(websocket: WebSocket, name: str, me: Principal = Depends(current_user)):
+        await websocket.accept()
+        if not me.can("admin"):
+            await websocket.close(1008, "The admin role is required")
+            return
+        try:
+            vm, vm_type = screen_of(name)
+            command = await vm_type.screen_command(vm)
+        except (HTTPException, JobFailed, vbox.VBoxError) as exc:
+            await websocket.close(1008, str(getattr(exc, "detail", exc))[:120])
+            return
+
+        def held() -> str:
+            return "a build holds it" if vm.key in build_holding else \
+                "a job runs on it" if jobs.is_busy(vm.key) else ""
+        ip, who = websocket.client.host if websocket.client else "", f", acting for {me.on_behalf}" if me.on_behalf \
+            else ""
+        access_log.record("screen", me.kind, me.name, ip, f"{name} opened{who}")
+        opened, why = time.monotonic(), ""
+        try:
+            why = await screens.serve(websocket, command, ops.child_env({}), held)
+        except OSError as exc:
+            why = str(exc)
+        finally:
+            access_log.record("screen", me.kind, me.name, ip,
+                              f"{name} closed after {round((time.monotonic() - opened) / 60)} min{who}")
+        with contextlib.suppress(RuntimeError):
+            await websocket.close(1011 if why else 1000, f"The screen: {why}"[:120] if why else "")
+
+    @app.websocket("/links/{link_name}/vms/{name}/screen/ws")
+    async def link_vm_screen_socket(websocket: WebSocket, link_name: str, name: str,
+                                    me: Principal = Depends(current_user)):
+        await websocket.accept()
+        await link_socket_to(websocket, link_name, f"vms/{quote(name, safe='')}/screen/ws", me)
 
     # --- virtual machines (virtualmachines.py, docs/vms.md) ----------------
 
@@ -6887,13 +6937,17 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                 me: Principal):
         """The shell of a linked instance's server, as the link, with at most our role."""
         await websocket.accept()
+        await link_socket_to(websocket, name, f"servers/{server}/{role}/{kind}/ws", me)
+
+    async def link_socket_to(websocket: WebSocket, name: str, path: str, me: Principal):
+        """An accepted WebSocket joined to that of a linked OmniaCLI."""
         try:
             link = a_usable_link(name, me)
         except HTTPException as exc:
             await websocket.close(1008, str(exc.detail)[:120])
             return
         try:
-            await proxy_websocket(websocket, link, f"servers/{server}/{role}/{kind}/ws",
+            await proxy_websocket(websocket, link, path,
                                   link_headers(link, me.name, me.role))
         except Exception as exc:  # refused, unreachable, closed: said to the page
             with contextlib.suppress(RuntimeError):
@@ -7563,7 +7617,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         "git": GitService(settings),
         "servers": ServerService(settings, jobs, link_clients, consumers, run_state),
         "machines": MachineService(virtual_machines, vm_row, machine_job, machine_would, copy_machine, copy_would,
-                                   lambda: sorted(settings.link_targets), machine_users),
+                                   lambda: sorted(settings.link_targets), machine_users,
+                                   lambda vm: bool(vm.type in vm_types() and vm_types()[vm.type].can_show)),
         "spaces": spaces,
         "balance": balance,
         "uploads": UploadService(settings),

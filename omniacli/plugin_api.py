@@ -836,6 +836,16 @@ class VmType(ABC):
         can_run_commands says whether the type can."""
         raise JobFailed(f"A machine of type {self.name} runs no commands")
 
+    async def screen_command(self, vm: VirtualMachine) -> list[str]:
+        """The program that shows the machine's screen and takes its mouse
+        and keyboard, as vboxscreen.py says; can_show says whether the type
+        has one."""
+        raise JobFailed(f"A machine of type {self.name} shows no screen")
+
+    @property
+    def can_show(self) -> bool:
+        return type(self).screen_command is not VmType.screen_command
+
     @property
     def can_run_commands(self) -> bool:
         return type(self).run_command is not VmType.run_command

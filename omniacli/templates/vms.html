@@ -37,6 +37,7 @@ leaves the VM as it is.</p>
         {% if not m.error %}{{ power_buttons(m.state, m.can_poweroff) }}{% endif %}
         {% if not m.error and m.can_run %}{% for c in m.commands %}<button type="button" data-run="{{ c.name }}" title="{{ c.script }} {{ c.args }}">{{ c.label or c.name }}</button>{% endfor %}
         <button type="button" data-script title="Run a program or script of the machine once, by its path">Run script…</button>{% endif %}
+        {% if m.can_show and not m.error %}<a class="button" href="{{ prefix }}/vms/{{ m.name | urlencode }}/screen" title="Its screen, with the mouse and the keyboard">Screen</a>{% endif %}
         <a class="button" href="{{ prefix }}/jobs?machine={{ m.name | urlencode }}" title="The jobs of this machine: its commands, the builds that used it, the installs on it">Jobs</a>
         {% if links and not m.error and m.type in ("vbox_linux", "vbox_windows") %}{% set v = (vms | selectattr("name", "equalto", m.settings.vm) | list + vms | selectattr("uuid", "equalto", m.settings.vm) | list) | first %}
         <button type="button" data-copy data-memory="{{ v.memory_mb if v else '' }}" data-cpus="{{ v.cpus if v else '' }}" title="Copy the VM to a linked OmniaCLI: it must be stopped, and it stays here too">Copy to…</button>{% endif %}

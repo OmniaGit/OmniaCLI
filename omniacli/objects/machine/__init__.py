@@ -6,6 +6,8 @@ starts: one at a time, on its backup when it is busy, held by a build."""
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from ...virtualmachines import DEFAULT_COMMAND_TIMEOUT, MachineRefused
 from .. import api
 from ..api import Action, ActionRefused, Context, Field, Listed, ListedType, View
@@ -88,6 +90,11 @@ class MachineType(ListedType):
 
     def page(self, name: str = "") -> str:
         return "/vms"
+
+    def pages(self, ctx: Context, vm) -> list[tuple[str, str]]:
+        shows = not vm.error and ctx.caller is not None and ctx.caller.can("admin") \
+            and ctx.services["machines"].can_show(vm)
+        return [("Screen", f"/vms/{quote(vm.name)}/screen")] if shows else []
 
     def summary(self, vm) -> str:
         return vm.type + (f", {vm.role}" if vm.role else "")

@@ -483,6 +483,29 @@ see a space that was there already, the job's log says it.
 - Each side's access log records the sync (the master: the job; the other
   side: the space made, and the files sent and received).
 
+## The screen of a machine
+
+**Screen** on a machine's row (and on its object's page) shows the VM's screen
+in the browser, with the mouse and the keyboard: `/vms/<name>/screen`, for the
+admins, each opening and closing in the access log. On the pages of a linked
+OmniaCLI it is that of its machines, and goes through the link as a shell does:
+no other port is opened.
+
+- It needs no extension pack and nothing in the guest: it reads the VM through
+  VirtualBox's own Python binding, which is part of its package
+  (`sdk/bindings/xpcom/python`). So it shows the firmware and the login too,
+  and Windows does not take it for a remote session.
+- Only what changed is sent, and the next frame when the last is drawn: a slow
+  link has fewer frames, not late ones. It is for looking, clicking and typing,
+  not for a day of CAD.
+- While a job or a build runs on the machine the page only looks: the mouse and
+  the keyboard come back when it ends.
+- The keys go by their place on the keyboard, as those of a real one: the
+  letters are those of the guest's layout.
+- Without Guest Additions (or a USB tablet) the pointer may drift.
+- A machine that is off says so, and its screen comes when it starts. The page
+  lets the VM go when it stops: it never keeps it from starting again.
+
 ## Builds
 
 A build is a program built on a build machine and then installed on test

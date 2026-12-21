@@ -212,3 +212,5 @@ class MachineService:
     links: Callable[[], list[str]]
     # who uses the machine, in words
     used_by: Callable[[str], list[str]]
+    # whether its type shows its screen (screens.py)
+    can_show: Callable[[Any], bool]

@@ -18,10 +18,11 @@ from __future__ import annotations
 import asyncio
 import datetime
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
-from . import vbox
+from . import vbox, vboxscreen
 from .config import ConfigError
 from .plugin_api import VM_TYPE_API, Field, Job, JobFailed, VirtualMachine, VmHost, VmShare, VmState, VmType, VmUsage
 from .vmshares import LETTERS, VBOX_PREFIX
@@ -272,6 +273,10 @@ class VBoxLinux(VmType):
                         + (", read only" if share.readonly else ""))
         except vbox.VBoxError as exc:
             raise JobFailed(f"{vm.name}: its shared spaces: {exc}") from None
+
+    async def screen_command(self, vm: VirtualMachine) -> list[str]:
+        # by its path: it needs nothing of OmniaCLI
+        return [sys.executable, vboxscreen.__file__, (await self._machine(vm)).uuid]
 
     async def credentials_key(self, vm: VirtualMachine) -> str:
         """The VM's UUID: the key of vm_passwords.yaml, where the template
