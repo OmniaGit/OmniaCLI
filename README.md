@@ -1539,6 +1539,12 @@ passed in the others.
   files go, and says what would happen. Whether the steps succeed only a run
   says.
 - A developer runs develop; test and production are an admin's.
+- Every run keeps how long each block took, and the phases of those that run in
+  a machine. The page shows them run after run (**Times**), with a forecast: the
+  median of the last 5 successes, on the same machine when there are any. Check
+  says how long the run will take, and the page of a run how long is left. A
+  block never done before is named as not counted; the wait for an approval
+  is never forecast.
 
 A type is an add-in, like the plugins: a subclass of
 `omniacli.objects.api.ObjectType`, declared by its package:

@@ -49,9 +49,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
-from . import buildhistory, builds, buildsources, flowrun, flows, gitcredentials
+from . import buildhistory, builds, buildsources, flowrun, flows, gitcredentials, recipetimes
 from .config import ConfigError
-from .jobs import SUCCESS, Job, JobFailed
+from .jobs import SUCCESS, Job, JobFailed, duration_text
 from .machinebalance import choose
 from .ops import capture
 from .spaceops import SpaceRefused
@@ -196,6 +196,18 @@ class Recipes:
     def history(self, name: str) -> list[dict]:
         return buildhistory.load(self.builds_dir, name)
 
+    def times(self, recipe: Recipe, machine: str = "") -> tuple[list[dict], list[dict], dict]:
+        """The runs that ended (their lines of the history), how long their
+        blocks took and how long each is expected to take (recipetimes.py)."""
+        children = {b.name: buildhistory.load(self.builds_dir, f"{recipe.name}.{b.name}")
+                    for b in recipe.blocks if b.kind == RUN}
+        found = [(e, recipetimes.of_run(e, children)) for e in self.history(recipe.name) if e.get("finished")]
+        # the old recipe of this name has no block to tell
+        found = [(e, run) for e, run in found if run]
+        runs = [run for _, run in found]
+        return [e for e, _ in found], runs, recipetimes.expected(
+            runs, machine, tuple(b.name for b in recipe.blocks if b.kind == APPROVE))
+
     def _options(self) -> tuple:
         try:
             return gitcredentials.builds_options(self.settings.credentials_file)
@@ -322,6 +334,10 @@ class Recipes:
         state = {b.name: {"said": b.said(), "status": "waiting",
                           **({"approve": approve_of(b, b.name).question} if b.kind == APPROVE else {})}
                  for b in recipe.blocks}
+        expect = (await asyncio.to_thread(self.times, recipe, builds.str_ref(refs[0]) if len(refs) == 1 else ""))[2]
+        for name, took in expect.items():
+            if name in state and self._does(recipe.block(name), stage):
+                state[name]["expected"] = round(took.seconds, 1)
         job.result = {**(job.result or {}), "kind": stage, "version": version, "blocks": state,
                       "fingerprint": recipe.fingerprint, "chart": self.chart(recipe)}
         job.log(f"--- {recipe.name} {version}, {stage}: "
@@ -337,7 +353,7 @@ class Recipes:
 
             async def begin(name: str) -> dict:
                 block, entry = recipe.block(name), state[name]
-                if stage not in block.stages or (block.kind == MERGE and stage == "develop"):
+                if not self._does(block, stage):
                     return {"status": flowrun.PASSED, "said": f"not of a {stage} run"}
                 entry["job"] = job.id
                 job.log(f"--- {name}: {block.said()}")
@@ -373,11 +389,23 @@ class Recipes:
             raise
         finally:
             await self._take_back(job, repositories, lending, lent)
+            job.result["times"] = {b: {"status": s["status"], "seconds": s["seconds"]} for b, s in state.items()
+                                   if "seconds" in s}
             async with self.history_lock:
                 await asyncio.to_thread(buildhistory.finish, self.builds_dir, recipe.name, version, status,
                                         job.result, error, made, job.id)
         return {"version": version, "commits": {n: s["commit"] for n, s in sources.items()},
                 "files": job.result.get("published", [])}
+
+    @staticmethod
+    def _does(block: Block, stage: str) -> bool:
+        """Whether a run in that stage does the block, or passes it."""
+        return stage in block.stages and not (block.kind == MERGE and stage == "develop")
+
+    def forecast(self, recipe: Recipe, stage: str, expect: dict) -> str:
+        """How long a run in that stage takes, in words."""
+        doing = {b.name for b in recipe.blocks if self._does(b, stage)}
+        return recipetimes.said(*recipetimes.whole(recipe.graph, expect, doing))
 
     @staticmethod
     def chart(recipe: Recipe) -> dict:
@@ -482,11 +510,16 @@ class Recipes:
                              ", nothing to merge" if recipe.merges(stage) else "")))
         for name in flows.order(recipe.graph):
             block = recipe.block(name)
-            if stage not in block.stages or (block.kind == MERGE and stage == "develop"):
+            if not self._does(block, stage):
                 lines.append(("ok", f"{name}: not of a {stage} run"))
                 continue
             lines += [(level, f"{name}: {text}") for level, text in
                       await self._block_would(recipe, block, stage, version, refs, changed, who)]
+        expect = (await asyncio.to_thread(self.times, recipe, builds.str_ref(refs[0]) if len(refs) == 1 else ""))[2]
+        lines.append(("ok", f"It takes {self.forecast(recipe, stage, expect)}"
+                      + (": " + ", ".join(f"{b} {duration_text(round(t.seconds))}" for b, t in expect.items()
+                                          if b in recipe.graph.blocks and self._does(recipe.block(b), stage))
+                         if expect else "")))
         return lines
 
     async def _block_would(self, recipe: Recipe, block: Block, stage: str, version: str, refs: list[MachineRef],

@@ -7,6 +7,7 @@ The flows (flows.py) and the recipes (recipeops.py) run on it."""
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Awaitable, Callable
 
 from . import flows
@@ -26,11 +27,19 @@ def line_holds(status: str, wanted: str) -> bool:
     return status in (SUCCESS, PASSED, "failed", "interrupted")
 
 
+def took(entry: dict) -> None:
+    """The block ended: how long it took, nothing for one passed."""
+    seconds = time.time() - entry.pop("since")
+    if entry["status"] != PASSED:
+        entry["seconds"] = round(seconds, 1)
+
+
 async def run(job: Job, graph: "flows.Flow", state: dict[str, dict],
               begin: Callable[[str], Awaitable[dict]]) -> None:
     """state: {block: its line in the job's result}, each with a status,
     "waiting" at first. begin(block) does the block: what it gives goes into
-    its state (status: success when not told; said: more words for the log);
+    its state (status: success when not told; said: more words for the log),
+    with the seconds it took (since: when it started, while it runs);
     JobFailed or OSError: it failed. Stopping the job cancels what runs:
     begin stops what it started. JobFailed at the end when a block failed."""
     running: dict[asyncio.Future, str] = {}
@@ -54,7 +63,7 @@ async def run(job: Job, graph: "flows.Flow", state: dict[str, dict],
                             for a in unmet) + ")")
                         again = True
                         continue
-                    entry["status"] = "running"
+                    entry.update(status="running", since=time.time())
                     running[asyncio.ensure_future(begin(block))] = block
             if not running:
                 break
@@ -68,6 +77,7 @@ async def run(job: Job, graph: "flows.Flow", state: dict[str, dict],
                     given = {"status": "failed", "error": str(exc)}
                 said = given.pop("said", "")
                 entry.update(given)
+                took(entry)
                 job.log(f"--- {block}: {entry['status']}" + (f", {said}" if said else "")
                         + (f": {entry['error']}" if entry.get("error") else ""))
     except BaseException:
@@ -77,6 +87,7 @@ async def run(job: Job, graph: "flows.Flow", state: dict[str, dict],
         await asyncio.gather(*running, return_exceptions=True)
         for block in running.values():
             state[block]["status"] = "stopped"
+            took(state[block])
         raise
     # a block skipped because its line's condition was not met (one waiting
     # for a failure that did not come) is no failure of the run

@@ -6,7 +6,8 @@ import copy
 
 import pytest
 
-from omniacli import buildhistory, buildinputs, builds, recipeops
+from omniacli import buildhistory, buildinputs, builds, recipeops, recipetimes
+from omniacli import flows as recipe_flows
 from omniacli.config import ConfigError
 from omniacli.objects.recipe import RecipeType
 
@@ -139,6 +140,13 @@ async def test_the_three_stages_of_one_recipe(client, fake_vbox, tmp_path, monke
     assert child["result"]["version"] == version and child["result"]["sources"]["api"]["commit"] == dev
     assert "tagged" not in child["result"] and child["source"] == "recipe app: manual: admin"
     assert "nothing to push" in "\n".join(ran["lines"])
+    # how long each block took, with the phases of those of a machine; nothing of one passed
+    assert set(buildhistory.load(client.settings.builds_dir, "app")[0]["times"]) == set(blocks) - {"merge"}
+    assert all("since" not in s for s in blocks.values()) and "seconds" not in blocks["merge"]
+    found = await ask(client, "recipe", "app", "run", "simulate", stage="test")
+    # merge ran in no run yet
+    assert any(x["text"].startswith("It takes about ") and "without merge" in x["text"]
+               for x in found["lines"]) or any("not known yet" in x["text"] for x in found["lines"]), found
     # --- test: the develop branch merged into a new candidate, pushed after the build
     ran = await done(client, "recipe", "app", "run", stage="test")
     assert ran["status"] == "success", "\n".join(ran["lines"])
@@ -163,6 +171,8 @@ async def test_the_three_stages_of_one_recipe(client, fake_vbox, tmp_path, monke
     assert taken[0]["version"] == version and taken[0]["commits"] == {"api": dev}
     # the pages: the drawing, the runs, the run's own page
     page = (await client.get("/objects/recipe/app", headers=auth())).text
+    assert "Times" in page and "Forecast" in page and "Compile" in page and "A run takes" in page
+    assert blocks["build"].get("expected") is None and "expected" in ran["result"]["blocks"]["build"]
     assert 'id="object-chart"' in page and version2 in page and f"dev_App_{version}.exe" in page
     page = (await client.get(f"/jobs/{ran['id']}", headers=auth())).text
     assert 'id="flow-chart"' in page and "const OmniaFlowChart" in page
@@ -276,3 +286,49 @@ async def test_who_may_run_it(client, fake_vbox, tmp_path, monkeypatch):
         resp = await client.post("/api/objects/recipe/save", headers=head(client), json={
             "original": "", "name": "b", "data": data(**change)})
         assert resp.status_code >= 400 and error in resp.text, resp.text
+
+
+async def test_a_machine_that_cannot_be_used_says_why(client, fake_vbox, tmp_path, monkeypatch):
+    """Not that it does not see the folder: VirtualBox itself did not answer."""
+    from omniacli import vboxtype
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+
+    async def state(self, vm):
+        return vboxtype.VmState("unknown", "the VirtualBox COM server is not running")
+    monkeypatch.setattr(vboxtype.VBoxLinux, "state", state)
+    ran = await done(client, "recipe", "app", "run", stage="develop")
+    error = ran["result"]["blocks"]["tests"]["error"]
+    assert ran["status"] == "failed" and "COM server is not running" in error and "does not see" not in error
+
+
+def test_the_times_of_the_runs_and_the_forecast():
+    recipe = RecipeType().parse("app", data())
+
+    def entry(n, **more):
+        return {"version": f"2026.1.{n}", "kind": "develop", "status": "success", "started": "2026-01-01T10:00:00",
+                "finished": "2026-01-01T10:02:10", **more}
+
+    def child(n, seconds, machine="a", status="success"):
+        return entry(n, finished=f"2026-01-01T10:{seconds // 60:02d}:{seconds % 60:02d}", machine=machine,
+                     status=status, phases=[{"id": "step1", "label": "Compile", "seconds": seconds - 2}])
+    children = {"build": [child(1, 60), child(2, 100), child(3, 80), child(4, 5, status="failed"), child(5, 30, "b")]}
+    # a run before the times were kept: only its machine's block is known
+    entries = [entry(1), *(entry(n, times={"tag": {"status": "success", "seconds": n}}) for n in (2, 3, 4, 5))]
+    runs = [recipetimes.of_run(e, children) for e in entries]
+    assert set(runs[0]) == {"build"} and runs[1]["build"].parts == {"Compile": 98}
+    expect = recipetimes.expected(runs, "a")
+    # the median, on that machine, of the successes; elsewhere all of them
+    assert (expect["build"].seconds, expect["build"].parts, expect["tag"].seconds) == (80, {"Compile": 78}, 3.5)
+    assert recipetimes.expected(runs, "new")["build"].seconds == 70
+    assert "tag" not in recipetimes.expected(runs, never=("tag",))
+    seconds, unknown = recipetimes.whole(recipe.graph, expect, {"build", "tag", "copy"})
+    assert (seconds, unknown) == (83.5, ["copy"])
+    assert recipetimes.said(seconds, unknown) == "about 1 min 24 s, without copy"
+    columns, rows = recipetimes.table(["build", "tag"], entries, runs, expect)
+    assert columns[:3] == ["Block", "Forecast", "2026.1.5 develop"]
+    assert rows[0] == ["build", "1 min 20 s", "30 s", "5 s (failed)", "1 min 20 s", "1 min 40 s", "1 min 00 s"]
+    assert rows[1][0].strip() == "Compile" and rows[2][-1] == "–" and rows[3][2] == "2 min 10 s"
+    # two blocks side by side count once
+    graph = recipe_flows.Flow("x", {"a": "", "b": "", "c": ""}, [("a", "c"), ("b", "c")])
+    took = {b: recipetimes.Took(s) for b, s in (("a", 10), ("b", 30), ("c", 5))}
+    assert recipetimes.whole(graph, took, {"a", "b", "c"}) == (35, [])

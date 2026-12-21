@@ -10,7 +10,7 @@ import os
 import re
 from typing import Any
 
-from ... import builds, flows, recipeops
+from ... import builds, flows, recipeops, recipetimes
 from ...flowrun import SUCCESS
 from ...recipeops import (APPROVE, CHECK, COPY, KIND, KINDS, MERGE, PUSH, RUN, SPACE, STAGES, TAG, Block, Recipe,
                           Source, Step)
@@ -319,14 +319,17 @@ class RecipeType(ObjectType):
         return ""
 
     async def describe(self, ctx: Context, recipe: Recipe) -> View:
-        entries = ctx.services["recipes"].history(recipe.name)
+        recipes = ctx.services["recipes"]
+        entries = recipes.history(recipe.name)
+        ended, runs, expect = recipes.times(recipe)
         last = {s: next((e for e in reversed(entries) if e.get("status") == SUCCESS and e.get("kind") == s
                          and e.get("type", "build") == "build"), None) for s in STAGES}
         view = View(facts=[("Product", recipe.product),
                            ("Repositories", ", ".join(f"{s.repository} {s.line}" for s in recipe.sources) or "none"),
                            ("Machines", ", ".join(recipe.machines) or "none"),
                            *((f"Last {s}", f"{e['version']}, {e['finished'].replace('T', ' ')}" if e else "never")
-                             for s, e in last.items())],
+                             for s, e in last.items()),
+                           ("A run takes", "; ".join(f"{s}: {recipes.forecast(recipe, s, expect)}" for s in STAGES))],
                     chart=recipeops.Recipes.chart(recipe))
         view.tables.append(("Runs", ["Version", "Stage", "How it ended", "When", "Files", "Job"], [
             [str(e.get("version") or ""), str(e.get("kind") or ""),
@@ -334,6 +337,9 @@ class RecipeType(ObjectType):
              str(e.get("started") or "").replace("T", " "),
              ", ".join(p.rsplit("/", 1)[-1] for p in e.get("published") or []), str(e.get("job") or "")]
             for e in reversed(entries[-SHOWN:])]))
+        if ended:
+            view.tables.append(("Times", *recipetimes.table(flows.order(recipe.graph), ended[-SHOWN:], runs[-SHOWN:],
+                                                            expect)))
         return view
 
     def delete_note(self, recipe: Recipe) -> str:

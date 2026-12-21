@@ -44,7 +44,7 @@
 {# a flow's approval blocks waiting for an answer (flows.py): the question,
    until when, and the two buttons #}
 <div id="approvals"></div>
-{% if job.kind in ("flow", "recipe") %}{% include "_flow_chart.html" %}<div id="flow-chart"></div>{% endif %}
+{% if job.kind in ("flow", "recipe") %}{% include "_flow_chart.html" %}<div id="flow-chart"></div><p class="muted" id="flow-left" hidden style="margin: 0 0 14px"></p>{% endif %}
 {# the steps of a job that has them (result.progress: a copy from a link, a backup for
    a puller, a build of a recipe), with the bytes of a transfer, and for a step
    that expects its time (a build: from the history) its share of it and the
@@ -141,10 +141,22 @@
     showApprovals(data.result && data.result.blocks);
     if (data.result && data.result.chart && typeof OmniaFlowChart !== "undefined")
       OmniaFlowChart.draw(document.getElementById("flow-chart"), {...data.result.chart, job: "{{ job.id }}"}, data.result.blocks);
+    showLeft(data.result, data.status);
     const done = ["success", "failed", "interrupted", "stopped"].includes(data.status);
     const stop = document.getElementById("stop-form");
     if (stop && done) stop.hidden = true;
     if (!done) setTimeout(poll, 1500);
+  }
+  // how long the blocks still take, when the runs before say it
+  function showLeft(result, status) {
+    const box = document.getElementById("flow-left");
+    if (!box) return;
+    const left = status === "running" && result && result.chart ? OmniaFlowChart.left(result.chart, result.blocks) : null;
+    box.hidden = !left;
+    if (!left) return;
+    const end = new Date(Date.now() + left.seconds * 1000);
+    box.textContent = `About ${OmniaFlowChart.clock(left.seconds)} left, at about ${end.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}`
+      + (left.unknown.length ? `, without ${left.unknown.join(", ")}` : "") + " (from the last successful runs: an order of magnitude)";
   }
   // a flow's blocks that wait for an admin's answer
   function showApprovals(blocks) {

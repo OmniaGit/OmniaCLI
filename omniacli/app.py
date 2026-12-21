@@ -1811,6 +1811,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if isinstance(progress, dict) and progress.get("since"):
             # how long the running step has run, by this machine's clock
             progress["elapsed"] = max(0.0, time.time() - progress["since"])
+        blocks = (data.get("result") or {}).get("blocks")
+        for block in blocks.values() if isinstance(blocks, dict) else ():
+            if block.get("since"):
+                block["elapsed"] = max(0.0, time.time() - block["since"])
         data["lines"] = job.lines[since:]
         data["next"] = len(job.lines)
         return JSONResponse(data)
@@ -5079,6 +5083,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         job.log(f"--- {vm.name} sees the build's folder on {settings.builds_letter}:")
         try:
             await run_in_machine(job, vm, vm_type, cmd, ["/c", "dir", "/b", where["sources"]], 120)
+        except virtualmachines.StartFailed:
+            # the machine itself cannot be used: its reason, not the folder's
+            raise
         except JobFailed:
             raise JobFailed(f"{vm.name} does not see {where['sources']}: the builds' folder reaches a machine "
                             f"when OmniaCLI starts it (shut {vm.name} down, then run the build again)") from None
