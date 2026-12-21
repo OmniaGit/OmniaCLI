@@ -86,6 +86,7 @@ window.OmniaLoading = window.OmniaLoading || (function () {
   --cat-2: #eb6834; --cat-3: #1baf7a; --cat-4: #eda100; --cat-5: #e87ba4;
   --cat-6: #008300; --cat-7: #6250d6; --cat-8: #e34948;
   --start: #15803D; --stop: #DC2626; --restart: #1D4ED8; --light-green: #16A34A; --purple: #7E22CE;
+  --button: #161616; --on-button: #FFFFFF;
   --r: 0; --r-lg: 0;
   --font: "Helvetica Neue", Helvetica, Arial, "Nimbus Sans", "Liberation Sans", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
@@ -100,6 +101,7 @@ window.OmniaLoading = window.OmniaLoading || (function () {
     --cat-2: #d95926; --cat-3: #199e70; --cat-4: #c98500; --cat-5: #d55181;
     --cat-6: #008300; --cat-7: #9085e9; --cat-8: #e66767;
     --start: var(--ok); --stop: var(--err); --restart: #6d9bff; --light-green: #86efac; --purple: #c084fc;
+    --button: #6d9bff; --on-button: #0b0e14;
     --r: 6px; --r-lg: 8px; --font: system-ui, -apple-system, "Segoe UI", sans-serif;
     --mono: ui-monospace, "DejaVu Sans Mono", monospace; --head-bg: var(--panel);
   color-scheme: dark;
@@ -113,6 +115,7 @@ window.OmniaLoading = window.OmniaLoading || (function () {
     --cat-2: #d95926; --cat-3: #199e70; --cat-4: #c98500; --cat-5: #d55181;
     --cat-6: #008300; --cat-7: #9085e9; --cat-8: #e66767;
     --start: var(--ok); --stop: var(--err); --restart: #6d9bff; --light-green: #86efac; --purple: #c084fc;
+    --button: #6d9bff; --on-button: #0b0e14;
     --r: 6px; --r-lg: 8px; --font: system-ui, -apple-system, "Segoe UI", sans-serif;
     --mono: ui-monospace, "DejaVu Sans Mono", monospace; --head-bg: var(--panel);
     color-scheme: dark;
@@ -214,10 +217,20 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .actions form { margin: 0; }
 button, .button { font: inherit; padding: 5px 12px; border-radius: var(--r); cursor: pointer;
-  border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  --tone: var(--button); border: 1px solid color-mix(in srgb, var(--tone) 45%, var(--panel));
+  background: color-mix(in srgb, var(--tone) 13%, var(--panel)); color: color-mix(in srgb, var(--tone) 30%, var(--text));
   text-decoration: none; display: inline-block; }
-button:hover, .button:hover { border-color: var(--accent); color: var(--accent); }
-button.danger { border-color: var(--err); color: var(--err); }
+button:hover:not(:disabled), .button:hover { border-color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 26%, var(--panel)); }
+/* a colour of its own (--tone), and its words in it */
+button.danger, button.btn-start, button.btn-stop, button.btn-restart, button.btn-test, .button.btn-edit,
+.button.btn-clone { color: var(--tone); }
+button.danger { --tone: var(--err); }
+/* what a dialog is for, and .primary: filled */
+dialog button[type="submit"]:not(.danger), button.primary, .button.primary { background: var(--tone);
+  border-color: var(--tone); color: var(--on-button); font-weight: 600; }
+dialog button[type="submit"]:not(.danger):hover:not(:disabled), button.primary:hover:not(:disabled), .button.primary:hover {
+  background: color-mix(in srgb, var(--tone) 85%, var(--text)); }
 button:disabled { opacity: .5; cursor: not-allowed; }
 .status { font-weight: 600; }
 .status.success { color: var(--ok); } .status.failed, .status.interrupted, .status.stopped, .error { color: var(--err); }
@@ -395,18 +408,16 @@ button .icon, a.button .icon { margin-right: 6px; vertical-align: -2px; }
 .action-groups { align-items: center; gap: 8px 0; margin-left: -13px; }
 .action-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
   padding: 0 12px; border-left: 1px solid var(--border); }
-button.btn-start { border-color: var(--start); color: var(--start); }
-button.btn-stop { border-color: var(--stop); color: var(--stop); }
-button.btn-restart { border-color: var(--restart); color: var(--restart); }
+button.btn-start { --tone: var(--start); } button.btn-stop { --tone: var(--stop); }
+button.btn-restart { --tone: var(--restart); }
 button.btn-start:hover:not(:disabled) { background: var(--start); color: var(--panel); }
 button.btn-stop:hover:not(:disabled) { background: var(--stop); color: var(--panel); }
 button.btn-restart:hover:not(:disabled) { background: var(--restart); color: var(--panel); }
 /* the Servers page: Test & activate filled green, Test light green, Edit blue, Clone purple */
 button.btn-activate { background: var(--start); border-color: var(--start); color: #fff; }
 button.btn-activate:hover:not(:disabled) { background: var(--panel); color: var(--start); border-color: var(--start); }
-button.btn-test { border-color: var(--light-green); color: var(--light-green); }
-.button.btn-edit { border-color: var(--restart); color: var(--restart); }
-.button.btn-clone { border-color: var(--purple); color: var(--purple); }
+button.btn-test { --tone: var(--light-green); }
+.button.btn-edit { --tone: var(--restart); } .button.btn-clone { --tone: var(--purple); }
 button.btn-test:hover:not(:disabled) { background: var(--light-green); color: var(--panel); }
 .button.btn-edit:hover { background: var(--restart); color: var(--panel); }
 .button.btn-clone:hover { background: var(--purple); color: var(--panel); }
@@ -461,7 +472,7 @@ a.disk-compact { color: inherit; text-decoration: none; } a.disk-compact:hover .
 .view-buttons .icon { margin-right: 5px; }
 .view-buttons .view-production .icon { color: var(--prod); } .view-buttons .view-test .icon { color: var(--test); }
 .link-off, .link-off:hover { opacity: .5; cursor: not-allowed; }
-.button.link-off:hover { border-color: var(--border); color: var(--text); }
+.button.link-off:hover { border-color: color-mix(in srgb, var(--tone) 45%, var(--panel)); }
 .config-main td { border-bottom: 0; padding-bottom: 2px; }
 .config-actions td { padding-top: 4px; padding-bottom: 12px; }
 .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--border); }

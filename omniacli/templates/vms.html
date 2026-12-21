@@ -42,7 +42,7 @@ leaves the VM as it is.</p>
         {% if links and not m.error and m.type in ("vbox_linux", "vbox_windows") %}{% set v = (vms | selectattr("name", "equalto", m.settings.vm) | list + vms | selectattr("uuid", "equalto", m.settings.vm) | list) | first %}
         <button type="button" data-copy data-memory="{{ v.memory_mb if v else '' }}" data-cpus="{{ v.cpus if v else '' }}" title="Copy the VM to a linked OmniaCLI: it must be stopped, and it stays here too">Copy to…</button>{% endif %}
         <button type="button" data-edit>Change</button>
-        <button type="button" data-delete title="Take it off OmniaCLI's list: the VM itself is not touched">Remove</button>
+        <button type="button" class="danger" data-delete title="Take it off OmniaCLI's list: the VM itself is not touched">Remove</button>
       </div><span class="result muted"></span></td>
     </tr>
     {% else %}
