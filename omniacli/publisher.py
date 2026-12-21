@@ -40,11 +40,12 @@ from typing import Awaitable, Callable, Optional
 import httpx
 
 from . import disks as _disks
-from . import ops
+from . import ops, serverops
 from .config import PUBLISHED_COMMANDS, Instance, Publication, Settings
 from .jobs import Job, JobFailed, JobManager
 from .linkcopy import _said
 from .links import LinkClients, describe_error, link_headers
+from .plugin_api import ActionRefused
 from .pullcrypto import (
     COMMAND,
     REPORT,
@@ -335,9 +336,6 @@ class _Run:
         if not rule.in_window(now.time()):
             raise _Refused(f"{cmd.action} is taken {rule.window_label()} only, it is {now:%H:%M} on "
                            f"{instance.key}: schedule it in its hours")
-        if cmd.action in ("start", "stop") and instance.restart.type not in ("systemd", "compose", "process"):
-            raise _Refused(f"{cmd.action} is for a systemd service, a compose project or an instance "
-                           "OmniaCLI starts itself")
         jobs = self.p.jobs
         if cmd.action == "backup":
             try:
@@ -346,9 +344,11 @@ class _Run:
                 raise _Refused(str(exc)) from None
             return jobs.submit(f"Backup {instance.key} for puller {pub.puller}", [instance.key], source,
                                lambda job: self.backup(job, pub, instance, options))
-        action = {"start": ops.start, "stop": ops.stop, "restart": ops.restart}[cmd.action]
-        return jobs.submit(f"{cmd.action.capitalize()} {instance.key}", [instance.key], source,
-                           lambda job: action(job, instance))
+        make = {"start": serverops.start, "stop": serverops.stop, "restart": serverops.restart}[cmd.action]
+        try:
+            return make(instance).start(jobs, source)
+        except ActionRefused as exc:
+            raise _Refused(str(exc)) from None
 
     async def backup(self, job: Job, pub: Publication, instance: Instance, options: dict) -> None:
         """A backup, encrypted with the puller's key (if any), uploaded to the relay."""

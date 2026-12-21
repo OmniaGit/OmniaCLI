@@ -14,7 +14,8 @@ from typing import Any
 from ..fields import field_value
 from ..jobs import SUCCESS, Job, JobFailed, JobManager
 from . import registry, store
-from .api import (ON_PART, OUTCOME, OUTCOME_KEY, Action, ActionRefused, ConfigError, Context, Found, ObjectType, Port,
+from .api import (ON_PART, OUTCOME, OUTCOME_KEY, Action, ActionRefused, ConfigError, Context, Found, ListedType,
+                  ObjectType, Port,
                   Simulation, View)
 
 KIND = "object"  # of its jobs (jobs.KINDS)
@@ -54,7 +55,16 @@ class Engine:
         return self.folder / f"{kind.name}.yaml"
 
     def records(self, kind: ObjectType) -> dict[str, store.Record]:
+        if isinstance(kind, ListedType):
+            return {name: store.Record(name, found.workspace, found.label, found.value, {}, found.error)
+                    for name, found in kind.listed(self.context(kind)).items()}
         return store.load(self.file(kind), kind)
+
+    @staticmethod
+    def _kept_here(kind: ObjectType) -> None:
+        if isinstance(kind, ListedType):
+            raise Refused(f"A {kind.label.lower()} is made, changed and deleted on its own page"
+                          + (f": {kind.page()}" if kind.page() else ""))
 
     def record(self, kind: ObjectType, name: str) -> store.Record:
         found = self.records(kind).get(name)
@@ -69,13 +79,14 @@ class Engine:
         # only a person signs: a token or a link has no email of its own
         name = user.name if user is not None and user.kind == "user" else ""
         return Context({n: self.services[n] for n in kind.needs}, folder, name,
-                       self.email_of(name) if name else "", part)
+                       self.email_of(name) if name else "", part, user)
 
     async def _others(self, kind: ObjectType, records: dict, name: str) -> dict:
         return {n: r.value for n, r in records.items() if n != name and not r.error}
 
     async def save(self, kind: ObjectType, original: str, name: str, data: dict) -> store.Record:
         """A new object, or one changed (original: its name before)."""
+        self._kept_here(kind)
         async with self._saving:
             records = self.records(kind)
             if original and original not in records:
@@ -94,6 +105,7 @@ class Engine:
             return record
 
     async def delete(self, kind: ObjectType, name: str) -> None:
+        self._kept_here(kind)
         async with self._saving:
             records = self.records(kind)
             record = records.get(name)
@@ -152,10 +164,22 @@ class Engine:
         """What a job on the object holds."""
         return f"object/{kind.name}/{name}"
 
-    def action(self, kind: ObjectType, action_id: str) -> Action:
-        found = next((a for a in kind.actions() if a.id == action_id), None)
+    def actions(self, kind: ObjectType, record: store.Record, on: str, user=None, part: str = "") -> list[Action]:
+        """What the object, or a part of it, can be asked."""
+        ctx = self.context(kind, user, part)
+        return [a for a in [*kind.actions(), *kind.own_actions(ctx, record.value)]
+                if a.on == on and (a.applies is None or a.applies(ctx, record.value))]
+
+    def action(self, kind: ObjectType, record: store.Record, action_id: str, part: str = "") -> Action:
+        ctx = self.context(kind, None, part)
+        found = next((a for a in [*kind.actions(), *kind.own_actions(ctx, record.value)] if a.id == action_id), None)
         if found is None:
             raise NotFound(f"A {kind.label.lower()} has no action {action_id}")
+        if (found.on == ON_PART) != bool(part):
+            raise Refused(f"{found.label} is for a part of the {kind.label.lower()}" if found.on == ON_PART
+                          else f"{found.label} is for the whole {kind.label.lower()}")
+        if found.applies is not None and not found.applies(ctx, record.value):
+            raise NotFound(f"{record.name} has no action {action_id}" + (f" on {part}" if part else ""))
         return found
 
     async def params(self, kind: ObjectType, record: store.Record, action: Action, user, part: str = "") -> list:
@@ -172,9 +196,6 @@ class Engine:
         """The context and the checked values of an action the user may run."""
         if not user.can(action.role):
             raise Forbidden(f"The {action.role} role is required")
-        if (action.on == ON_PART) != bool(part):
-            raise Refused(f"{action.label} is for a part of the {kind.label.lower()}" if action.on == ON_PART
-                          else f"{action.label} is for the whole {kind.label.lower()}")
         ctx = self.context(kind, user, part)
         values = {f.key: field_value(f, raw.get(f.key))
                   for f in await self.params(kind, record, action, user, part)}
@@ -205,23 +226,29 @@ class Engine:
         """The action as a job: job.result has the object, the action and
         the outputs."""
         ctx, values = await self._ready(kind, record, action, user, part, raw or {})
+        source = source or f"manual: {user}"
+
+        def wrap(what):
+            """what(job) with the object and what it gives in the job's result."""
+            async def run(job: Job) -> None:
+                job.result = {"object": {"type": kind.name, "name": record.name, "action": action.id,
+                                         **({"part": part} if part else {})}, "outputs": {}}
+                given = await what(job) or {}
+                missing = [p.key for p in action.outputs if p.key not in given]
+                if missing:
+                    raise JobFailed(f"{action.label} gave no {', '.join(missing)}")
+                job.result["outputs"] = {**{p.key: given[p.key] for p in action.outputs}, OUTCOME_KEY: SUCCESS}
+                for port in action.outputs:
+                    job.log(f"--- {port.label or port.key}: {given[port.key]}")
+            return run
+
+        if action.submit is not None:
+            return await action.submit(ctx, record.value, values, source, wrap)
         keys = [self.key(kind, record.name)] if action.alone else []
         if action.locks is not None:
             keys += await action.locks(ctx, record.value, values)
-
-        async def run(job: Job) -> None:
-            job.result = {"object": {"type": kind.name, "name": record.name, "action": action.id,
-                                     **({"part": part} if part else {})}, "outputs": {}}
-            given = await action.run(ctx, job, record.value, values) or {}
-            missing = [p.key for p in action.outputs if p.key not in given]
-            if missing:
-                raise JobFailed(f"{action.label} gave no {', '.join(missing)}")
-            job.result["outputs"] = {**{p.key: given[p.key] for p in action.outputs}, OUTCOME_KEY: SUCCESS}
-            for port in action.outputs:
-                job.log(f"--- {port.label or port.key}: {given[port.key]}")
-
-        return self.jobs.submit(f"{record.name}: {action.label}", list(dict.fromkeys(keys)),
-                                source or f"manual: {user}", run, kind=KIND)
+        return self.jobs.submit(f"{record.name}: {action.label}", list(dict.fromkeys(keys)), source,
+                                wrap(lambda job: action.run(ctx, job, record.value, values)), kind=KIND)
 
     @staticmethod
     def outputs(action: Action) -> list[Port]:

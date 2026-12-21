@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from ... import buildsources, ops
 from ...ops import capture, child_env
+from ...serverops import folder_key
 from ..api import ActionRefused, Context, Field, Job, JobFailed, Part, Simulation
 from ..services import WorkingCopy
 
@@ -138,7 +139,7 @@ async def describe(repo, copy: WorkingCopy, part: Part) -> None:
 
 async def locks(ctx: Context, repo, values: dict) -> list[str]:
     copy = await _one(ctx, repo)
-    return [f"folder/{copy.path}", *(u.key for u in copy.used)]
+    return [folder_key(copy.path), *(u.key for u in copy.used)]
 
 
 async def _on_branch(copy: WorkingCopy) -> State:

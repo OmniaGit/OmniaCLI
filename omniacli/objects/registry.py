@@ -11,7 +11,8 @@ from .. import plugins
 from .api import ENTRY_POINT_GROUP, contract_problems, parts_problems
 from .services import NAMES
 
-BUILTIN = ("omniacli.objects.repository:RepositoryType",)
+BUILTIN = ("omniacli.objects.repository:RepositoryType", "omniacli.objects.server:ServerType",
+           "omniacli.objects.machine:MachineType")
 
 
 def _parts_problems(kind) -> list[str]:

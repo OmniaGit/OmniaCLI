@@ -33,13 +33,14 @@
   <h3 class="mono" style="margin-top: 0">{{ part.title }}</h3>
   {{ facts(part.facts) }}
   {{ notes(part.notes) }}
-  {{ buttons(part_buttons, part.key) }}
+  {{ buttons(part_buttons[part.key], part.key) }}
 </div>
 {% else %}<p class="muted">None.</p>{% endfor %}
 {% endif %}
 <h2 class="section-title">Used in</h2>
 <div class="panel">{% for user in users %}<div>{{ user }}</div>{% else %}<span class="muted">Nothing uses it.</span>{% endfor %}</div>
-{% if is_admin %}<div class="actions">
+{% if page %}<div class="actions"><a class="button" href="{{ prefix }}{{ page }}">Its page</a></div>{% endif %}
+{% if is_admin and not listed %}<div class="actions">
   <button type="button" id="object-change">Change…</button>
   <button type="button" class="danger" id="object-delete" {% if users %}disabled title="It is in use: it is not deleted"{% endif %}>Delete</button>
 </div>{% endif %}
@@ -59,7 +60,8 @@
   </form>
 </dialog>
 {% include "_checklist.html" %}
-{% include "_object_form.html" %}
+{% include "_object_post.html" %}
+{% if not listed %}{% include "_object_form.html" %}{% endif %}
 <script>
 (function () {
   const page = {{ (prefix ~ "/objects/" ~ kind.name ~ "/" ~ (record.name | urlencode)) | tojson }};

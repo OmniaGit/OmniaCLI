@@ -4,19 +4,23 @@
 name: a type never reaches into OmniaCLI by itself.
 
 git: GitService: the clones, the credentials, the working copies of the
-servers, the repositories the recipes and the flows name."""
+servers, the repositories the recipes and the flows name.
+servers: ServerService: the servers, and what is done to them (serverops).
+machines: MachineService: the virtual machines, and their jobs."""
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Awaitable, Callable
 
 from .. import buildsources, builds, flows, gitcredentials
 from ..config import ConfigError, Repository
 from ..ops import capture
+from ..jobs import JobManager
 
-NAMES = ("git",)
+NAMES = ("git", "servers", "machines")
 
 
 @dataclass
@@ -135,3 +139,54 @@ class GitService:
             for block in flow.repository_blocks().values():
                 out.append(Declared(f"flow {name}", block.url))
         return out
+
+
+@dataclass
+class ServerService:
+    """The servers of this OmniaCLI, live, and what serverops needs."""
+
+    settings: Any
+    jobs: JobManager
+    # LinkClients, Consumers
+    links: Any
+    consumers: Any
+    # state(instance): running, stopped or unknown (async)
+    state: Callable[[Any], Awaitable[str]]
+
+    def sharing(self, instance, only: set[str] | None = None) -> dict[tuple[str, ...], list[Path]]:
+        """{the other servers, live or not: the folders of the instance's
+        repositories (only: those of these names) that are their code too}."""
+        mine = {r.path for r in instance.repositories if only is None or r.name in only}
+        users: dict[Path, set[str]] = {}
+        for server in self.settings.servers.values():
+            for other in server.instances.values():
+                if other.key != instance.key:
+                    for path in {r.path for r in other.repositories} & mine:
+                        users.setdefault(path, set()).add(other.key)
+        out: dict[tuple[str, ...], list[Path]] = {}
+        for path in sorted(users):
+            out.setdefault(tuple(sorted(users[path])), []).append(path)
+        return out
+
+
+@dataclass
+class MachineService:
+    """The virtual machines and their jobs, as the application runs them
+    (app.py): one job at a time on a machine, the builds that hold one, its
+    backup, its shut down when idle."""
+
+    # all() -> {name: VirtualMachine}; HTTPException when they cannot be read
+    all: Callable[[], dict]
+    # row(vm): the machine as its row shows it, its state read now (async)
+    row: Callable[[Any], Awaitable[dict]]
+    # job(name, what, source, payload, user, wrap=...) -> Job (async)
+    job: Callable[..., Awaitable[Any]]
+    # would(name, what, payload, user) -> [(level, text)]: what job would do (async)
+    would: Callable[..., Awaitable[list]]
+    # copy(name, payload, user, source, wrap) -> Job; copy_would(...) -> [(level, text)] (async)
+    copy: Callable[..., Awaitable[Any]]
+    copy_would: Callable[..., Awaitable[list]]
+    # the names of the linked OmniaCLIs
+    links: Callable[[], list[str]]
+    # who uses the machine, in words
+    used_by: Callable[[str], list[str]]

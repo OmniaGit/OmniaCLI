@@ -9,16 +9,17 @@ import dataclasses
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
-from .api import ON_PART, ActionRefused, ConfigError, JobFailed, Table
+from .api import ON_OBJECT, ON_PART, ActionRefused, ConfigError, JobFailed, ListedType, Table
 from .engine import Engine, Forbidden, NotFound, Refused
 
 
-def _dialogs(engine: Engine, kind, on: str, user) -> list[dict]:
+def _dialogs(engine: Engine, kind, record, user, part: str = "") -> list[dict]:
     """The buttons of the actions the caller may run, on the object or on a part."""
     if user.kind == "token":
         return []
     return [{"id": a.id, "label": a.label, "tooltip": a.tooltip}
-            for a in kind.actions() if a.button and a.on == on and user.can(a.role)]
+            for a in engine.actions(kind, record, ON_PART if part else ON_OBJECT, user, part)
+            if a.button and user.can(a.role)]
 
 
 def _form(kind) -> list[dict]:
@@ -82,8 +83,13 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
             except (ConfigError, JobFailed) as exc:
                 error = str(exc)
         return templates.TemplateResponse(request, "objects.html", {
-            "kind": kind, "rows": rows, "error": error, "form": _form(kind), "file": engine.file(kind),
+            "kind": kind, "rows": rows, "error": error, "form": _form(kind),
+            "file": "" if isinstance(kind, ListedType) else engine.file(kind), "page": page_of(kind),
             "looked": found, "proposed": [dataclasses.asdict(f) for f in proposed], "not_proposed": notes})
+
+    def page_of(kind, name: str = "") -> str:
+        """Where a listed type's objects are changed; "" for those kept here."""
+        return kind.page(name) if isinstance(kind, ListedType) else ""
 
     def config_text(record) -> str:
         return " ".join(str(x) for x in (record.name, record.label, record.data))
@@ -101,8 +107,10 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
                    and (j.result or {}).get("object", {}).get("type") == type]
         return templates.TemplateResponse(request, "object.html", {
             "kind": kind, "record": record, "view": view, "users": users, "running": running, "form": _form(kind),
-            "data": form_data(record), "own_buttons": _dialogs(engine, kind, "object", me),
-            "part_buttons": _dialogs(engine, kind, ON_PART, me)})
+            "data": form_data(record), "own_buttons": _dialogs(engine, kind, record, me),
+            "page": page_of(kind, name) if isinstance(kind, ListedType) and me.can(kind.page_role) else "",
+            "listed": isinstance(kind, ListedType),
+            "part_buttons": {p.key: _dialogs(engine, kind, record, me, p.key) for p in view.parts}})
 
     @app.get("/objects/{type}/{name}/{action}/fields")
     async def object_action_fields(request: Request, type: str, name: str, action: str, part: str = "",
@@ -112,7 +120,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         record = record_of(kind, name)
 
         async def fields():
-            asked = engine.action(kind, action)
+            asked = engine.action(kind, record, action, part)
             if not me.can(asked.role):
                 raise Forbidden(f"The {asked.role} role is required")
             return templates.TemplateResponse(request, "_object_fields.html", {
@@ -183,7 +191,8 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         part, values = values_of(payload)
 
         async def simulate():
-            done = await engine.simulate(kind, record_of(kind, name), engine.action(kind, action), me, part, values)
+            record = record_of(kind, name)
+            done = await engine.simulate(kind, record, engine.action(kind, record, action, part), me, part, values)
             return {"possible": done.possible, "lines": [{"level": lv, "text": t} for lv, t in done.lines],
                     "outputs": done.outputs}
         return await told(simulate())
@@ -197,6 +206,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         async def run():
             if me.kind == "token":
                 raise Forbidden("A token only reads")
-            job = await engine.start(kind, record_of(kind, name), engine.action(kind, action), me, part, values)
+            record = record_of(kind, name)
+            job = await engine.start(kind, record, engine.action(kind, record, action, part), me, part, values)
             return {"job": job.id}
         return await told(run())

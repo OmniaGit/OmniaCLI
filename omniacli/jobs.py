@@ -60,6 +60,9 @@ class Job:
     # the virtual machines it ran on or used (a build: the one that built,
     # those that installed)
     machines: list[str] = field(default_factory=list)
+    # what it holds besides instances while it runs (a folder it changes):
+    # not shown, not kept in its file
+    holds: list[str] = field(default_factory=list)
 
     def log(self, text: str) -> None:
         stamp = datetime.datetime.now().strftime("%H:%M:%S")
@@ -162,6 +165,7 @@ class JobManager:
         path = self.jobs_dir / f"{job.id}.json"
         tmp = path.with_suffix(".tmp")
         data = asdict(job)
+        del data["holds"]
         for key in ("workspace", "kind", "machines"):
             if not data[key]:
                 # the file as before: an older OmniaCLI still reads it
@@ -194,6 +198,7 @@ class JobManager:
         workspace: str = "",
         kind: str = "",
         machines: list[str] | None = None,
+        holds: list[str] | None = None,
     ) -> Job:
         job = Job(
             id=datetime.datetime.now().strftime("%Y%m%d-%H%M%S-")
@@ -204,6 +209,7 @@ class JobManager:
             workspace=workspace,
             kind=kind,
             machines=list(dict.fromkeys(machines or [])),
+            holds=list(holds or []),
         )
         self.jobs[job.id] = job
         while len(self.jobs) > self.keep:
@@ -240,9 +246,12 @@ class JobManager:
         return job
 
     async def _run(self, job: Job, action: Callable[[Job], Awaitable[None]]) -> None:
-        locks = [self.lock(key) for key in job.instances]  # sorted: no deadlock
+        # sorted, each once: no deadlock
+        locks = [self.lock(key) for key in sorted({*job.instances, *job.holds})]
         if any(lock.locked() for lock in locks):
-            job.log("Waiting for another job on the same instance to finish")
+            job.log("Waiting for another job on the same instance to finish" if any(
+                self.is_busy(key) for key in job.instances) else
+                "Waiting for another job on the same folder to finish")
         held = []
         try:
             for lock in locks:

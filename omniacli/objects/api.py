@@ -39,7 +39,7 @@ from ..jobs import Job, JobFailed
 from ..plugin_api import FIELD_KINDS, ActionRefused, Field
 
 __all__ = ["OBJECT_API", "Action", "ActionRefused", "ConfigError", "Context", "Field", "Found", "Job", "JobFailed",
-           "ObjectType", "Part", "Port", "Simulation", "Table", "View"]
+           "Listed", "ListedType", "ObjectType", "Part", "Port", "Simulation", "Table", "View"]
 
 # the version of this contract: a type declares the one it was written for
 OBJECT_API = 1
@@ -141,6 +141,17 @@ class Found:
 
 
 @dataclass
+class Listed:
+    """An object kept elsewhere (ListedType)."""
+
+    value: Any
+    label: str = ""
+    workspace: str = "main"
+    # why its actions cannot be used now
+    error: str = ""
+
+
+@dataclass
 class Context:
     """What an action, a simulation or a page works with."""
 
@@ -152,6 +163,9 @@ class Context:
     user: str = ""
     email: str = ""
     part: str = ""
+    # who asks, whoever it is (auth.Principal: a user, a link, a token);
+    # None when OmniaCLI looks by itself
+    caller: Any = None
 
     @property
     def author(self) -> tuple[str, str]:
@@ -163,11 +177,16 @@ class Context:
 class Action:
     """run(ctx, job, obj, values) -> dict: its outputs, by key; a failure is
     JobFailed. simulate(ctx, obj, values) -> Simulation: changes nothing.
-    values: its params, checked; ctx.part: the part it acts on (on=ON_PART)."""
+    values: its params, checked; ctx.part: the part it acts on (on=ON_PART).
+
+    submit(ctx, obj, values, source, wrap) -> Job (async), in place of run:
+    the action starts its own job, with its title and its locks, running
+    wrap(what) where what(job) is what run would do. ActionRefused when it
+    cannot be asked now."""
 
     id: str
     label: str
-    run: Callable
+    run: Callable | None
     simulate: Callable
     # the lowest role that may run it; role_for(ctx, obj, values) -> role
     # (async) may ask for a higher one, for what it is asked to do
@@ -183,6 +202,10 @@ class Action:
     # may run beside another
     locks: Callable | None = None
     alone: bool = True
+    submit: Callable | None = None
+    # applies(ctx, obj) -> bool: whether this object, or ctx.part of it, has
+    # the action; None: always
+    applies: Callable | None = None
     # it makes something with an author: who runs it is a user with an email
     signed: bool = False
     # False: a flow's only, no button on the page
@@ -221,6 +244,11 @@ class ObjectType(ABC):
         return View()
 
     def actions(self) -> list[Action]:
+        """The actions every object of the type has."""
+        return []
+
+    def own_actions(self, ctx: Context, obj: Any) -> list[Action]:
+        """More actions, of this object only (those its own plugin gives)."""
         return []
 
     async def used_by(self, ctx: Context, obj: Any) -> list[str]:
@@ -243,6 +271,31 @@ class ObjectType(ABC):
     def self_test(self) -> list[str]:
         """What keeps it from working here; empty when nothing does."""
         return []
+
+
+class ListedType(ObjectType):
+    """A type whose objects are kept elsewhere: listed reads them where they
+    are, and they are made, changed and deleted there (page), not here."""
+
+    # who may open page(name)
+    page_role: str = "admin"
+
+    def fields(self) -> list:
+        return []
+
+    def parse(self, name: str, data: dict) -> Any:
+        raise ConfigError(f"{name}: a {self.label.lower()} is made on its own page")
+
+    def to_dict(self, obj: Any) -> dict:
+        return {}
+
+    @abstractmethod
+    def listed(self, ctx: Context) -> dict[str, Listed]:
+        """{name: Listed}; ConfigError when they cannot be read."""
+
+    def page(self, name: str = "") -> str:
+        """The path of the page where it is changed; no name: of all of them."""
+        return ""
 
 
 _ASYNC = ("describe", "used_by", "conflict", "found")
@@ -302,8 +355,11 @@ def parts_problems(kind: ObjectType) -> list[str]:
         if not _ID.fullmatch(a.id) or a.id in ids:
             problems.append(f"action id {a.id!r} is not unique lower case letters, digits, _ and -")
         ids.add(a.id)
-        for what in ("run", "simulate"):
-            if not inspect.iscoroutinefunction(getattr(a, what)):
+        if (a.run is None) == (a.submit is None):
+            problems.append(f"{where}: it has one of run and submit")
+        for what in ("run", "simulate", "submit"):
+            given = getattr(a, what)
+            if (given is not None or what == "simulate") and not inspect.iscoroutinefunction(given):
                 problems.append(f"{where}: {what} must be async def")
         if a.role not in ACCESS_ROLES:
             problems.append(f"{where}: role {a.role!r} is not one of {', '.join(ACCESS_ROLES)}")

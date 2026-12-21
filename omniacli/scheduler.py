@@ -8,7 +8,7 @@ import asyncio
 import datetime
 import logging
 
-from . import ops
+from . import ops, serverops
 from .config import Instance, Settings
 from .jobs import JobFailed, JobManager
 
@@ -81,10 +81,6 @@ class AutoUpdater:
             self._set(instance, "up to date")
             return
         summary = ", ".join(f"{name} +{count}" for name, count in pending.items())
-        job = self.jobs.submit(
-            f"Auto update {instance.key} ({summary})",
-            [instance.key],
-            "auto",
-            lambda job: ops.pull_restart(job, instance, only_if_changed=True),
-        )
+        job = serverops.pull_restart(instance, only_if_changed=True,
+                                     title=f"Auto update {instance.key} ({summary})").start(self.jobs, "auto")
         self._set(instance, f"new commits ({summary}): started job {job.id}")

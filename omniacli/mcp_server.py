@@ -22,7 +22,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from . import ops, plugins
+from . import ops, plugins, serverops
 from .accesslog import AccessLog
 from .auth import ROLES as ACCESS_ROLES
 from .auth import Authenticator
@@ -32,6 +32,7 @@ from .linkread import LinkReader, LinkReadError, filter_job_rows
 from .links import LinkClients
 from .logtail import last_lines
 from .metrics import Sampler
+from .plugin_api import ActionRefused
 from .scheduler import AutoUpdater
 from .virtualmachines import MachineRefused
 
@@ -362,8 +363,7 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
         the job; follow it with get_job otherwise."""
         need(ctx, "update_test")
         inst = instance(server_name, "test")
-        job = jobs.submit(f"Git pull and restart {inst.key}", [inst.key], f"mcp: {caller(ctx)}",
-                          lambda job: ops.pull_restart(job, inst))
+        job = serverops.pull_restart(inst).start(jobs, f"mcp: {caller(ctx)}")
         await _wait(job, wait_seconds)
         return _job_dict(job, tail=50)
 
@@ -392,13 +392,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     async def backup_job(inst: Instance, ctx: Context, wait_seconds: int, options: dict | None) -> dict:
         chosen = backup_options(inst, options)
 
-        async def action(job):
-            dest = await ops.backup(job, inst, settings.backup_dir, chosen)
-            job.result = {"file": dest.name, "size": dest.stat().st_size,
-                          "download": f"/backups/{inst.server}/{inst.role}/{dest.name}"}
-        flags = [k for k, v in chosen.items() if v is True]
-        job = jobs.submit(f"Backup {inst.key}" + (f" ({', '.join(flags)})" if flags else ""), [inst.key],
-                          f"mcp: {caller(ctx)}", action)
+        try:
+            job = serverops.backup(settings, inst, chosen).start(jobs, f"mcp: {caller(ctx)}")
+        except ActionRefused as exc:
+            raise ToolError(str(exc)) from None
         await _wait(job, wait_seconds)
         return _job_dict(job, tail=20)
 

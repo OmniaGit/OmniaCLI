@@ -16,13 +16,6 @@
   </form>
 </dialog>
 <script>
-const omniaPost = async (url, body) => {
-  const resp = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
-                                 body: JSON.stringify(body || {})}).catch(() => null);
-  const data = resp ? await resp.json().catch(() => ({})) : {};
-  if (resp && resp.ok) return data;
-  return {error: data.error || data.detail || (resp ? "Error " + resp.status : "OmniaCLI cannot be reached")};
-};
 const omniaObjectForm = (function () {
   const form = {{ form | tojson }}, label = {{ kind.label | tojson }};
   const base = {{ (prefix ~ "/objects/" ~ kind.name) | tojson }}, api = {{ (prefix ~ "/api/objects/" ~ kind.name) | tojson }};

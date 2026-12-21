@@ -23,7 +23,7 @@ from pathlib import Path
 import yaml
 from croniter import croniter
 
-from . import linkcopy, ops
+from . import linkcopy, ops, serverops
 from .config import ROLES, SERVER_NAME, ConfigError, LinkSource, check_cron, parse_link_source
 from .jobs import FINISHED, Job, JobFailed, JobManager
 from .plugin_api import restore_fetched
@@ -393,7 +393,8 @@ class Scheduler:
             return None
         job = self.jobs.submit(f"Schedule {schedule.name} on {instance.key} ({', '.join(schedule.steps)})",
                                [instance.key], f"schedule {schedule.name} ({schedule.acting_user})",
-                               lambda job: self.run(job, schedule, instance))
+                               lambda job: self.run(job, schedule, instance),
+                               holds=serverops.folders(instance) if schedule.pull else [])
         self.history.add(schedule, {"time": stamp, "trigger": trigger, "job": job.id,
                                     "status": job.status, "message": ""})
         return job
@@ -416,9 +417,9 @@ class Scheduler:
         By cron it is skipped while a job runs on the instance; by hand it
         waits for it, as every job does."""
         stamp = datetime.datetime.now().isoformat(timespec="seconds")
-        instance, demo = server.test, server.demo
+        instance = server.test
         problem = None
-        if server.stage != "demo" or demo is None or instance is None or not server.active:
+        if not serverops.is_demo(server):
             problem = f"{server.name} is not a live demo server"
         elif trigger == "cron" and self.jobs.is_busy(instance.key):
             problem = "skipped: another job is running on the instance"
@@ -428,9 +429,7 @@ class Scheduler:
                                            "status": "skipped", "message": problem}
             return None
         source = f"manual: {user}" if trigger == "manual" else f"demo {server.name} (cron)"
-        job = self.jobs.submit(f"Recreate demo database {instance.key}", [instance.key], source,
-                               lambda job: instance.plugin.recreate_database(job, instance, list(demo.modules),
-                                                                             demo.demo_data, demo.language))
+        job = serverops.recreate(server).start(self.jobs, source)
         self.demo_runs[server.name] = {"time": stamp, "trigger": trigger, "job": job.id,
                                        "status": job.status, "message": ""}
         return job

@@ -5,9 +5,10 @@
 {% block title %}{{ kind.plural }} · OmniaCLI{% endblock %}
 {% block content %}
 <h1>{{ kind.plural }}</h1>
-<p class="muted">{{ kind.about }} Kept in <span class="mono">{{ file }}</span>.</p>
+<p class="muted">{{ kind.about }}{% if file %} Kept in <span class="mono">{{ file }}</span>.{% endif %}</p>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
-{% if is_admin and not error %}
+{% if page and is_admin %}<div class="actions" style="margin-bottom: 12px"><a class="button" href="{{ prefix }}{{ page }}">Add, change or remove one</a></div>{% endif %}
+{% if is_admin and not error and file %}
 <div class="actions" style="margin-bottom: 12px">
   <button type="button" id="object-new">New…</button>
   {% if kind.offers_found and not looked %}<a class="button" href="?found=1" title="What OmniaCLI already knows, to confirm: nothing is saved before">Propose from what is there</a>{% endif %}
@@ -45,7 +46,7 @@
     <td>{% if r.error %}<strong>{{ r.name }}</strong>{% else %}<a href="{{ prefix }}/objects/{{ kind.name }}/{{ r.name | urlencode }}"><strong>{{ r.name }}</strong></a>{% endif %}
       {% if r.label %}<br><span class="muted">{{ r.label }}</span>{% endif %}</td>
     <td>{{ r.summary }}{% if r.error %}<span class="error">{{ r.error }}</span>{% endif %}</td>
-    <td>{% if r.error and is_admin %}<button type="button" class="danger" data-object-delete="{{ r.name }}">Delete</button>{% endif %}</td>
+    <td>{% if r.error and is_admin and file %}<button type="button" class="danger" data-object-delete="{{ r.name }}">Delete</button>{% endif %}</td>
   </tr>
   {% else %}
   <tr><td colspan="3" class="muted">None yet.</td></tr>
@@ -53,7 +54,8 @@
 </table>
 </div></div>
 {% include "_list.html" %}
-{% include "_object_form.html" %}
+{% include "_object_post.html" %}
+{% if file %}{% include "_object_form.html" %}{% endif %}
 <script>
 document.getElementById("object-new")?.addEventListener("click", () => omniaObjectForm.open());
 for (const button of document.querySelectorAll("[data-object-delete]")) {

@@ -149,7 +149,8 @@ async def ended(job):
 
 async def test_an_action_is_simulated_and_run_as_a_job(engine, bell):
     await engine.save(bell, "", "front", {"tone": "ding"})
-    record, ring = engine.record(bell, "front"), engine.action(bell, "ring")
+    record = engine.record(bell, "front")
+    ring = engine.action(bell, record, "ring")
     done = await engine.simulate(bell, record, ring, DEV, raw={"count": "2"})
     assert done.lines == [("ok", "2 rings")] and done.possible and not engine.jobs.jobs
     assert not (await engine.simulate(bell, record, ring, ADMIN, raw={"count": 10})).possible
@@ -165,9 +166,9 @@ async def test_an_action_is_simulated_and_run_as_a_job(engine, bell):
     with pytest.raises(api.ActionRefused, match="not a whole number"):
         await engine.start(bell, record, ring, DEV, raw={"count": "two"})
     with pytest.raises(Refused, match="for the whole bell"):
-        await engine.start(bell, record, ring, DEV, part="x")
+        engine.action(bell, record, "ring", "x")
     # who signs has an email, and is a person
-    sign = engine.action(bell, "sign")
+    sign = engine.action(bell, record, "sign")
     assert (await ended(await engine.start(bell, record, sign, DEV))).status == "success"
     with pytest.raises(Refused, match="ann has no email"):
         await engine.start(bell, record, sign, ADMIN)

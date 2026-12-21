@@ -42,7 +42,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect, HTTPConnection
 
-from . import (backupchoices, buildhistory, buildinputs, builds, buildlinks, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher,
+from . import (backupchoices, buildhistory, buildinputs, builds, buildlinks, buildsources, checks, private, restoreroom, consumer, disks, gitcredentials, linkcopy, listgroups, ops, packages, plugins, pluginstore, puller, publisher, serverops,
                sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, sharefiles, sharesync,
                uploads, workspacehelper, workspaceops)
 from .accesslog import AccessLog
@@ -105,7 +105,7 @@ from . import odoologins, odoologinsreader
 from .objects import registry as object_registry
 from .objects.engine import Engine
 from .objects.routes import install as install_objects
-from .objects.services import GitService
+from .objects.services import GitService, MachineService, ServerService
 from .fields import field_value as _field_value
 from .jobs import KINDS, QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
@@ -1224,31 +1224,21 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         """The history of this machine's disks, and when each will be full."""
         return _TEMPLATES.TemplateResponse(request, "disks.html", {})
 
-    async def pull_choice(request: Request, instance: Instance) -> set[str] | None:
+    async def pull_choice(request: Request) -> set[str] | None:
         """The repositories chosen in the pull dialog (fields repo, with
         chosen=1); None: all of them and the package (Pull all, a post with
         no body)."""
         form = parse_qs((await request.body()).decode("utf-8", "replace"))
         if (form.get("chosen") or [""])[-1] != "1":
             return None
-        known = {r.name for r in instance.repositories} | (
-            {ops.PACKAGE_CHOICE} if instance.package is not None else set())
-        only = set(form.get("repo") or [])
-        unknown = sorted(only - known)
-        if unknown:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                                f"{instance.key} has no repository {', '.join(unknown)}")
-        if not only:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose at least one repository")
-        return only
+        return set(form.get("repo") or [])
 
-    def pull_title(what: str, instance: Instance, only: set[str] | None) -> str:
-        if only is None:
-            return f"{what} {instance.key}"
-        names = [r.name for r in instance.repositories if r.name in only]
-        if ops.PACKAGE_CHOICE in only:
-            names.append(f"package {instance.package.name}")
-        return f"{what} {instance.key} ({', '.join(names)})"
+    def operation(make, *args, code: int = status.HTTP_400_BAD_REQUEST, **kwargs) -> "serverops.Operation":
+        """What a button asks, checked (serverops.py)."""
+        try:
+            return make(*args, **kwargs)
+        except ActionRefused as exc:
+            raise HTTPException(code, str(exc)) from None
 
     @app.get("/api/servers/{server}/{role}/pull-preview")
     async def pull_preview(server: str, role: str, user: Principal = Depends(developer)):
@@ -1258,17 +1248,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/servers/{server}/{role}/pull")
     async def action_pull(request: Request, server: str, role: str, user: Principal = Depends(developer)):
-        instance = get_instance(server, role)
-        only = await pull_choice(request, instance)
-        return started(
-            request,
-            jobs.submit(
-                pull_title("Git pull", instance, only),
-                [instance.key],
-                f"manual: {user}",
-                lambda job: ops.pull(job, instance, only),
-            )
-        )
+        op = operation(serverops.pull, get_instance(server, role), await pull_choice(request))
+        return started(request, op.start(jobs, f"manual: {user}"))
 
     @app.post("/servers/{server}/demo/recreate")
     async def action_demo_recreate(request: Request, server: str, user: Principal = Depends(developer)):
@@ -1308,64 +1289,23 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     @app.post("/servers/{server}/{role}/pull-restart")
     async def action_pull_restart(request: Request, server: str, role: str, user: Principal = Depends(developer)):
-        instance = get_instance(server, role)
-        only = await pull_choice(request, instance)
-        return started(
-            request,
-            jobs.submit(
-                pull_title("Git pull and restart", instance, only),
-                [instance.key],
-                f"manual: {user}",
-                lambda job: ops.pull_restart(job, instance, only=only),
-            )
-        )
+        op = operation(serverops.pull_restart, get_instance(server, role), await pull_choice(request))
+        return started(request, op.start(jobs, f"manual: {user}"))
 
     @app.post("/servers/{server}/{role}/restart")
     async def action_restart(request: Request, server: str, role: str, user: Principal = Depends(anyone)):
-        instance = get_instance(server, role)
-        return await started_or_back(
-            request,
-            jobs.submit(
-                f"Restart {instance.key}",
-                [instance.key],
-                f"manual: {user}",
-                lambda job: ops.restart(job, instance),
-            )
-        )
+        op = operation(serverops.restart, get_instance(server, role))
+        return await started_or_back(request, op.start(jobs, f"manual: {user}"))
 
     @app.post("/servers/{server}/{role}/start")
     async def action_start(request: Request, server: str, role: str, user: Principal = Depends(anyone)):
-        instance = get_instance(server, role)
-        if instance.restart.type not in ("systemd", "compose", "process"):
-            raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                                f"Start is for a systemd service, a compose project or an {instance.plugin.label} "
-                                "OmniaCLI starts itself")
-        return await started_or_back(
-            request,
-            jobs.submit(
-                f"Start {instance.key}",
-                [instance.key],
-                f"manual: {user}",
-                lambda job: ops.start(job, instance),
-            )
-        )
+        op = operation(serverops.start, get_instance(server, role))
+        return await started_or_back(request, op.start(jobs, f"manual: {user}"))
 
     @app.post("/servers/{server}/{role}/stop")
     async def action_stop(request: Request, server: str, role: str, user: Principal = Depends(anyone)):
-        instance = get_instance(server, role)
-        if instance.restart.type not in ("systemd", "compose", "process"):
-            raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                                f"Stop is for a systemd service, a compose project or an {instance.plugin.label} "
-                                "OmniaCLI starts itself")
-        return await started_or_back(
-            request,
-            jobs.submit(
-                f"Stop {instance.key}",
-                [instance.key],
-                f"manual: {user}",
-                lambda job: ops.stop(job, instance),
-            )
-        )
+        op = operation(serverops.stop, get_instance(server, role))
+        return await started_or_back(request, op.start(jobs, f"manual: {user}"))
 
     @app.get("/api/servers/{server}/{role}/backup/choices")
     async def backup_choices(server: str, role: str, key: str = "", user: Principal = Depends(developer)):
@@ -1433,7 +1373,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             options = {f.key: _field_value(f, raw.get(f.key)) for f in instance.plugin.backup_fields()}
         except ActionRefused as exc:
             return refuse(str(exc))
-        chosen = [f.label for f in instance.plugin.backup_fields() if f.kind == "checkbox" and options[f.key]]
+        op = operation(serverops.backup, settings, instance, options, " + download" if download else "")
         if raw.get("remember"):
             # the dialog's choice: it opens with it next time, and the backups
             # without a dialog take its ticks (backupchoices)
@@ -1450,26 +1390,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     shown[f.key] = [v for v in str(raw.get(f"{f.key}__shown") or "").split(",") if v]
             backupchoices.save(backup_folder(instance), values, shown, user.name)
 
-        async def action(job):
-            dest = await ops.backup(job, instance, settings.backup_dir, options)
-            job.result = {
-                "file": dest.name,
-                "size": dest.stat().st_size,
-                "download": f"/backups/{instance.server}/{instance.role}/{dest.name}",
-            }
-
-        job = jobs.submit(
-            f"Backup {instance.key}" + (" + download" if download else "")
-            + (f" ({', '.join(chosen).lower()})" if chosen else ""),
-            [instance.key],
-            f"manual: {user}",
-            action,
-        )
+        job = op.start(jobs, f"manual: {user}")
         # the job page starts the download when the backup is ready
         return started(request, job, "?download=1" if download else "")
 
     def backup_folder(instance: Instance) -> Path:
-        return settings.backup_dir / instance.server / instance.role
+        return serverops.backup_folder(settings, instance)
 
     @app.get("/api/servers/{server}/{role}/backups")
     async def backup_list(request: Request, server: str, role: str, dumps: bool = False):
@@ -1477,10 +1403,6 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         dumps uploaded for a restore too (the restore dialog, the server
         page: a link's copy and the MCP list take zips only)."""
         instance = get_instance(server, role)
-        folder = backup_folder(instance)
-        found = [p for p in folder.iterdir() if p.is_file() and (
-            p.suffix == ".zip" or (dumps and sqldump.is_dump_name(p.name)))] if folder.is_dir() else []
-        files = sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
         return [
             {
                 "file": p.name,
@@ -1488,7 +1410,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 "time": int(p.stat().st_mtime),
                 "download": f"{prefix_of(request)}/backups/{server}/{role}/{p.name}",
             }
-            for p in files
+            for p in serverops.backups(settings, instance, dumps)
         ]
 
     @app.get("/backups/{server}/{role}/{name}", dependencies=[Depends(developer)])
@@ -1506,10 +1428,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return FileResponse(path, media_type="application/sql" if sqldump.is_dump_name(name) else "application/zip",
                             filename=name)
 
-    def from_link_role(instance: Instance) -> str:
-        """Who may copy a linked instance's database into instance: a production
-        is an admin's."""
-        return "admin" if instance.role == "production" else "developer"
+    from_link_role = serverops.from_link_role
 
     @app.post("/servers/{server}/{role}/from-link")
     async def action_from_link(request: Request, server: str, role: str,
@@ -1518,7 +1437,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         download it into the instance's backups and restore it here."""
         instance = get_instance(server, role)
         src = instance.from_link
-        if src is None or not instance.plugin.has_restore:
+        if not serverops.has_from_link(instance):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"{instance.key} has no database from a link")
         if user.kind != "user":
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may use a link")
@@ -1529,68 +1448,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if link is not None and not may_use(link, user):
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"The link {src.link} is not yours to use: "
                                 "an admin adds you to its users (Links page)")
-        if src.is_puller and src.link not in settings.connections:
-            return refuse(f"No puller connection {src.link}: add it on the Pullers page, or change the server")
-        if not src.is_puller and link is None:
-            return refuse(f"No link {src.link}: add it on the Links page, or change the server")
         raw, _ = await posted_params(request)
-        backup = str(raw.get("backup") or "").strip()
-        if backup and src.is_puller:
-            return refuse("A puller brings a new backup only")
-        if backup and not linkcopy.BACKUP_NAME.fullmatch(backup):
-            return refuse(f"{backup!r} is not the name of a backup zip")
-        if instance.role == "production":
-            # the database it replaces, typed
-            expected = str(instance.plugin.describe(instance).get("database") or instance.key)
-            if str(raw.get("confirm") or "").strip() != expected:
-                return refuse(f"Type {expected} to replace the production database")
         try:
-            options = {f.key: _field_value(f, raw.get(f.key)) for f in instance.plugin.restore_fields()}
-            # the choices of a new backup there, asked as this instance's
-            # plugin asks them (an OmniaCLI there without them backs up as usual)
-            # (the checkboxes: the other fields come from the last backup
-            # dialog of the instance there)
-            backup_options = {} if backup else {
-                f.key: _field_value(f, raw.get(f.key)) for f in instance.plugin.backup_fields()
-                if f.kind == "checkbox"}
+            op = serverops.from_link(settings, link_clients, consumers, instance, user, raw)
         except ActionRefused as exc:
             return refuse(str(exc))
-        chosen = [f.label.lower() for f in instance.plugin.backup_fields()
-                  if f.kind == "checkbox" and backup_options.get(f.key)]
-        what = backup or "new backup" + (f" {', '.join(chosen)}" if chosen else "")
-        if src.is_puller:
-            connection = settings.connections[src.link]
-
-            async def from_puller(job):
-                progress = job.result["progress"] = {"steps": consumer.copy_steps(connection, instance.key),
-                                                     "step": "backup", "done": 0, "total": 0}
-                dest = await consumers.fetch_backup(job, connection.name, backup_folder(instance), progress,
-                                                    backup_options, user.name)
-                progress["step"] = "restore"
-                await restore_fetched(job, instance, dest, options)
-
-            job = jobs.submit(f"Copy from {src.label} to {instance.key} ({what})",
-                              [instance.key], f"manual: {user}", from_puller)
-            return {"job": job.id}
-        headers = link_headers(link, user.name, user.role)
-
-        async def action(job):
-            # the steps, drawn by the job page as they go
-            progress = job.result["progress"] = {
-                "steps": [{"id": "backup", "label": f"Backup {backup}" if backup else "Backup",
-                           "where": link.name},
-                          {"id": "download", "label": "Transfer", "where": f"{link.name} → here"},
-                          {"id": "restore", "label": "Restore", "where": instance.key}],
-                "step": "backup", "done": 0, "total": 0,
-            }
-            dest = await linkcopy.fetch_backup(job, link_clients.client(link), link, headers, src,
-                                               backup, backup_folder(instance), progress, backup_options)
-            progress["step"] = "restore"
-            await restore_fetched(job, instance, dest, options)
-
-        job = jobs.submit(f"Copy from {src.label} to {instance.key} ({what})",
-                          [instance.key], f"manual: {user}", action)
-        return {"job": job.id}
+        return {"job": op.start(jobs, f"manual: {user}").id}
 
     def _restorable(instance: Instance) -> Instance:
         if not instance.plugin.has_restore:
@@ -1655,48 +1518,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if user.kind != "user":
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a user who logs in here may restore a backup")
         raw, _ = await posted_params(request)
-        name = str(raw.get("backup") or "").strip()
-        if not sqldump.RESTORE_NAME.fullmatch(name):
-            return refuse(f"{name!r} is not the name of a backup zip or SQL dump")
-        if sqldump.is_dump_name(name) and not instance.plugin.restores_sql:
-            return refuse(f"{instance.plugin.label} does not restore a SQL dump: a backup zip is asked")
-        path = backup_folder(instance) / name
-        if not path.is_file():
-            return refuse(f"No backup {name} of {instance.key}", status.HTTP_404_NOT_FOUND)
-        problem = instance.plugin.backup_problem(path)
-        if problem:
-            return refuse(problem)
-        if instance.role == "production":
-            # the database it replaces, typed
-            expected = str(instance.plugin.describe(instance).get("database") or instance.key)
-            if str(raw.get("confirm") or "").strip() != expected:
-                return refuse(f"Type {expected} to replace the production database")
         try:
-            options = {f.key: _field_value(f, raw.get(f.key)) for f in instance.plugin.restore_fields()}
+            op = serverops.restore(settings, instance, raw)
+        except serverops.NotThere as exc:
+            return refuse(str(exc), status.HTTP_404_NOT_FOUND)
         except ActionRefused as exc:
             return refuse(str(exc))
-        job = jobs.submit(f"Restore {name} into {instance.key}", [instance.key], f"manual: {user}",
-                          lambda job: instance.plugin.restore(job, instance, path, options))
-        return {"job": job.id}
+        return {"job": op.start(jobs, f"manual: {user}").id}
 
     @app.post("/servers/{server}/merge")
     async def action_merge(request: Request, server: str, user: Principal = Depends(admin)):
-        # a test or develop server: into the production of its parent (docs/environments.md)
-        srv = settings.paired(server)
-        if srv is None:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND, f"No server {server} with production and test"
-            )
-        return started(
-            request,
-            jobs.submit(
-                f"Merge test to production {server}" if srv.production.server == server
-                else f"Merge {server} into production {srv.production.server}",
-                [srv.production.key, srv.test.key],
-                f"manual: {user}",
-                lambda job: ops.merge_to_production(job, srv, settings.backup_dir),
-            )
-        )
+        op = operation(serverops.merge, settings, server, code=status.HTTP_404_NOT_FOUND)
+        return started(request, op.start(jobs, f"manual: {user}"))
 
     # --- the plugins: their buttons on the server page, their routes -------
 
@@ -1744,7 +1577,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         form = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
         return {k: v[-1] for k, v in form.items()}, False
 
-    async def run_action(request: Request, target, keys: list[str], plugin, name: str,
+    async def run_action(request: Request, target, plugin, name: str,
                          action_id: str, scope: str, user: Principal):
         if plugin is None or plugin.name != name:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"{target_name(target)} is not of type {name}")
@@ -1756,17 +1589,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"The {action.role} role is required")
         raw, as_json = await posted_params(request)
         try:
-            if action.params:
-                params = {f.key: _field_value(f, raw.get(f.key)) for f in action.params}
-            else:
-                # a dialog of the plugin's own: what its script posted
-                params = {k: v for k, v in raw.items() if k != "next"} if action.dialog else {}
-            if action.prepare is not None:
-                params = action.prepare(target, params)
+            job = serverops.plugin_action(target, action, raw).start(jobs, f"manual: {user}")
         except ActionRefused as exc:
             return refuse(str(exc))
-        job = jobs.submit(action.title_of(target, params), keys, f"manual: {user}",
-                          lambda job: action.run(job, target, params))
         if as_json:
             return {"job": job.id}
         back = raw.get("next")
@@ -1779,7 +1604,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                               user: Principal = Depends(current_user)):
         """An action of the plugin of the server, on one of its instances."""
         instance = get_instance(server, role)
-        return await run_action(request, instance, [instance.key], instance.plugin, plugin, action,
+        return await run_action(request, instance, instance.plugin, plugin, action,
                                 "instance", user)
 
     @app.post("/servers/{server}/x/{plugin}/{action}")
@@ -1789,7 +1614,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         srv = active_server(server)
         # a test or develop server's actions work on it and its parent's production (copy production to test)
         srv = settings.paired(server) or srv
-        return await run_action(request, srv, [i.key for i in srv.instances.values()],
+        return await run_action(request, srv,
                                 plugins.registry().get(srv.type), plugin, action, "server", user)
 
     class AppHost(Host):
@@ -4965,7 +4790,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     + (" ..." if len(summary.errors) > 5 else ""))
 
     async def machine_job(name: str, what: str, source: str, payload: dict | None = None, user: str = "",
-                          backup: bool = True, build: str = "") -> Job:
+                          backup: bool = True, build: str = "", wrap=lambda run: run) -> Job:
         """A job of a machine, for the page, omniacli machine and the MCP
         tools alike. what: an action of _VM_ACTIONS; "run", the command
         payload["command"]; or "script", payload's script, args, timeout and label
@@ -4975,7 +4800,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         is free, and when it cannot be started; user: who acts, as a link
         tells there. build: the id of the build job asking, for a step of
         its script: only on the machine it took, which no other job may
-        use until it ends."""
+        use until it ends. wrap(run): what runs in its place (an object's
+        action adds what it gives)."""
         if ":" in name:
             return remote_build_step(name, what, source, payload or {}, build)
         try:
@@ -5028,7 +4854,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 async def on_backup(job):
                     await run_on_backup(job, vm, command, user, why, holds=not vm.backup.link)
 
-                return jobs.submit(f"{label} on {vm.backup} (backup of {name})", keys, source, on_backup,
+                return jobs.submit(f"{label} on {vm.backup} (backup of {name})", keys, source, wrap(on_backup),
                                    kind="machine", machines=[name] + ([] if vm.backup.link else [vm.backup.vm]))
         if vm.error:
             raise virtualmachines.MachineRefused(f"{name}: {vm.error}")
@@ -5086,13 +4912,69 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     await getattr(vm_type, what)(job, vm)
         else:
             raise virtualmachines.MachineRefused(f"No action {what}", status.HTTP_404_NOT_FOUND)
-        step = jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, action, kind="machine",
+        step = jobs.submit(title, [vm.key, *vm_type.lock_keys(vm)], source, wrap(action), kind="machine",
                            machines=[name])
         if build:
             build_steps.setdefault(build, []).append(step.id)
             if vm.key in hold_seen:
                 hold_seen[vm.key] = time.monotonic()
         return step
+
+    async def machine_would(name: str, what: str, payload: dict, user: str) -> list[tuple[str, str]]:
+        """What machine_job would do now, [(level, text)] as a simulation's
+        lines: nothing is started."""
+        vm = virtual_machines_or_none().get(name)
+        if vm is None:
+            raise virtualmachines.MachineRefused(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
+        expire_holds()
+        if vm.key in build_holding:
+            return [("stop", f"{name} is taken by the build job {build_holding[vm.key]} until it ends")]
+        vm_type = vm_types().get(vm.type)
+        command = str(payload.get("command") or "")
+        to_backup = what == "run" and vm.backup is not None
+        lines: list[tuple[str, str]] = []
+
+        async def on_backup(why: str) -> list[tuple[str, str]]:
+            not_free = await backup_free(vm, command, user)
+            return [("warn" if not_free is None else "stop", f"{why}: its backup {vm.backup} runs it"
+                     if not_free is None else f"{why}; its backup: {not_free}")]
+        why = vm.error or (vm_type.available() if vm_type else f"no type {vm.type}")
+        if why:
+            return await on_backup(f"{name} cannot be used ({why})") if to_backup else [("stop", why)]
+        if what in ("run", "script") and not vm_type.can_run_commands:
+            return [("stop", f"A machine of type {vm.type} runs no commands")]
+        if what == "run" and command not in vm.commands:
+            return [("stop", f"{name} has no command {command}")]
+        if what == "poweroff" and not vm_type.can_poweroff:
+            return [("stop", f"A machine of type {vm.type} cannot be powered off")]
+        busy = [k for k in machine_keys(vm, vm_type) if jobs.is_busy(k)]
+        if busy:
+            running = jobs.running_on(busy[0])
+            if to_backup and await backup_free(vm, command, user) is None:
+                return await on_backup(f"{name} is busy")
+            lines.append(("warn", "It waits for the job running on it" + (f": {running.title}" if running else "")))
+        now = await vm_type.state(vm)
+        if now.state in ("missing", "unknown") and what != "shutdown":
+            text = f"{name} is {now.state}: {now.detail}"
+            return [*lines, *(await on_backup(text) if to_backup else [("stop", text)])]
+        off = now.state == "stopped"
+        if what in ("run", "script"):
+            if off:
+                lines.append(("ok", f"{name} is stopped: it is started, and shut down when no command came for "
+                                    f"{_VM_IDLE_SHUTDOWN // 60} minutes"))
+            cmd = vm.commands[command] if what == "run" else None
+            args = shlex.join(cmd.args) if cmd else str(payload.get("args") or "")
+            lines.append(("ok", f"It runs {cmd.script if cmd else payload.get('script')} {args}".rstrip()))
+            lines.append(("later", "Whether the program is there and how it ends"))
+        elif what == "start":
+            lines.append(("ok", f"{name} is stopped: it is started" if off else f"{name} is {now.state} already"))
+        elif what == "restart":
+            lines.append(("ok", f"{name} is stopped: it is started") if off else
+                         ("warn", f"{name} is {now.state}: shut down, then started; what is open in it is lost"))
+        else:
+            lines.append(("ok", f"{name} is stopped already") if off else
+                         ("warn", f"{name} is {now.state}: what is open in it is lost"))
+        return lines
 
     def remote_build_step(name: str, what: str, source: str, payload: dict, build: str) -> Job:
         """A step of a build of this OmniaCLI on the machine of a linked one
@@ -7015,50 +6897,53 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if target is None:
             return refuse(f"No link {link}", status.HTTP_404_NOT_FOUND)
         try:
-            resp = await link_clients.client(target).get("/api/vm-storages",
-                                                         headers=link_headers(target, me.name, "admin"))
-        except httpx.HTTPError as exc:
-            return refuse(f"{link} does not answer: {describe_error(exc)}", status.HTTP_502_BAD_GATEWAY)
-        if resp.status_code == 404:
-            return refuse(f"The OmniaCLI of {link} is older and takes no VM: update it", 502)
-        if resp.status_code != 200:
-            return refuse(str(linkcopy.refused(target, resp, "its storages", needs="admin")), 502)
-        return resp.json()
+            return await link_storages(target, me.name)
+        except virtualmachines.MachineRefused as exc:
+            return refuse(str(exc), exc.code)
 
-    @app.post("/api/virtual-machines/{name}/copy")
-    async def vm_copy(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
-        """The machine's VM copied to a linked OmniaCLI: a job."""
-        vm = a_machine(name)
+    async def copy_checked(name: str, payload: dict):
+        """What a copy of the machine's VM to a link asks, checked: (the
+        machine, its type, the link, the storage there, the name there, the
+        VM now, memory, CPUs)."""
+        vm = virtual_machines_or_none().get(name)
+        if vm is None:
+            raise virtualmachines.MachineRefused(f"No virtual machine {name}", status.HTTP_404_NOT_FOUND)
         if vm.error:
-            return refuse(vm.error)
+            raise virtualmachines.MachineRefused(vm.error)
         if vm.type not in ("vbox_linux", "vbox_windows"):
-            return refuse(f"{name} is no VirtualBox VM: it cannot be copied")
+            raise virtualmachines.MachineRefused(f"{name} is no VirtualBox VM: it cannot be copied")
         vm_type = vm_types()[vm.type]
         link = settings.link_targets.get(str(payload.get("link") or ""))
         if link is None:
-            return refuse(f"No link {payload.get('link') or '(none)'}")
+            raise virtualmachines.MachineRefused(f"No link {payload.get('link') or '(none)'}")
         storage, new_name = str(payload.get("storage") or ""), str(payload.get("name") or "").strip() or name
         if not storage:
-            return refuse("No storage chosen")
+            raise virtualmachines.MachineRefused("No storage chosen")
         expire_holds()
         if vm.key in build_holding:
-            return refuse(f"{name} is taken by the build {build_holding[vm.key]}")
+            raise virtualmachines.MachineRefused(f"{name} is taken by the build {build_holding[vm.key]}")
         try:
             before = await vbox.machine(vm.options["vm"])
             memory_mb = int(payload.get("memory_mb") or before.memory_mb)
             cpus = int(payload.get("cpus") or before.cpus)
         except vbox.VBoxError as exc:
-            return refuse(str(exc))
+            raise virtualmachines.MachineRefused(str(exc))
         except (TypeError, ValueError):
-            return refuse("Memory and CPUs are numbers")
+            raise virtualmachines.MachineRefused("Memory and CPUs are numbers")
         if not 256 <= memory_mb <= 1 << 20 or not 1 <= cpus <= 256:
-            return refuse("Memory from 256 MB, CPUs from 1")
+            raise virtualmachines.MachineRefused("Memory from 256 MB, CPUs from 1")
         if before.state not in ("poweroff", "aborted"):
-            return refuse(f"{name} is {before.state}: shut it down first, a copy needs it stopped")
+            raise virtualmachines.MachineRefused(f"{name} is {before.state}: shut it down first, a copy needs it "
+                                                 "stopped")
+        return vm, vm_type, link, storage, new_name, before, memory_mb, cpus
+
+    async def copy_machine(name: str, payload: dict, user: str, source: str, wrap=lambda run: run) -> Job:
+        """The machine's VM copied to a linked OmniaCLI (user acts there)."""
+        vm, vm_type, link, storage, new_name, before, memory_mb, cpus = await copy_checked(name, payload)
 
         async def action(job):
             key = vmcopy.copy_key(before.uuid)
-            headers = link_headers(link, me.name, "admin")
+            headers = link_headers(link, user, "admin")
             sender = vmcopy.Sender(job, link_clients.client(link), link, headers, storage, key)
             try:
                 info = await vmcopy.details(before.uuid)
@@ -7100,9 +6985,48 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 raise JobFailed(f"on {link.name}: {data['status']}: {data.get('error') or 'no reason given'}")
             job.log(f"--- {new_name} is on {link.name}, stopped. {name} stays here as it was")
         step = jobs.submit(f"Copy {name} to {link.name}",
-                           [*machine_keys(vm, vm_type), f"link/{link.name}/vm/{new_name}"], f"manual: {me}", action,
+                           [*machine_keys(vm, vm_type), f"link/{link.name}/vm/{new_name}"], source, wrap(action),
                            kind="machine", machines=[name])
-        return {"job": step.id}
+        return step
+
+    async def link_storages(link: LinkTarget, user: str) -> dict:
+        """The storages for VMs of a linked OmniaCLI; MachineRefused when it
+        does not give them."""
+        try:
+            resp = await link_clients.client(link).get("/api/vm-storages", headers=link_headers(link, user, "admin"))
+        except httpx.HTTPError as exc:
+            raise virtualmachines.MachineRefused(f"{link.name} does not answer: {describe_error(exc)}",
+                                                 status.HTTP_502_BAD_GATEWAY) from None
+        if resp.status_code == 404:
+            raise virtualmachines.MachineRefused(f"The OmniaCLI of {link.name} is older and takes no VM: update it",
+                                                 status.HTTP_502_BAD_GATEWAY)
+        if resp.status_code != 200:
+            raise virtualmachines.MachineRefused(str(linkcopy.refused(link, resp, "its storages", needs="admin")), 502)
+        return resp.json()
+
+    async def copy_would(name: str, payload: dict, user: str) -> list[tuple[str, str]]:
+        """What copy_machine would do now, [(level, text)]."""
+        vm, _, link, storage, new_name, before, memory_mb, cpus = await copy_checked(name, payload)
+        there = {s["name"]: s for s in (await link_storages(link, user)).get("storages", [])}
+        if storage not in there:
+            return [("stop", f"{link.name} has no storage {storage} (it has: {', '.join(sorted(there)) or 'none'})")]
+        try:
+            files = await asyncio.to_thread(vmcopy.vm_files, await vmcopy.details(before.uuid))
+        except (vmcopy.CopyRefused, vbox.VBoxError, OSError) as exc:
+            return [("stop", f"{name}: {exc}")]
+        lines = [("warn", f"It waits for the job running on {name}")] if jobs.is_busy(vm.key) else []
+        return [*lines, ("ok", f"{len(files)} files, {sum(f.size for f in files) / 2**30:.1f} GiB, to {link.name} "
+                               f"({storage}) as {new_name}, {cpus} CPUs and {memory_mb} MB"),
+                ("ok", f"It stays stopped there, and {name} stays here as it is"),
+                ("later", "Whether it fits there: that OmniaCLI checks it at the beginning")]
+
+    @app.post("/api/virtual-machines/{name}/copy")
+    async def vm_copy(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
+        """The machine's VM copied to a linked OmniaCLI: a job."""
+        try:
+            return {"job": (await copy_machine(name, payload, me.name, f"manual: {me}")).id}
+        except virtualmachines.MachineRefused as exc:
+            return refuse(str(exc), exc.code)
 
     @app.post("/api/virtual-machines/{name}/script")
     async def vm_script(name: str, payload: dict = Body(...), me: Principal = Depends(admin)):
@@ -8114,8 +8038,22 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
 
     # --- the objects (objects/), their pages and their actions ----------------
 
-    install_objects(app, Engine(settings.servers_file.parent / "objects", jobs, {"git": GitService(settings)},
-                                settings.user_email), _TEMPLATES, anyone, admin)
+    def machine_users(name: str) -> list[str]:
+        """Who names the machine: the recipes, and the machines it backs."""
+        out = [f"backup of {v.name}" for v in virtual_machines_or_none().values()
+               if v.backup and not v.backup.link and v.backup.vm == name]
+        for build in builds.load(settings.builds_file).values():
+            for what, refs in (("builds", build.build_on), ("installs", build.install_on)):
+                if any(not r.link and r.vm == name for r in refs):
+                    out.append(f"recipe {build.name} {what} on it")
+        return out
+
+    install_objects(app, Engine(settings.servers_file.parent / "objects", jobs, {
+        "git": GitService(settings),
+        "servers": ServerService(settings, jobs, link_clients, consumers, run_state),
+        "machines": MachineService(virtual_machines, vm_row, machine_job, machine_would, copy_machine, copy_would,
+                                   lambda: sorted(settings.link_targets), machine_users),
+    }, settings.user_email), _TEMPLATES, anyone, admin)
 
     # --- the caller's own password --------------------------------------
 

@@ -1415,8 +1415,8 @@ names.
 ### Objects
 
 The menu **Objects** holds what OmniaCLI works with, each thing written once
-and used wherever it is needed. The first type is the **Repository**; the
-others follow. An object belongs to a workspace, `main` when only the
+and used wherever it is needed: the **Repository**, the **Server** and the
+**Virtual machine**; the others follow. An object belongs to a workspace, `main` when only the
 machine's own is there. Its data are in `objects/<type>.yaml` beside the
 servers' file (mode 600); an object written wrong by hand is shown with its
 error and kept as it is. One in use is not deleted.
@@ -1447,6 +1447,30 @@ before an administrator confirms.
   page: without one, or through a link, the action is refused.
 - Before a pull, Check names every server that runs from that folder.
 
+A **Server** and a **Virtual machine** stay where they are kept: they are
+added, changed and removed on their own pages, and the object has their
+actions, each with its Check. They are the same the buttons of those pages do
+(`serverops.py`), as jobs of the server or of the machine.
+
+| Action | On | Role |
+|---|---|---|
+| Start, Stop, Restart | an instance | user |
+| Git pull (and restart), Backup | an instance | developer |
+| Copy from link | an instance | developer, admin for a production |
+| Restore | an instance | admin |
+| Recreate demo database | a demo server | developer |
+| Merge to production | a test server | admin |
+| the plugin's own, without a dialog of theirs | as the plugin says | as the plugin says |
+| Start, Shut down, Restart, Run a command | a machine | developer |
+| Run a program, Power off, Copy to a link | a machine | admin |
+
+- A pull holds the folders it changes: two servers that share one never pull
+  it together, whoever starts it (a button, a schedule, the auto update).
+- Backup gives its file, and Restore takes it: so do the actions of every
+  type, whose outputs are the next one's inputs.
+- The Check of a merge tries it on what is on the remotes now, and names the
+  files in conflict.
+
 A type is an add-in, like the plugins: a subclass of
 `omniacli.objects.api.ObjectType`, declared by its package:
 
@@ -1458,7 +1482,8 @@ bell = "omniacli_bell:Bell"
 `omniacli/objects/api.py` is the contract and the only module it imports from
 OmniaCLI. It says its data, its actions with what each takes and gives, and
 how each is simulated; pages, form, file, roles, jobs and locks are the same
-for every type. `tests/test_objects.py` has a whole one in forty lines.
+for every type. Objects kept elsewhere are a `ListedType`, which says where to
+read them and the page that changes them. `tests/test_objects.py` has a whole one in forty lines.
 
 ### Scheduled actions
 
