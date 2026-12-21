@@ -17,6 +17,11 @@ from .auth import ROLES, hash_password, hash_token, new_token
 from .config import ConfigError, load_settings
 from .packagesign import SigningError, load_private_key, new_private_key, sign_file, verify_local
 
+# a stop waits this many seconds for the answers being sent (a page, a
+# download), then cuts them: with no limit one that never ends holds the
+# service until systemd kills it, 90 s later, its jobs' programs left behind
+STOP_WAIT = 10
+
 
 def _serve(args) -> int:
     import uvicorn
@@ -33,6 +38,7 @@ def _serve(args) -> int:
         host=args.host,
         port=args.port,
         proxy_headers=True,
+        timeout_graceful_shutdown=STOP_WAIT,
     )
     return 0
 

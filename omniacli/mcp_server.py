@@ -160,7 +160,10 @@ def create_mcp(settings: Settings, jobs: JobManager, updater: AutoUpdater, sampl
     machines_of() and machine_job(name, what, source, payload, user): the
     Virtual machines page's own (app.machine_job), raising MachineRefused.
     link_clients: the app's own, for the tools that read a link."""
-    server = MCPServer(name="OmniaCLI", instructions=_instructions())
+    # no subscriptions/listen: the tools never change while OmniaCLI runs, and
+    # a client would keep that answer open for as long as it runs, which held
+    # every stop of OmniaCLI; without it the client is told not to ask it
+    server = MCPServer(name="OmniaCLI", instructions=_instructions(), subscriptions=False)
 
     def caller(ctx: Context) -> str:
         # the route checked this very header before the request got here

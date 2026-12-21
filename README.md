@@ -402,7 +402,9 @@ sudo cat /etc/omniacli/initial-admin-password     # password of user admin
 ```
 
 An upgrade is the same `apt install` of a newer package: the configuration,
-the servers, the users, the jobs and the backups stay.
+the servers, the users, the jobs and the backups stay. A stop or restart
+of OmniaCLI waits up to 10 seconds for the answers being sent, a download
+among them, then cuts them; a job still running is marked interrupted.
 
 The package:
 
