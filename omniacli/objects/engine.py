@@ -15,8 +15,7 @@ from ..fields import field_value
 from ..jobs import SUCCESS, Job, JobFailed, JobManager
 from . import registry, store
 from .api import (ON_PART, OUTCOME, OUTCOME_KEY, Action, ActionRefused, ConfigError, Context, Found, ListedType,
-                  ObjectType, Port,
-                  Simulation, View)
+                  ObjectType, Port, Simulation, View)
 
 KIND = "object"  # of its jobs (jobs.KINDS)
 
@@ -39,6 +38,7 @@ class Engine:
         need, by name; email_of(user): the email of a user ("" none)."""
         self.folder, self.jobs, self.services, self.email_of = Path(folder), jobs, services, email_of
         self._saving = asyncio.Lock()
+        self.services["objects"] = ObjectService(self)
 
     # --- types and objects --------------------------------------------------
 
@@ -112,7 +112,41 @@ class Engine:
             records.pop(original, None)
             records[name] = record
             await asyncio.to_thread(store.save, self.file(kind), records)
+            if original and original != name:
+                await self._follow(kind.name, original, name)
             return record
+
+    def _kept(self) -> list[tuple[ObjectType, dict[str, store.Record]]]:
+        """The types whose objects are in this folder, with their objects; a
+        file that cannot be read is said on its own page."""
+        out = []
+        for kind in self.types().values():
+            if not isinstance(kind, ListedType):
+                try:
+                    out.append((kind, self.records(kind)))
+                except ConfigError:
+                    continue
+        return out
+
+    def users(self, type_name: str, name: str) -> list[str]:
+        """The objects that name this one (ObjectType.uses), in words."""
+        return [f"{kind.label.lower()} {r.name}" for kind, records in self._kept() for r in records.values()
+                if not r.error and (type_name, name) in kind.uses(r.value)]
+
+    async def _follow(self, type_name: str, old: str, new: str) -> None:
+        for kind, records in self._kept():
+            changed = False
+            for r in records.values():
+                if not r.error and (type_name, old) in kind.uses(r.value):
+                    r.value = kind.follow(r.value, type_name, old, new)
+                    r.data, changed = kind.to_dict(r.value), True
+            if changed:
+                await asyncio.to_thread(store.save, self.file(kind), records)
+
+    async def renamed(self, type_name: str, old: str, new: str) -> None:
+        """An object kept elsewhere has a new name: those that name it follow."""
+        async with self._saving:
+            await self._follow(type_name, old, new)
 
     async def delete(self, kind: ObjectType, name: str) -> None:
         self._kept_here(kind)
@@ -123,7 +157,7 @@ class Engine:
                 raise NotFound(f"No {kind.label.lower()} {name}")
             if self.jobs.is_busy(self.key(kind, name)):
                 raise Refused(f"An action is running on {name}: delete it when it ends")
-            users = [] if record.error else await kind.used_by(self.context(kind), record.value)
+            users = [] if record.error else await self._used_by(kind, record)
             if users:
                 raise Refused(f"{name} is in use, it is not deleted: {'; '.join(users)}")
             if isinstance(kind, ListedType):
@@ -167,8 +201,13 @@ class Engine:
 
     async def view(self, kind: ObjectType, record: store.Record) -> tuple[View, list[str]]:
         ctx = self.context(kind)
-        view, users = await asyncio.gather(kind.describe(ctx, record.value), kind.used_by(ctx, record.value))
+        view, users = await asyncio.gather(kind.describe(ctx, record.value), self._used_by(kind, record))
         return view, users
+
+    async def _used_by(self, kind: ObjectType, record: store.Record) -> list[str]:
+        """Who uses it: what its type knows, and the objects that name it."""
+        known = await kind.used_by(self.context(kind), record.value)
+        return list(dict.fromkeys([*known, *self.users(kind.name, record.name)]))
 
     # --- actions -------------------------------------------------------------
 
@@ -267,3 +306,46 @@ class Engine:
     def outputs(action: Action) -> list[Port]:
         """What the action gives: its own outputs, and how it ended."""
         return [*action.outputs, Port(OUTCOME_KEY, OUTCOME, "How it ended")]
+
+
+class ObjectService:
+    """The other objects, for a type whose actions run theirs (needs
+    "objects"): with the caller's own role, each as its own job. What cannot
+    be asked is an ActionRefused."""
+
+    def __init__(self, engine: Engine):
+        self.engine, self.jobs = engine, engine.jobs
+
+    def _find(self, type_name: str, name: str, action: str, user):
+        try:
+            kind = self.engine.type(type_name)
+            record = self.engine.record(kind, name, user)
+            return kind, record, self.engine.action(kind, record, action)
+        except (NotFound, Refused, ConfigError) as exc:
+            raise ActionRefused(str(exc)) from None
+
+    def names(self, type_name: str, user=None) -> dict[str, str]:
+        """{name: label} of a type; none when they cannot be read."""
+        try:
+            return {r.name: r.label for r in self.engine.records(self.engine.type(type_name), user).values()}
+        except (NotFound, ConfigError):
+            return {}
+
+    async def params(self, type_name: str, name: str, action: str, user) -> list:
+        kind, record, asked = self._find(type_name, name, action, user)
+        return await self.engine.params(kind, record, asked, user)
+
+    async def simulate(self, type_name: str, name: str, action: str, user, values: dict) -> Simulation:
+        kind, record, asked = self._find(type_name, name, action, user)
+        return await self._told(self.engine.simulate(kind, record, asked, user, "", values))
+
+    async def start(self, type_name: str, name: str, action: str, user, values: dict, source: str) -> Job:
+        kind, record, asked = self._find(type_name, name, action, user)
+        return await self._told(self.engine.start(kind, record, asked, user, "", values, source))
+
+    @staticmethod
+    async def _told(call):
+        try:
+            return await call
+        except (Refused, Forbidden, ConfigError) as exc:
+            raise ActionRefused(str(exc)) from None

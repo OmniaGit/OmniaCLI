@@ -1416,7 +1416,8 @@ names.
 
 The menu **Objects** holds what OmniaCLI works with, each thing written once
 and used wherever it is needed: the **Repository**, the **Server**, the
-**Virtual machine** and the **Space**; the others follow. An object belongs to a workspace, `main` when only the
+**Virtual machine**, the **Space**, the **Balancer** and the **Pool**; the
+others follow. An object belongs to a workspace, `main` when only the
 machine's own is there. Its data are in `objects/<type>.yaml` beside the
 servers' file (mode 600); an object written wrong by hand is shown with its
 error and kept as it is. One in use is not deleted.
@@ -1475,6 +1476,31 @@ actions, each with its Check. They are the same the buttons of those pages do
 A **Space** is a folder for the machines and the users it is given to, synced
 with linked OmniaCLIs (docs/vms.md, "Shared spaces"). Who has no access to one
 does not see it.
+
+A **Balancer** is a list of equivalent machines, of this OmniaCLI and of the
+linked ones (`<link>:<machine>`). A command (developer) or a program (admin) it
+is asked is done by **one** of them (`machinebalance.py`):
+
+- the free one whose computer has the lowest load, the higher of its CPU and
+  its memory over the last minute; within 10 points a machine of this computer
+  first, then the first of the list. The job's log says which, and why not the
+  others;
+- while all are busy (a job, or a build that holds one), the job waits for the
+  first that is free, first come first served;
+- one that cannot be used, does not answer or does not start leaves its place to
+  another; a command that ran and failed is not run again;
+- on a linked OmniaCLI it is a job there, its log followed here. The spaces
+  synced with that link which the balancer's machines here see are synced before
+  and after, as for a machine's backup.
+
+A **Pool** is a list of machines and balancers that **all** do what it is asked,
+together, each as a job of its own. It ends when all have ended, one line each,
+and fails when one did. A member may have a command or arguments of its own
+(the same program, for one system each); a machine may be there twice, and does
+one thing at a time.
+
+A machine or a balancer renamed keeps its place in both; one they name is not
+deleted.
 
 A type is an add-in, like the plugins: a subclass of
 `omniacli.objects.api.ObjectType`, declared by its package:

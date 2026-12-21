@@ -7,7 +7,10 @@ git: GitService: the clones, the credentials, the working copies of the
 servers, the repositories the recipes and the flows name.
 spaces: spaceops.Spaces: the shared spaces, their files and their syncs.
 servers: ServerService: the servers, and what is done to them (serverops).
-machines: MachineService: the virtual machines, and their jobs."""
+machines: MachineService: the virtual machines, and their jobs.
+balance: machinebalance.Balance: one of several machines to do something.
+objects: engine.ObjectService: the actions of the other objects, for a type
+that wraps one."""
 
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ from ..config import ConfigError, Repository
 from ..ops import capture
 from ..jobs import JobManager
 
-NAMES = ("git", "servers", "machines", "spaces")
+NAMES = ("git", "servers", "machines", "spaces", "balance", "objects")
 
 
 @dataclass

@@ -103,6 +103,16 @@ def _proc_usage(pids: list[int], proc: Path = Path("/proc")) -> tuple[dict[int, 
     return cpu, rss
 
 
+def memory_used(proc: Path = Path("/proc")) -> float | None:
+    """Percent of the machine's memory that no new program can have."""
+    try:
+        rows = dict(line.split(":", 1) for line in (proc / "meminfo").read_text().splitlines() if ":" in line)
+        total, free = (int(rows[k].split()[0]) for k in ("MemTotal", "MemAvailable"))
+    except (OSError, KeyError, ValueError, IndexError):
+        return None
+    return round((total - free) / total * 100, 1) if total else None
+
+
 def machine_counters(proc: Path = Path("/proc"), net: Path = Path("/sys/class/net")) -> tuple[int, int, int, int]:
     """(busy cpu ticks, total cpu ticks, received bytes, sent bytes) so far."""
     fields = [int(v) for v in (proc / "stat").read_text().split("\n", 1)[0].split()[1:]]
@@ -244,6 +254,7 @@ class Sampler:
         point = {
             "t": int(time.time()),
             "cpu": round(busy / total * 100, 1) if total > 0 else None,  # percent of all cores
+            "mem": memory_used(),  # percent of its memory
             # PostgreSQL's share, percent of the whole machine; None: not here
             "pg": None,
             # bytes per second; a counter that went back (interface reset) is no traffic

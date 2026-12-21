@@ -169,6 +169,10 @@ command = args[0] if args else ""
 if command == "list" and args[1:] == ["vms"]:
     for vm in state["vms"]:
         print(f'"{vm["name"]}" {{{vm["uuid"]}}}')
+elif command == "showvminfo" and state.get("not_ready"):
+    # another VBoxManage reads it now (seen on 7.0.26)
+    state["not_ready"] -= 1
+    fail("The object is not ready")
 elif command == "showvminfo" and "--machinereadable" in args:
     print(info(find(args[1])))
 elif command == "showvminfo":

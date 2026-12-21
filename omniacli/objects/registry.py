@@ -12,7 +12,8 @@ from .api import ENTRY_POINT_GROUP, contract_problems, parts_problems
 from .services import NAMES
 
 BUILTIN = ("omniacli.objects.repository:RepositoryType", "omniacli.objects.server:ServerType",
-           "omniacli.objects.machine:MachineType", "omniacli.objects.space:SpaceType")
+           "omniacli.objects.machine:MachineType", "omniacli.objects.space:SpaceType",
+           "omniacli.objects.balancer:BalancerType", "omniacli.objects.pool:PoolType")
 
 
 def _parts_problems(kind) -> list[str]:

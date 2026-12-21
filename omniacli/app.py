@@ -98,7 +98,7 @@ from .config import (
     server_text,
     server_to_dict,
 )
-from . import vmcopy
+from . import machinebalance, vmcopy
 from . import desktopstep, flows
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
@@ -4016,6 +4016,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, types)
                 if original and original != name:
                     await spaces.machine_renamed(original, name)
+                    await objects_engine.renamed("machine", original, name)
             except OSError as exc:
                 return refuse(f"Cannot write {settings.virtual_machines_file}: {exc}", 500)
         return {"ok": True}
@@ -4033,6 +4034,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             backing = sorted(o.name for o in vms.values() if o.backup and not o.backup.link and o.backup.vm == name)
             if backing:
                 return refuse(f"{name} is the backup of {', '.join(backing)}: change them first")
+            using = objects_engine.users("machine", name)
+            if using:
+                return refuse(f"{name} is in use: {'; '.join(using)}: change them first")
             del vms[name]
             try:
                 await asyncio.to_thread(virtualmachines.save, settings.virtual_machines_file, vms, vm_types())
@@ -4286,38 +4290,60 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             backup_vm, backup_type = found
             cmd = backup_vm.commands[command]
             job.log(f"--- {why}: its backup {vm.backup} runs {command}")
-            taken = []
-            if not holds:
-                # free a moment ago (local_backup): acquire() on a free lock does not wait
-                taken = [jobs.lock(k) for k in sorted(set(machine_keys(backup_vm, backup_type)) - set(job.instances))]
-                for lock in taken:
-                    await lock.acquire()
-                job.instances = sorted({*job.instances, *machine_keys(backup_vm, backup_type)})
-            try:
+            async with contextlib.nullcontext() if holds else taking_machine(job, backup_vm):
                 await run_in_machine(job, backup_vm, backup_type, cmd.script, cmd.args, cmd.timeout)
-            finally:
-                for lock in reversed(taken):
-                    lock.release()
             return
         link = settings.link_targets.get(vm.backup.link)
         if link is None:
             raise JobFailed(f"{why}, and the link {vm.backup.link} of its backup does not exist")
         job.log(f"--- {why}: its backup {vm.backup} runs {command}")
-        spaces = backup_spaces(job, vm, link)
-        for name in spaces:
-            await sync_for_backup(job, name, link, user, "before", vm.backup.vm)
-        client, headers = link_clients.client(link), link_headers(link, user, "admin")
-        what = f"the command {command} of {vm.backup.vm}"
+        await run_on_linked(job, link, vm.backup.vm, "run", {"command": command}, [vm.name], user, "backup")
+
+    @contextlib.asynccontextmanager
+    async def taking_machine(job: Job, vm: "virtualmachines.VirtualMachine"):
+        """A machine free now held for the job, which already runs: its keys
+        are the job's until it lets it go."""
+        # nothing waits between the look and here: acquire() on a free lock does not either
+        keys = machine_keys(vm, vm_types()[vm.type])
+        taken = [jobs.lock(k) for k in sorted(set(keys) - set(job.instances))]
+        for lock in taken:
+            await lock.acquire()
+        job.instances = sorted({*job.instances, *keys})
         try:
-            resp = await client.post(f"/api/virtual-machines/{quote(vm.backup.vm, safe='')}/run/"
-                                     f"{quote(command, safe='')}", params={"backup": "0"}, headers=headers)
+            yield
+        finally:
+            for lock in reversed(taken):
+                lock.release()
+
+    async def run_on_linked(job: Job, link: LinkTarget, machine: str, what: str, payload: dict, seen_by: list[str],
+                            user: str, told: str = "linked") -> None:
+        """A command ("run") or a program ("script") on a machine of a linked
+        OmniaCLI, as a job there (which does not send it on to a backup of
+        its own): its log followed into this job, its stop asked there when
+        this one stops. The spaces synced with the link that the machines
+        seen_by here see are synced before and after. told: the key of the
+        job there in job.result."""
+        spaces = linked_spaces(job, seen_by, link, machine)
+        for name in spaces:
+            await sync_for_backup(job, name, link, user, "before", machine)
+        client, headers = link_clients.client(link), link_headers(link, user, "admin")
+        base = f"/api/virtual-machines/{quote(machine, safe='')}"
+        command = payload["command"] if what == "run" else f"{payload.get('script')}"
+        what_there = f"the command {command} of {machine}" if what == "run" else f"{command} on {machine}"
+        try:
+            if what == "run":
+                resp = await client.post(f"{base}/run/{quote(command, safe='')}", params={"backup": "0"},
+                                         headers=headers)
+            else:
+                resp = await client.post(f"{base}/script", headers=headers, json={
+                    k: payload[k] for k in ("script", "args", "timeout", "label") if payload.get(k)})
         except httpx.HTTPError as exc:
             raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
         if resp.status_code != 200:
-            raise linkcopy.refused(link, resp, what, needs="admin")
+            raise linkcopy.refused(link, resp, what_there, needs="admin")
         remote_id = str(resp.json()["job"])
-        job.result = {**(job.result or {}), "backup": {"link": link.name, "vm": vm.backup.vm, "job": remote_id}}
-        data = await linkcopy.follow_job(job, client, link, headers, remote_id, what, stop_there=True)
+        job.result = {**(job.result or {}), told: {"link": link.name, "vm": machine, "job": remote_id}}
+        data = await linkcopy.follow_job(job, client, link, headers, remote_id, what_there, stop_there=True)
         # what it made comes back, failed or not (a build's log is wanted too)
         not_back = []
         for name in spaces:
@@ -4327,28 +4353,33 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 job.log(f"FAILED: the shared space {name} after the command: {exc}")
                 not_back.append(name)
         if data["status"] != "success":
-            raise JobFailed(f"{command} on {vm.backup} {data['status']}: {data.get('error') or 'no reason given'}")
+            kind = virtualmachines.StartFailed if (data.get("result") or {}).get("not_started") else JobFailed
+            raise kind(f"{command} on {machine} on {link.name} {data['status']}: "
+                       f"{data.get('error') or 'no reason given'}")
         if not_back:
-            raise JobFailed(f"{command} ran on {vm.backup}, but the shared space {', '.join(not_back)} "
+            raise JobFailed(f"{command} ran on {machine} on {link.name}, but the shared space {', '.join(not_back)} "
                             "could not be synced after it: Sync on its page")
 
-    def backup_spaces(job: Job, vm: "virtualmachines.VirtualMachine", link: LinkTarget) -> list[str]:
-        """The synced spaces the machine sees that are synced with the link
-        of its backup: synced before and after a command it sends there."""
+    def linked_spaces(job: Job, machines: list[str], link: LinkTarget, there: str) -> list[str]:
+        """The synced spaces those machines here see that are synced with the
+        link: synced before and after a command sent to the machine there
+        in their place."""
         try:
             config = vmshares.load(settings.vm_shares_file)
         except ConfigError as exc:
             job.log(f"WARNING: no shared space synced: {exc}")
             return []
         names = []
-        for share, _ in vmshares.of_machine(vm.name, vm.shares, config):
+        known = [vm for vm in virtual_machines_or_none().values() if vm.name in machines]
+        seen = {share.name: share for vm in known for share, _ in vmshares.of_machine(vm.name, vm.shares, config)}
+        for share in seen.values():
             if share.scope != "linked":
                 continue
             if link.name in share.links:
                 names.append(share.name)
             else:
                 job.log(f"--- the shared space {share.name} is not synced with {link.name}: "
-                        f"{vm.backup} does not get its files")
+                        f"{there} on {link.name} does not get its files")
         return names
 
     async def sync_for_backup(job: Job, name: str, link: LinkTarget, user: str, when: str,
@@ -4464,6 +4495,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
                 except virtualmachines.StartFailed as exc:
                     if not to_backup:
+                        # told to who sent it here: another machine may take it
+                        job.result = {**(job.result or {}), "not_started": True}
                         raise
                     job.log(f"FAILED here: {exc}")
                     await run_on_backup(job, vm, cmd.name, user, f"{name} could not take it")
@@ -4663,6 +4696,26 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                         f"{datetime.datetime.fromtimestamp(time.time() + _VM_IDLE_SHUTDOWN):%H:%M} "
                         "if no other command comes")
                 shut_down_when_idle(vm)
+
+    # --- one of several machines (machinebalance.py) -------------------------------
+
+    def machine_holder(vm: "virtualmachines.VirtualMachine") -> str:
+        """Why no other job may take the machine now, "" when it may."""
+        expire_holds()
+        if vm.key in build_holding:
+            return f"taken by the build job {build_holding[vm.key]}"
+        vm_type = vm_types().get(vm.type)
+        keys = machine_keys(vm, vm_type) if vm_type else [vm.key]
+        running = next((j for j in map(jobs.running_on, keys) if j), None)
+        if not machine_wanted(keys):
+            return ""
+        return f"the job {running.id} runs on it" if running else "a job waits for it"
+
+    async def run_command_here(job: Job, vm: "virtualmachines.VirtualMachine", cmd) -> None:
+        await run_in_machine(job, vm, vm_types()[vm.type], cmd.script, cmd.args, cmd.timeout)
+
+    balance = machinebalance.Balance(settings, jobs, link_clients, sampler, virtual_machines_or_none, vm_row,
+                                     machine_holder, taking_machine, run_command_here, run_on_linked)
 
     # --- builds (builds.py) ------------------------------------------------------
 
@@ -7623,13 +7676,15 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     out.append(f"recipe {build.name} {what} on it")
         return out
 
-    install_objects(app, Engine(settings.servers_file.parent / "objects", jobs, {
+    objects_engine = Engine(settings.servers_file.parent / "objects", jobs, {
         "git": GitService(settings),
         "servers": ServerService(settings, jobs, link_clients, consumers, run_state),
         "machines": MachineService(virtual_machines, vm_row, machine_job, machine_would, copy_machine, copy_would,
                                    lambda: sorted(settings.link_targets), machine_users),
         "spaces": spaces,
-    }, settings.user_email), _TEMPLATES, anyone, admin)
+        "balance": balance,
+    }, settings.user_email)
+    install_objects(app, objects_engine, _TEMPLATES, anyone, admin)
 
     # --- the caller's own password --------------------------------------
 

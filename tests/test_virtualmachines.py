@@ -160,6 +160,16 @@ async def test_vbox_state_start_and_shutdown(fake_vbox, monkeypatch):
     assert [c for c in fake_vbox()["calls"] if c[0] == "controlvm"][-1][-1] == "poweroff"
 
 
+async def test_a_read_refused_for_another_is_asked_again(fake_vbox, monkeypatch):
+    monkeypatch.setattr(vbox, "_READ_AGAIN", 0.01)
+    fake_vbox(not_ready=2)
+    assert (await TYPES["vbox_linux"].state(_vm(vm="debian13"))).state == "stopped"
+    # never without an end, and never what changes something
+    fake_vbox(not_ready=99)
+    assert "not ready" in (await TYPES["vbox_linux"].state(_vm(vm="debian13"))).detail
+    assert fake_vbox()["not_ready"] == 99 - vbox._READ_TRIES
+
+
 async def test_vbox_waits_fail_with_the_reason(fake_vbox, monkeypatch):
     vbox_type = TYPES["vbox_linux"]
     vm = _vm(vm="debian13")

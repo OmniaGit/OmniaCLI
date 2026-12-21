@@ -28,6 +28,8 @@ const omniaObjectForm = (function () {
     let e;
     if (f.kind === "select") {
       e = make("select", {}, ...f.choices.map(([v, l]) => new Option(l, v)));
+      // one that is not among the choices now is kept, not lost
+      if (value && !f.choices.some(([v]) => v === value)) e.append(new Option(value, value));
       e.value = value ?? "";
     } else if (f.kind === "checkbox") {
       e = make("input", {type: "checkbox", checked: !!value});

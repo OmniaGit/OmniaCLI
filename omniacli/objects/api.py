@@ -260,7 +260,7 @@ class ObjectType(ABC):
 
     def choices(self, ctx: Context) -> dict[str, list]:
         """The choices of its form known only now: {field, or table.column:
-        [(value, label)]}."""
+        [(value, label)]}; it may be async."""
         return {}
 
     def pages(self, ctx: Context, obj: Any) -> list[tuple[str, str]]:
@@ -274,6 +274,15 @@ class ObjectType(ABC):
     async def used_by(self, ctx: Context, obj: Any) -> list[str]:
         """Who uses it, in words; one in use is not deleted."""
         return []
+
+    def uses(self, obj: Any) -> list[tuple[str, str]]:
+        """The other objects it names: (type, name). Each tells it in its
+        "Used in", and is not deleted before."""
+        return []
+
+    def follow(self, obj: Any, type: str, old: str, new: str) -> Any:
+        """obj naming new where it named old, an object of type renamed (one of uses)."""
+        return obj
 
     async def conflict(self, ctx: Context, obj: Any, others: dict[str, Any]) -> str:
         """Why obj cannot stand beside the others ({name: object}); "": it can."""

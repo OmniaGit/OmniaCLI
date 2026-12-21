@@ -95,9 +95,22 @@ def available() -> bool:
     return shutil.which(VBOXMANAGE) is not None
 
 
+# a VM read by two VBoxManage at the same time may answer one of them so, and
+# well a moment after (*verified*, 7.0.26: 1 of 18 reads, three at a time):
+# the reads, which change nothing, are asked again
+_NOT_READY = "The object is not ready"
+_READS = ("showvminfo", "getextradata")
+_READ_TRIES, _READ_AGAIN = 6, 0.2
+
+
 async def vbox(*args: str, timeout: float = CALL_TIMEOUT) -> str:
     """VBoxManage's output; VBoxError with its message when it fails."""
     code, out = await capture([VBOXMANAGE, *args], timeout=timeout)
+    for _ in range(_READ_TRIES - 1):
+        if not code or args[0] not in _READS or _NOT_READY not in out:
+            break
+        await asyncio.sleep(_READ_AGAIN)
+        code, out = await capture([VBOXMANAGE, *args], timeout=timeout)
     if code:
         lines = [ln for ln in out.splitlines() if "error:" in ln] or out.splitlines()[-3:]
         raise VBoxError(" ".join(ln.split("error:", 1)[-1].strip() for ln in lines) or f"VBoxManage exited with {code}")

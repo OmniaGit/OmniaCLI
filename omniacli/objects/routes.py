@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -88,7 +89,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
                 error = str(exc)
         return templates.TemplateResponse(request, "objects.html", {
             "kind": kind, "rows": rows, "error": error,
-            "form": form_of(kind, me), "own": kept_here(kind),
+            "form": await form_of(kind, me), "own": kept_here(kind),
             "file": "" if isinstance(kind, ListedType) else engine.file(kind), "page": page_of(kind),
             "looked": found, "proposed": [dataclasses.asdict(f) for f in proposed], "not_proposed": notes})
 
@@ -100,9 +101,12 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         """Whether its objects are made and changed with the form."""
         return not isinstance(kind, ListedType) or kind.editable
 
-    def form_of(kind, me) -> list[dict]:
+    async def form_of(kind, me) -> list[dict]:
         """The form, for who may use it."""
-        return _form(kind, kind.choices(engine.context(kind, me))) if me.can("admin") else []
+        if not me.can("admin"):
+            return []
+        known = kind.choices(engine.context(kind, me))
+        return _form(kind, await known if inspect.isawaitable(known) else known)
 
     def config_text(record) -> str:
         return " ".join(str(x) for x in (record.name, record.label, record.data))
@@ -119,7 +123,8 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
                    and (j.result or {}).get("object", {}).get("name") == name
                    and (j.result or {}).get("object", {}).get("type") == type]
         return templates.TemplateResponse(request, "object.html", {
-            "kind": kind, "record": record, "view": view, "users": users, "running": running, "form": form_of(kind, me),
+            "kind": kind, "record": record, "view": view, "users": users, "running": running,
+            "form": await form_of(kind, me),
             "data": form_data(record) if me.can("admin") else {},
             "pages": kind.pages(engine.context(kind, me), record.value),
             "delete_note": kind.delete_note(record.value), "own_buttons": _dialogs(engine, kind, record, me),

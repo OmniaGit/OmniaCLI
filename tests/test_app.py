@@ -492,7 +492,7 @@ async def test_metrics_api(client, env):
     assert set(point) == {"t", "cpu", "mem", "procs"}
     machine = data["machine"][-1]
     # the shares: PostgreSQL's (None where there is none), the instances measured
-    assert set(machine) - {"instances"} == {"t", "cpu", "pg", "rx", "tx"} and 0 <= machine["cpu"] <= 100
+    assert set(machine) - {"instances"} == {"t", "cpu", "mem", "pg", "rx", "tx"} and 0 <= machine["cpu"] <= 100
     only = (await client.get("/api/metrics?machine_only=1", headers={"Authorization": AUTH})).json()
     assert only["instances"] == {} and only["machine"]
     page = (await client.get("/", headers={"Authorization": AUTH})).text
