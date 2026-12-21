@@ -3,7 +3,7 @@
 {% block content %}
 {% from "_icons.html" import icon, runner %}
 {% from "_load.html" import machine_row %}
-{% from "_list.html" import list_search, grouped, item %}
+{% from "_list.html" import list_search, groups_bar, grouped, item %}
 {# the widgets first: the lists below use them as they are drawn #}
 {% include "_charts.html" %}
 {% include "_disk.html" %}
@@ -46,6 +46,7 @@
 <section class="fold" data-fold="servers">
 <div class="fold-head">
   <h1><button type="button" class="fold-toggle" aria-expanded="true"><span class="fold-icon" aria-hidden="true">▾</span>Servers</button></h1>
+  {{ groups_bar("servers") }}
   {% if is_admin and not prefix %}<a class="button" href="/groups">Edit groups</a>{% endif %}
 </div>
 <div class="fold-body"><div class="fold-inner">
@@ -70,6 +71,7 @@
 <section class="fold" data-fold="linked">
 <div class="fold-head">
   <h1><button type="button" class="fold-toggle" aria-expanded="true"><span class="fold-icon" aria-hidden="true">▾</span>Linked</button></h1>
+  {{ groups_bar("linked") }}
   {% if is_admin and not prefix %}<a class="button" href="/groups#links">Edit groups</a>{% endif %}
 </div>
 <div class="fold-body"><div class="fold-inner">

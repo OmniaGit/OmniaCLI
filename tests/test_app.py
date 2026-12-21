@@ -1480,6 +1480,8 @@ async def test_servers_page_groups(client, env):
     # a group and its subgroup, folding headings of the list widget; no empty one, no Others
     assert '<details class="group list-group level-1" open data-group="/Main servers">' in page
     assert '<details class="group list-group level-2" open data-group="/Main servers/Odoo">' in page
+    # their buttons go on the line of the title
+    assert 'data-list-groups="servers"' in page
     assert "<h2>Empty" not in page and "<h2>Others" not in page
     # the search finds a server by its groups too
     assert re.search(r'data-text="[^"]*main servers odoo[^"]*"', page)

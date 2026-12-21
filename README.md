@@ -893,8 +893,12 @@ headings and subheadings, four levels at most, in the order you choose. A
 member is a name of the list (`srv`, `cliente`) or a pattern of names
 (`acme-*`, `*`, `?` one character); an item shows under the first group
 that has it, itself or in a subgroup, then under the first of its subgroups
-that has it, the rest under "Others". The search finds an item by its groups
-too, and each viewer's folded groups are kept in its browser. A file of an
+that has it, the rest under "Others". The groups stand on the line of the
+list's title: a button shows or hides its group below, and its ▾ lists the
+subgroups, of every level, to show or hide one by one. Over the items of a
+group is its path (`Customers › Test machines`): a link of it shows the whole
+of that group. The search finds an item by its groups
+too, and each viewer's shown and hidden groups are kept in its browser. A file of an
 older OmniaCLI (one list for this instance's and the links' servers) is
 read as the groups of both: `srv` and `*` the servers', `customer/*` the
 link `customer`; a single server of a link (`customer/srv`) is dropped, the

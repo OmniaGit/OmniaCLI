@@ -14,6 +14,11 @@
        heading that folds, its subgroups inside it; render(items) draws the
        items of one group (a table: the list's own; its box, if any, marked
        data-list-box, is hidden with it when the search leaves it empty)
+     groups_bar(id): where the groups of list id go on one line, beside its
+       title: a button for each top group, which shows or hides it below,
+       and a drop-down with its subgroups, of every level; a group not shown
+       takes no room in the list, one shown has its path over its items (a
+       breadcrumb: a link shows the whole of that group). Without it the groups fold in the list
      item(text): the attributes of one item, the text the search looks in:
        <tr {{ item(text) }}>
    The list itself is any element with data-list="<id>" holding the items.
@@ -32,6 +37,9 @@
   <input type="search" data-list-search="{{ id }}" value="{{ q }}" placeholder="{{ placeholder }}" aria-label="{{ placeholder }}">
   <span class="muted list-shown" data-list-shown="{{ id }}"></span>
 </div>
+{%- endmacro %}
+{% macro groups_bar(id) -%}
+<div class="list-groups" data-list-groups="{{ id }}" role="group" aria-label="Groups"></div>
 {%- endmacro %}
 {% macro item(text) -%}
 data-list-item data-text="{{ text | lower }}"
@@ -79,6 +87,7 @@ const OmniaList = (function () {
       if (wanted.length && left && !group.open) { group.dataset.revealed = "1"; group.open = true; }
       else if ((!wanted.length || !left) && group.dataset.revealed) { delete group.dataset.revealed; group.open = false; }
     }
+    syncBar(root);
     // a separator row (data-list-sep) with no shown item before the next one
     for (const sep of root.querySelectorAll("[data-list-sep]")) {
       let next = sep.nextElementSibling, any = false;
@@ -119,6 +128,7 @@ const OmniaList = (function () {
       group.dataset.folds = "1";
       try { if (localStorage.getItem(storeKey(root, group.dataset.group)) === "closed") group.open = false; } catch (e) { /* no storage */ }
       group.addEventListener("toggle", () => {
+        syncBar(root);
         // opened by the search: not the viewer's choice, not kept
         if (group.dataset.revealed && group.open) return;
         delete group.dataset.revealed;
@@ -126,6 +136,131 @@ const OmniaList = (function () {
       });
     }
   }
+  // the groups on the line of the list's title (groups_bar): the buttons only
+  // open and close the list's own <details>, which keep the state
+  const barOf = (root) => document.querySelector(`[data-list-groups="${root.dataset.list}"]`);
+  const subgroups = (group) => [...group.querySelectorAll(":scope > .list-group")];
+  function closeMenus(but) {
+    for (const chip of document.querySelectorAll(".list-chip.open")) {
+      if (chip === but) continue;
+      chip.classList.remove("open");
+      chip.querySelector(".list-chip-more").setAttribute("aria-expanded", "false");
+    }
+  }
+  const nameOf = (group) => group.querySelector(":scope > summary h2").firstChild.textContent.trim();
+  // the path of a group, over its items: base.html's breadcrumb (.crumbs)
+  function drawPath(group) {
+    if (group.querySelector(":scope > .list-path")) return;
+    const path = document.createElement("nav");
+    path.className = "crumbs list-path";
+    path.setAttribute("aria-label", "Group");
+    const steps = document.createElement("ol");
+    for (let at = group; at; at = at.parentElement.closest(".list-group")) {
+      const step = document.createElement("li"), target = at;
+      if (at === group) {
+        const here = document.createElement("span");
+        here.setAttribute("aria-current", "page");
+        const count = document.createElement("span");
+        count.className = "muted list-path-count";
+        here.append(nameOf(at) + " ", count);
+        step.append(here);
+      } else {
+        const link = document.createElement("a");
+        link.href = "#";
+        link.textContent = nameOf(at);
+        link.title = `Show the whole of ${nameOf(at)}`;
+        link.addEventListener("click", (event) => {
+          event.preventDefault();
+          for (const sub of target.querySelectorAll(".list-group")) sub.open = true;
+        });
+        step.append(link);
+      }
+      steps.prepend(step);
+    }
+    path.append(steps);
+    group.querySelector(":scope > summary").after(path);
+  }
+  function groupButton(group, level) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.for = group.dataset.group;
+    if (level > 1) button.style.paddingLeft = `${12 + (level - 2) * 16}px`;
+    button.addEventListener("click", () => {
+      const parents = [];
+      for (let up = group.parentElement.closest(".list-group"); up; up = up.parentElement.closest(".list-group")) parents.push(up);
+      if (parents.every((p) => p.open)) { group.open = !group.open; return; }
+      // inside a group not shown: it opens with this subgroup alone
+      let child = group;
+      for (const up of parents) {
+        if (!up.open) for (const other of subgroups(up)) other.open = other === child;
+        up.open = true;
+        child = up;
+      }
+      group.open = true;
+    });
+    return button;
+  }
+  function drawBar(root) {
+    const bar = barOf(root);
+    if (!bar) return;
+    const tops = [...root.querySelectorAll(":scope > .list-group")];
+    root.classList.toggle("groups-in-bar", tops.length > 0);
+    const was = bar.querySelector(".list-chip.open");
+    const open = was && was.dataset.group;   // the list drawn again: its menu stays open
+    bar.replaceChildren();
+    for (const group of root.querySelectorAll(".list-group")) drawPath(group);
+    for (const group of tops) {
+      const chip = document.createElement("div");
+      chip.className = "list-chip";
+      chip.dataset.group = group.dataset.group;
+      chip.append(groupButton(group, 1));
+      if (subgroups(group).length) {
+        const name = nameOf(group);
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "list-chip-more";
+        more.textContent = "▾";
+        more.title = `Subgroups of ${name}`;
+        more.setAttribute("aria-label", more.title);
+        const menu = document.createElement("div");
+        menu.className = "list-chip-menu";
+        const add = (parent, level) => { for (const sub of subgroups(parent)) { menu.append(groupButton(sub, level)); add(sub, level + 1); } };
+        add(group, 2);
+        const show = (on) => { chip.classList.toggle("open", on); more.setAttribute("aria-expanded", String(on)); };
+        show(open === group.dataset.group);
+        more.addEventListener("click", () => { closeMenus(chip); show(!chip.classList.contains("open")); });
+        chip.append(more, menu);
+      }
+      bar.append(chip);
+    }
+    syncBar(root);
+  }
+  function syncBar(root) {
+    const bar = barOf(root);
+    if (!bar) return;
+    const groups = new Map([...root.querySelectorAll(".list-group")].map((g) => [g.dataset.group, g]));
+    for (const button of bar.querySelectorAll("button[data-for]")) {
+      const group = groups.get(button.dataset.for);
+      if (!group) continue;
+      let shown = group.open;
+      for (let up = group.parentElement.closest(".list-group"); up; up = up.parentElement.closest(".list-group")) shown = shown && up.open;
+      button.setAttribute("aria-pressed", String(shown));
+      button.textContent = `${shown ? "▾" : "▸"} ${group.querySelector(":scope > summary h2").textContent.replace(/\s+/g, " ").trim()}`;
+      button.hidden = group.hidden;
+      if (button.parentElement.classList.contains("list-chip")) button.parentElement.hidden = group.hidden;
+    }
+    // a group's path shows over its own items; with none of its own, only
+    // when no subgroup is shown under it (it would be an empty page)
+    for (const group of groups.values()) {
+      const path = group.querySelector(":scope > .list-path");
+      if (!path) continue;
+      const own = [...group.querySelectorAll("[data-list-item]:not([hidden])")].some((i) => i.closest(".list-group") === group);
+      path.hidden = !own && subgroups(group).some((sub) => sub.open && !sub.hidden);
+      path.querySelector(".list-path-count").textContent = group.querySelector(":scope > summary .list-count").textContent;
+    }
+  }
+  document.addEventListener("click", (event) => closeMenus(event.target.closest(".list-chip")));
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenus(); });
   function attach(root) {
     if (!root) return;
     const input = fieldOf(root.dataset.list);
@@ -145,8 +280,9 @@ const OmniaList = (function () {
       });
     }
     folds(root);
+    drawBar(root);
     apply(root);
   }
-  return {attach, apply: (root) => { if (root) { folds(root); apply(root); } }};
+  return {attach, apply: (root) => { if (root) { folds(root); drawBar(root); apply(root); } }};
 })();
 </script>

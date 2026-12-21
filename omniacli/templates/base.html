@@ -154,6 +154,28 @@ details.group > summary h2 { display: inline; font-size: 17px; }
 details.list-group > :not(summary) { margin-left: 14px; }
 details.list-group.level-2 > summary h2 { font-size: 15px; } details.list-group.level-3 > summary h2,
 details.list-group.level-4 > summary h2 { font-size: 14px; }
+/* the groups on the line of the list's title (groups_bar): one not shown
+   takes no room below */
+.groups-in-bar .list-group:not([open]), .groups-in-bar .list-group > summary { display: none; }
+/* one shown: its path over its items (.crumbs), all at the same margin */
+.groups-in-bar .list-group > :not(summary) { margin-left: 0; }
+.groups-in-bar .list-path ol { margin: 0 0 8px; font-size: 14px; }
+.list-path[hidden] { display: none; }
+.groups-in-bar .list-group > [data-list-box] + .list-group { margin-top: 16px; }
+.list-groups { flex: 1 1 0; min-width: 200px; display: flex; flex-wrap: wrap; gap: 8px; padding-left: 12px; }
+.list-groups:empty, .fold.closed .list-groups { visibility: hidden; }
+.list-chip { position: relative; display: flex; }
+.list-chip[hidden] { display: none; }
+.list-groups button { color: var(--muted); }
+.list-groups button[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.list-groups button:hover { color: var(--accent); }
+.list-chip > button:first-child:not(:last-child) { border-radius: var(--r) 0 0 var(--r); }
+.list-chip > .list-chip-more { border-radius: 0 var(--r) var(--r) 0; border-left: 0; padding: 5px 9px; }
+.list-chip-menu { display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 11; min-width: 100%;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--r); padding: 4px 0; }
+.list-chip.open .list-chip-menu { display: block; }
+.list-chip-menu button { display: block; width: 100%; text-align: left; white-space: nowrap; border: 0; background: none; }
+.list-chip-menu button[hidden] { display: none; }
 .group-box textarea { width: 100%; font: inherit; padding: 5px 8px; border: 1px solid var(--border);
   border-radius: var(--r); background: var(--bg); color: var(--text); }
 header a { color: var(--text); text-decoration: none; }
@@ -457,6 +479,8 @@ summary { cursor: pointer; color: var(--muted); }
 /* the list a page was opened from: previous and next (the script at the end) */
 .item-nav { display: flex; align-items: center; gap: 8px; margin: -6px 0 14px; font-size: 13px; }
 .item-nav .muted { min-width: 5em; text-align: center; }
+/* the page's title moves on the bar's line, at its right end */
+.item-nav > h1 { margin: 0 0 0 auto !important; text-align: right; }   /* over a heading's own inline margin */
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 16px; }
 @media (max-width: 700px) {
   main { padding: 16px; }
@@ -598,6 +622,9 @@ window.addEventListener("pageshow", (event) => { if (event.persisted) location.r
   bar.append(step(at - 1, "◀ Previous"), count, step(at + 1, "Next ▶"), back);
   const crumbs = document.querySelector("main nav.crumbs");
   if (crumbs) crumbs.after(bar); else document.querySelector("main").prepend(bar);
+  // the page's title (its first heading after the bar) joins the bar's line, so the page starts higher
+  const title = [...document.querySelectorAll("main h1")].find((h) => bar.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING);
+  if (title) bar.append(title);
   // ← and → too, when no field has the keys
   document.addEventListener("keydown", (event) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest("input, textarea, select, [contenteditable]")) return;
