@@ -39,7 +39,7 @@ The commit of each repository goes to the job's log and result.
 folder on one drive letter (builds_letter, W by default), attached when
 OmniaCLI starts the machine: a step finds {sources} at W:\\<build>\\sources,
 {work} and {output} next to it, {tools} at W:\\tools. The machine keeps
-only the recipe's virtualenv, on its own disk (VENVS\\<build>): {python}.
+only the recipe's virtualenv, on its own disk (<builds_local>\\venvs\\<build>): {python}.
 """
 
 from __future__ import annotations
@@ -91,7 +91,8 @@ def mirror_path(builds_dir: Path, url: str) -> Path:
 # the shared folder of the build machines: builds_dir/vm, as a VM names it
 VBOX_SHARE = "builds"
 # where a Windows build machine keeps the recipes' virtualenvs
-VENVS = "C:\\omniacli\\venvs"
+LOCAL = "C:\\omniacli"  # OmniaCLI's folder on a build machine's own disk (builds_local)
+CMD = "C:\\Windows\\System32\\cmd.exe"
 FOLDERS = ("sources", "work", "output")
 
 
@@ -109,17 +110,20 @@ def tools_dir(builds_dir: Path) -> Path:
     return share_dir(builds_dir) / "tools"
 
 
-def venv_dir(build: str) -> str:
-    return f"{VENVS}\\{build}"
+def venv_dir(build: str, local: str = LOCAL) -> str:
+    return f"{local}\\venvs\\{build}"
 
 
-def places(build: str, letter: str) -> dict[str, str]:
-    """{sources}, {work}, {output}, {tools}, {inputs} and {python} in a Windows build machine."""
+def places(build: str, letter: str, local: str = LOCAL) -> dict[str, str]:
+    """{sources}, {work}, {output}, {tools}, {inputs}, {local} (a folder of
+    the build's own on the machine's disk), {python} and {cmd} in a Windows
+    build machine."""
     root = f"{letter}:\\{build}"
     return {"sources": f"{root}\\sources", "work": f"{root}\\work", "output": f"{root}\\output",
             "inputs": f"{root}\\inputs",
-            "tools": f"{letter}:\\tools", "venv": venv_dir(build),
-            "python": f"{venv_dir(build)}\\Scripts\\python.exe"}
+            "tools": f"{letter}:\\tools", "venv": venv_dir(build, local),
+            "python": f"{venv_dir(build, local)}\\Scripts\\python.exe",
+            "local": f"{local}\\work\\{build}", "cmd": CMD}
 
 
 def in_machine(path: str) -> str:

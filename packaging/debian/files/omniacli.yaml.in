@@ -37,6 +37,8 @@ jobs_dir: /var/lib/omniacli/jobs
 # builds_dir: /var/lib/omniacli/builds
 # the drive letter a build machine sees <builds_dir>/vm on (default W):
 # builds_letter: W
+# the folder of a build machine's own disk for the virtualenvs and {local}:
+# builds_local: C:\omniacli
 servers_file: /var/lib/omniacli/servers.yaml
 
 # the files the web interface writes; by default next to servers_file

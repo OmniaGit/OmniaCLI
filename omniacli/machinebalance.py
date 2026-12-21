@@ -51,6 +51,8 @@ class Candidate:
     # percent of its computer, None when it is not known
     load: float | None = None
     commands: dict[str, str] = field(default_factory=dict)  # name -> label
+    # the names of its variables; None: an OmniaCLI of before does not say
+    variables: set[str] | None = None
 
     @property
     def name(self) -> str:
@@ -129,6 +131,7 @@ class Balance:
         """found, from the machine's row, the same here and on a link."""
         found.machine_state = row.get("state") or ""
         found.commands = {c["name"]: c.get("label") or c["name"] for c in row.get("commands") or []}
+        found.variables = set(row["variables"]) if "variables" in row else None
         if row.get("error"):
             found.why = row["error"]
         elif not row.get("can_run"):

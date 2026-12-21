@@ -95,9 +95,13 @@ class Spaces:
         return found
 
     def root(self, name: str) -> Path:
-        self.share(name)
+        share = self.share(name)
         root = self.load().path(name)
-        root.mkdir(parents=True, exist_ok=True)
+        if share.own_folder:
+            if not root.is_dir():
+                raise SpaceRefused(f"the folder of the shared space {name} is not there: {root}", 409)
+        else:
+            root.mkdir(parents=True, exist_ok=True)
         return root
 
     def seen_by(self, share: Share) -> dict[str, "vmshares.MachineAccess"]:
@@ -169,6 +173,26 @@ class Spaces:
             if missing:
                 raise SpaceRefused(f"No {what} {', '.join(missing)}")
 
+    def check_folder(self, share: Share, before: Share | None, config: Shares) -> None:
+        """A folder of its own is there, of no other space and not
+        OmniaCLI's; a space keeps the folder it was made with."""
+        if before is not None:
+            if share.own_folder != before.own_folder:
+                raise SpaceRefused("A space keeps its folder: make another space for another folder")
+            return
+        if not share.own_folder:
+            return
+        folder, settings = Path(share.own_folder).resolve(), self.settings
+        if not folder.is_dir():
+            raise SpaceRefused(f"There is no folder {share.own_folder}")
+        taken = {n: config.path(n) for n in config.shares}
+        for whose, other in (*((f"the space {n}", p) for n, p in taken.items()), ("the spaces", config.folder),
+                             *(("OmniaCLI", p) for p in (settings.vm_shares_file.parent, settings.jobs_dir,
+                                                         settings.backup_dir, settings.builds_dir) if p)):
+            other = Path(other).resolve()
+            if folder == other or other in folder.parents or folder in other.parents:
+                raise SpaceRefused(f"{share.own_folder} is of {whose} ({other}): a space has a folder of its own")
+
     async def save(self, original: str, share: Share) -> None:
         """A new space, or one changed (original: its name before)."""
         async with self.lock:
@@ -180,17 +204,19 @@ class Spaces:
             if original and self.jobs.is_busy(self.key(original)):
                 raise SpaceRefused(f"A job works on {original}: change it when it ends")
             self.check(share, config.shares.get(original))
+            self.check_folder(share, config.shares.get(original), config)
             kept = {n: s for n, s in config.shares.items() if n != original}
             vmshares.check_letters({**kept, name: share})
             if original and original != name:
                 used = self.recipes(original)
                 if used:
                     raise SpaceRefused(f"{original} is named by {', '.join(used)}: it keeps its name")
-                old, new = config.path(original), config.path(name)
-                if new.exists():
-                    raise SpaceRefused(f"{new} exists already: the space cannot take that name")
-                if old.exists():
-                    await asyncio.to_thread(old.rename, new)
+                if not share.own_folder:
+                    old, new = config.path(original), config.path(name)
+                    if new.exists():
+                        raise SpaceRefused(f"{new} exists already: the space cannot take that name")
+                    if old.exists():
+                        await asyncio.to_thread(old.rename, new)
                 await asyncio.to_thread(sharesync.move_state, self.state_dir, original, name)
             config.shares = {**kept, name: share}
             await asyncio.to_thread(self._write, config)
@@ -204,10 +230,11 @@ class Spaces:
                 raise SpaceRefused(f"No shared space {name}", 404)
             if self.jobs.is_busy(self.key(name)):
                 raise SpaceRefused(f"A job works on {name}: remove it when it ends")
+            folder = config.path(name)
             del config.shares[name]
             await asyncio.to_thread(vmshares.save, self.settings.vm_shares_file, config)
         await asyncio.to_thread(sharesync.drop_state, self.state_dir, name)
-        return config.path(name)
+        return folder
 
     async def follow(self, change: Callable[[Share], None]) -> None:
         """change(share) on every space: a machine renamed, a user gone. The

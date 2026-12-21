@@ -1519,10 +1519,24 @@ page. One recipe serves the three stages, chosen when **Run** is pressed:
 A block does one thing: **merge** the stage (in OmniaCLI's clones only), **run**
 steps in a machine, **check** the junit results of a run block, ask for an
 **approval**, **push** the merges, **tag** the commits, **copy** the files to a
-space or a folder. *After* says which blocks it waits for (`build`,
+space. *After* says which blocks it waits for (`build`,
 `tests if failed`, `tests always`); a block may be of some stages only, and is
 passed in the others.
 
+- A recipe names no path of one computer, so that it is the same on every
+  OmniaCLI and in the product's repository; one with a path is not saved:
+
+  | In the recipe | What it is | Who says where |
+  |---|---|---|
+  | `{repo:<name>}` | the sources of one of its repositories, at the run's commit | OmniaCLI |
+  | `{machine:<name>}` | a program or a folder of the machine that does it | the **Variables** of that machine (Virtual machines page) |
+  | `{space:<name>}` | where a copy goes | the space of the OmniaCLI that runs it |
+  | `{output}`, `{work}`, `{tools}` | the folders of the block, and OmniaCLI's tools | OmniaCLI |
+  | `{local}` | a folder of the block's own on the machine's disk, faster than those (`builds_local`) | OmniaCLI |
+  | `{python}`, `{cmd}` | the block's virtualenv, the Windows command prompt | OmniaCLI |
+
+  A space may be a folder that is there already (*Its folder*). Check says
+  which machine has no such variable.
 - The commits are taken once, before the first block: every block works on the
   same ones.
 - The merge stays here until the push block, so put that after the tests and

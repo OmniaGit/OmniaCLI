@@ -208,3 +208,30 @@ async def test_the_machine_of_a_command_sees_the_space_made_for_it(pair):  # noq
     assert resp.json() == {"created": True, "machine": False}
     [made] = (await there.get("/api/vm-shares", headers=_h(there))).json()["shares"]
     assert made["machines"] == []
+
+
+async def test_a_space_on_a_folder_that_is_there(env, client, tmp_path):  # noqa: F811
+    own = tmp_path / "software"
+    assert "no folder" in (await make(client, "software", own_folder=str(own), expect=400))["error"]
+    (own / "App").mkdir(parents=True)
+    (own / "App" / "a.txt").write_text("one")
+    await make(client, "software", own_folder=str(own) + "/")
+    config = vmshares.load(env["settings"].vm_shares_file)
+    assert config.path("software") == own and not (config.folder / "software").exists()
+    got = await client.get("/api/vm-shares/software/files?path=App", headers=as_user("admin"))
+    assert [e["name"] for e in got.json()["entries"]] == ["a.txt"]
+    # of one space only, never OmniaCLI's
+    for other in (own / "App", tmp_path if tmp_path != own else own, config.folder.parent):
+        assert "a folder of its own" in (await make(client, "other", own_folder=str(other), expect=400))["error"]
+    assert "full path" in (await make(client, "other", own_folder="/", expect=400))["error"]
+    # it keeps its folder, whatever its name
+    assert "keeps its folder" in (await make(client, "software", original="software", expect=400))["error"]
+    await make(client, "sw", original="software", own_folder=str(own))
+    assert vmshares.load(env["settings"].vm_shares_file).path("sw") == own and (own / "App" / "a.txt").is_file()
+    # gone (a disk not mounted): said, not made again
+    own.rename(tmp_path / "away")
+    got = await client.get("/api/vm-shares/sw/files", headers=as_user("admin"))
+    assert got.status_code == 409 and "is not there" in got.text and not own.exists()
+    (tmp_path / "away").rename(own)
+    resp = await client.post("/api/vm-shares/sw/delete", headers=as_user("admin"))
+    assert resp.json()["kept"] == str(own) and (own / "App" / "a.txt").is_file()

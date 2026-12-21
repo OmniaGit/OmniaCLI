@@ -23,7 +23,7 @@ leaves the VM as it is.</p>
     <thead><tr><th>Machine</th><th>State</th><th>Type</th><th>Backup</th><th></th></tr></thead>
     {% for m in machines %}
     <tr {{ item(m.name ~ " " ~ m.label ~ " " ~ m.type_label ~ " " ~ m.state ~ " " ~ m.describe ~ " " ~ m.backup_text) }}
-        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "role": m.role, "type": m.type, "backup": m.backup, "values": m.settings, "commands": m.commands, "account": m.account} | tojson }}'>
+        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "role": m.role, "type": m.type, "backup": m.backup, "values": m.settings, "commands": m.commands, "variables": m.variables, "account": m.account} | tojson }}'>
       <td><strong>{{ m.name }}</strong>{% if m.role %} <span class="badge" title="{{ 'It builds programs' if m.role == 'build' else 'It installs and tests what is built' }}">{{ m.role }}</span>{% endif %}{% if m.label %}<br><span class="muted">{{ m.label }}</span>{% endif %}</td>
       <td>{% if m.error %}<span class="error">{{ m.error }}</span>
         {% else %}<span class="status {{ 'success' if m.ready else ('running' if m.state in ('running', 'starting', 'stopping', 'paused') else '') }}">{{ m.state }}</span>
@@ -173,6 +173,11 @@ document.getElementById("shares-folder-save")?.addEventListener("click", async (
       <tbody></tbody>
     </table>
     <div class="actions"><button type="button" id="machine-command-add">Add command</button></div>
+    <h3 style="margin-bottom: 4px">Variables</h3>
+    <p class="muted" style="margin-top: 0">What is where on this machine, one for each line: a recipe names it
+      <span class="mono">{machine:python312}</span>, and each machine says its own.</p>
+    <textarea id="machine-variables" class="mono" rows="4" spellcheck="false" style="width: 100%; box-sizing: border-box"
+      placeholder="python312=C:\Python312\python.exe"></textarea>
     <div class="form-grid">
       <label for="machine-backup-link">Backup on</label>
       <div><select id="machine-backup-link"><option value="">this OmniaCLI</option>{% for l in links %}<option value="{{ l }}">link {{ l }}</option>{% endfor %}</select></div>
@@ -375,6 +380,8 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
     }
     commandRows.replaceChildren();
     for (const c of model.commands || []) addCommand(c);
+    document.getElementById("machine-variables").value =
+      Object.entries(model.variables || {}).map(([name, value]) => `${name}=${value}`).join("\n");
     document.getElementById("machine-guest-user").value = model.account || (typeSelect.selectedOptions[0] || {dataset: {}}).dataset.account || "";
     document.getElementById("machine-guest-password").value = "";
     document.getElementById("machine-backup-link").value = (model.backup || {}).link || "";
@@ -451,7 +458,7 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
       commands[get("name")] = {script: get("script"), args: get("args"), label: get("label"), timeout: Number(get("timeout")) || 3600};
     }
     const data = await post("save", {original, name: document.getElementById("machine-name").value.trim(),
-      commands, guest_user: document.getElementById("machine-guest-user").value.trim(),
+      commands, variables: document.getElementById("machine-variables").value, guest_user: document.getElementById("machine-guest-user").value.trim(),
       guest_password: document.getElementById("machine-guest-password").value,
       label: document.getElementById("machine-label").value, role: document.getElementById("machine-role").value, type: typeSelect.value, values,
       backup_vm: document.getElementById("machine-backup-vm").value.trim(),

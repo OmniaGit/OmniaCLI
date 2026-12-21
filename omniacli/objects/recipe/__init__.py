@@ -102,8 +102,7 @@ def _check_blocks(recipe: Recipe) -> None:
         elif block.kind == COPY:
             space = SPACE.fullmatch(block.detail)
             if not (space or os.path.isabs(block.detail)) or ".." in block.detail.split("/"):
-                raise ConfigError(f"{where}: its detail is where the files go: space:<name>/<folder>, or the full "
-                                  "path of a folder")
+                raise ConfigError(f"{where}: its detail is where the files go: {{space:<name>}}/<folder>")
             if not any(b.files for b in recipe.before(block, RUN)):
                 raise ConfigError(f"{where}: no run block before it says the files it makes")
         elif block.kind == PUSH:
@@ -193,23 +192,24 @@ class RecipeType(ObjectType):
                 Field("stages", "Only in", placeholder="all", help="develop, test, production: some of them"),
                 Field("files", "Files", placeholder="*.exe", help="Run: what it makes. Copy: which of them"),
                 Field("detail", "Detail", help="Check: tests failures <= 0. Approval: 24h The question. "
-                                               "Copy: space:<name>/<folder>, or a folder of this host"),
+                                               "Copy: {space:<name>}/<folder>"),
             ), "Each starts when those it comes after have ended well; with none, at once. In a stage that is not its "
                "own a block is passed."),
             Table("steps", "Steps of the run blocks", (
                 Field("block", "Block", required=True),
                 Field("label", "Step"),
-                Field("script", "Program", required=True, help="Its full path in the machine, or {python}"),
-                Field("args", "Arguments", help='Split at spaces, "…" kept whole; {sources}, {output}, {work}, '
-                                                '{tools}, {python} are filled'),
+                Field("script", "Program", required=True, help="{cmd}, {python}, or {machine:<name>}: a variable of "
+                                                                      "the machine"),
+                Field("args", "Arguments", help='Split at spaces, "…" kept whole. {repo:<name>}: the sources of '
+                                                'a repository; {output}, {local}, {tools}, {python}'),
                 Field("timeout", "Seconds at most", kind="number", default=3600),
                 Field("desktop", "Desktop", kind="checkbox", help="In the desktop session, for what has windows"),
             ), "In this order."),
-            Field("python", "Python in the machine", kind="path",
+            Field("python", "Python in the machine", placeholder="{machine:python312}",
                   help="The interpreter its virtualenv is made with; empty: none"),
-            Field("requirements", "Requirements", kind="lines", help="Files of the sources: <folder>/requirements.txt"),
+            Field("requirements", "Requirements", kind="lines", help="{repo:<name>}/requirements.txt"),
             Field("tools", "Tools", kind="lines", help="Of OmniaCLI's tools folder"),
-            Field("env", "Environment", kind="lines", placeholder="NAME={sources}\\api"),
+            Field("env", "Environment", kind="lines", placeholder="NAME={repo:api}"),
             Field("first_number", "First number", kind="number", default=1,
                   help="The lowest <n> of its versions <year>.1.<n>"),
         ]
@@ -294,6 +294,10 @@ class RecipeType(ObjectType):
         if type == REPOSITORY:
             for row in data.get("sources", []):
                 row[REPOSITORY] = new if row[REPOSITORY] == old else row[REPOSITORY]
+            was, now = f"{{repo:{old}}}", f"{{repo:{new}}}"
+            steps = data.get("steps", [])
+            for row, keys in ((data, ("env", "requirements")), *((r, ("script", "args")) for r in steps)):
+                row.update({k: row[k].replace(was, now) for k in keys if k in row})
         elif type in (BALANCER, MACHINE):
             was, now = (f"{BALANCER}:{old}", f"{BALANCER}:{new}") if type == BALANCER else (old, new)
             for row in data.get("machines", []):
@@ -302,7 +306,7 @@ class RecipeType(ObjectType):
             for row in data["blocks"]:
                 match = SPACE.fullmatch(row.get("detail", "")) if row["kind"] == COPY else None
                 if match and match.group(1) == old:
-                    row["detail"] = f"space:{new}{match.group(2) or ''}"
+                    row["detail"] = f"{{space:{new}}}{match.group(2) or ''}"
         return self.parse(recipe.name, data)
 
     async def conflict(self, ctx: Context, recipe: Recipe, others: dict) -> str:
@@ -310,6 +314,10 @@ class RecipeType(ObjectType):
             _, refs = await _ready(ctx, recipe)
         except ConfigError as exc:
             return str(exc)
+        fixed = recipeops.absolute(recipe)
+        if fixed:
+            return (f"A recipe names no path of one computer ({'; '.join(fixed)}): {{repo:<name>}}, "
+                    "{machine:<name>}, {space:<name>}, {local}, {cmd} say it on each OmniaCLI")
         balance = ctx.services["balance"]
         for ref in refs:
             if ref.link and ref.link not in balance.settings.link_targets:

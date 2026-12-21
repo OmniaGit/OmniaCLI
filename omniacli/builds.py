@@ -142,7 +142,7 @@ import yaml
 from .config import SERVER_NAME, ConfigError
 from .workspacehelper import REPOSITORY as REPOSITORY_NAME
 from .workspaceops import BRANCH, REPOSITORY_URL
-from .virtualmachines import (MAX_COMMAND_TIMEOUT, Command, MachineRef, VirtualMachine, parse_args,
+from .virtualmachines import (MAX_COMMAND_TIMEOUT, VARIABLE, Command, MachineRef, VirtualMachine, parse_args,
                               parse_command, parse_machine_ref)
 
 BUILD_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -177,9 +177,11 @@ KEYS = ("label", "build_on", "install_on", "install", "actions", "kept_by", *SCR
 # what of a recipe goes to a linked OmniaCLI that builds it (linked_recipe)
 LINKED_KEYS = ("label", "type", "repositories", "venv", "tools", "services", "env", "steps", "results")
 # what a step's script and arguments may name: its paths in the machine
-PLACES = ("sources", "work", "output", "tools", "inputs", "venv", "python")
+PLACES = ("sources", "work", "output", "tools", "inputs", "local", "cmd", "venv", "python")
+# {machine:<name>}: a variable of the machine that does it (virtualmachines.py)
+MACHINE_PLACE = "machine:"
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-PLACE = re.compile(r"\{([a-z_]+)\}")
+PLACE = re.compile(r"\{([a-z_]+(?::[^{}]*)?)\}")
 STEP_NAME = "step"
 # a space of sync: its name (vmshares.SHARE_NAME), then a folder of it
 SYNC_ENTRY = re.compile(r"([a-z0-9][a-z0-9_-]{0,31})(/.*)?")
@@ -555,10 +557,21 @@ def fill(text: str, places: dict[str, str]) -> str:
 def check_places(text: str, where: str, python: bool) -> None:
     """The {place}s a step names: its paths in the machine."""
     for place in PLACE.findall(text):
-        if place not in PLACES:
+        if place.startswith(MACHINE_PLACE):
+            if not VARIABLE.fullmatch(place[len(MACHINE_PLACE):]):
+                raise ConfigError(f"{where}: {{{place}}} names no variable of a machine")
+        elif place not in PLACES:
             raise ConfigError(f"{where}: no place {{{place}}} (they are {', '.join('{' + p + '}' for p in PLACES)})")
         if place in ("python", "venv") and not python:
             raise ConfigError(f"{where}: {{{place}}} with no venv")
+
+
+def machine_variables(recipe: "Recipe") -> set[str]:
+    """The variables of the machine the recipe names: {machine:<name>}."""
+    texts = [recipe.venv.python if recipe.venv is not None else "", *recipe.env.values(),
+             *(text for step in recipe.steps for text in (step.script, *step.args))]
+    return {place[len(MACHINE_PLACE):] for text in texts for place in PLACE.findall(text)
+            if place.startswith(MACHINE_PLACE)}
 
 
 def parse_recipe(data: dict, where: str) -> Recipe:
@@ -589,6 +602,7 @@ def parse_recipe(data: dict, where: str) -> Recipe:
         python = str(value.get("python") or "").strip()
         if not python:
             raise ConfigError(f"{where}, venv: no python (the base interpreter in the machine)")
+        check_places(python, f"{where}, venv", False)
         requirements = [_relative(r, f"{where}, venv, requirements")
                         for r in _names(value.get("requirements"), where, "requirements")]
         names = {r.name for r in repositories}

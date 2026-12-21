@@ -46,7 +46,9 @@ from .jobs import JobFailed
 _logger = logging.getLogger(__name__)
 
 # the keys of a machine's mapping the core reads
-CORE_KEYS = ("type", "label", "role", "backup", "commands", "shares")
+CORE_KEYS = ("type", "label", "role", "backup", "commands", "variables", "shares")
+# {machine:<name>} in a recipe: what is where on this machine
+VARIABLE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 # what a machine is for (builds.py): it builds, or it installs and tests a
 # build; no role, either
 ROLES = ("build", "test")
@@ -140,6 +142,29 @@ def parse_commands(value, where: str) -> dict[str, Command]:
     return {str(name): parse_command(str(name), data, where) for name, data in value.items()}
 
 
+def parse_variables(value, where: str) -> dict[str, str]:
+    """{name: value}, or its lines name=value: what a recipe names as
+    {machine:<name>}, such as the path of a program on this machine."""
+    if value in (None, "", {}):
+        return {}
+    if isinstance(value, str):
+        rows = [line.strip().partition("=") for line in value.splitlines() if line.strip()]
+        if not all(equal for _, equal, _ in rows):
+            raise ConfigError(f"{where}: its variables are name=value, one for each line")
+        value = {name.strip(): given for name, _, given in rows}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}: variables is a mapping of names")
+    out = {}
+    for name, given in value.items():
+        given = str(given if given is not None else "").strip()
+        if not VARIABLE.fullmatch(str(name)):
+            raise ConfigError(f"{where}: the variable {name!r}: lower case letters, digits, - and _, up to 32")
+        if not given or "\n" in given or "{" in given:
+            raise ConfigError(f"{where}: the variable {name} is one line, with no {{")
+        out[str(name)] = given
+    return out
+
+
 @dataclass
 class Backup:
     """The machine a job goes to when this one cannot take it: vm on this
@@ -165,6 +190,8 @@ class VirtualMachine:
     backup: Backup | None = None
     # its commands, by name
     commands: dict[str, Command] = field(default_factory=dict)
+    # {name: value}: what a recipe names as {machine:<name>}
+    variables: dict[str, str] = field(default_factory=dict)
     # the shared spaces it sees (vmshares.py): None, all of them
     shares: list[str] | None = None
     # what the type's parse_options returned (None while error is set)
@@ -243,11 +270,13 @@ def parse_machine(name: str, data, types: dict) -> VirtualMachine:
     if backup is not None and not backup.link and backup.vm == name:
         raise ConfigError(f"{where}: it cannot be its own backup")
     commands = parse_commands(data.get("commands"), where)
+    variables = parse_variables(data.get("variables"), where)
     shares = data.get("shares")
     if shares is not None and not (isinstance(shares, list) and all(isinstance(x, str) for x in shares)):
         raise ConfigError(f"{where}: shares is a list of share names")
     vm = VirtualMachine(name=name, type=type_name, label=label, role=role, backup=backup, commands=commands,
-                        shares=sorted(set(shares)) if shares is not None else None, data=dict(data))
+                        variables=variables, data=dict(data),
+                        shares=sorted(set(shares)) if shares is not None else None)
     vm_type = types.get(type_name)
     if vm_type is None:
         vm.error = f"no plugin of the type {type_name} is loaded"
@@ -291,6 +320,8 @@ def to_dict(vm: VirtualMachine, vm_type=None) -> dict:
         out["backup"] = vm.backup.to_dict()
     if vm.commands:
         out["commands"] = {name: vm.commands[name].to_dict() for name in sorted(vm.commands)}
+    if vm.variables:
+        out["variables"] = dict(sorted(vm.variables.items()))
     if vm.shares is not None:
         out["shares"] = list(vm.shares)
     out.update(own)

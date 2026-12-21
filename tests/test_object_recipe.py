@@ -27,12 +27,13 @@ DATA = {
         {"name": "build", "kind": "run", "after": "passed", "files": "*.exe"},
         {"name": "push", "kind": "push", "after": "build"},
         {"name": "tag", "kind": "tag", "after": "push"},
-        {"name": "copy", "kind": "copy", "after": "tag", "files": "*.exe", "detail": "/published"}],
+        {"name": "copy", "kind": "copy", "after": "tag", "files": "*.exe", "detail": "{space:published}"}],
     "steps": [
-        {"block": "tests", "script": "C:\\tools\\unit.exe", "args": "\"{output}\\junit.xml\""},
-        {"block": "build", "label": "Compile", "script": "C:\\tools\\make.exe",
-         "args": "/src \"{sources}\\api\" {output}\\app.exe"}],
+        {"block": "tests", "script": "{machine:unit}", "args": "\"{output}\\junit.xml\""},
+        {"block": "build", "label": "Compile", "script": "{machine:make}",
+         "args": "/src \"{repo:api}\" {output}\\app.exe"}],
 }
+VARIABLES = "unit=C:\\tools\\unit.exe\nmake=C:\\tools\\make.exe"
 LINE = {"name": "2026", "production": "2026", "test": "2026_candidate", "develop": "dev_2026"}
 
 
@@ -57,11 +58,11 @@ def test_a_recipe_is_read_and_written_back():
     assert ("repository", "api") in kind.uses(recipe) and ("machine", "builder") in kind.uses(recipe)
     assert kind.uses(kind.follow(recipe, "machine", "builder", "other"))[1] == ("machine", "other")
     given = row(data(machines=[{"machine": "balancer:win"}, {"machine": "office:vm"}]), "blocks", "copy",
-                detail="space:share/App")
+                detail="{space:share}/App")
     recipe = kind.parse("app", given)
     assert kind.uses(recipe) == [("repository", "api"), ("balancer", "win"), ("space", "share")]
     moved = kind.follow(kind.follow(recipe, "space", "share", "new"), "balancer", "win", "w2")
-    assert moved.block("copy").detail == "space:new/App" and moved.machines == ["balancer:w2", "office:vm"]
+    assert moved.block("copy").detail == "{space:new}/App" and moved.machines == ["balancer:w2", "office:vm"]
 
 
 def test_the_arguments_keep_windows_paths():
@@ -87,6 +88,8 @@ def test_the_arguments_keep_windows_paths():
     (lambda d: d["steps"].append({"block": "push", "script": "x.exe"}), "is no run block"),
     (lambda d: d.update(machines=[]), "has no machine"),
     (lambda d: row(d, "steps", "build", args="{nowhere}"), "nowhere"),
+    (lambda d: row(d, "steps", "build", args="{repo:web}\\x.bat"), "none of its repositories"),
+    (lambda d: row(d, "steps", "build", script="{machine:A b}"), "nowhere|no place|names no variable"),
 ])
 def test_what_a_recipe_refuses(change, error):
     given = data()
@@ -106,14 +109,16 @@ async def setup(client, fake_vbox, tmp_path, monkeypatch, unit_exit=0):
     fake_vbox(vms=given["vms"])
     resp = await client.post(SAVE, headers=auth(), json={
         "name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
-        "guest_user": "uomnia", "guest_password": "s3cret"})
+        "guest_user": "uomnia", "guest_password": "s3cret", "variables": VARIABLES})
     assert resp.status_code == 200, resp.text
     client.settings.emails["admin"] = "admin@example.com"
     # the fake machine writes no junit: the counts are the test's
     monkeypatch.setattr(recipeops.flows, "junit_counts", lambda files: {
         "files": len(files), "tests": 4, "failures": unit_exit, "errors": 0, "skipped": 0, "passed": 4 - unit_exit})
     await save(client, "repository", "api", url="https://git.example.com/api.git", lines=[LINE])
-    await save(client, "recipe", "app", **row(data(), "blocks", "copy", detail=str(tmp_path / "published")))
+    (tmp_path / "published").mkdir()
+    await save(client, "space", "published", own_folder=str(tmp_path / "published"))
+    await save(client, "recipe", "app", **data())
     return base
 
 
@@ -188,7 +193,7 @@ async def test_tests_that_fail_keep_every_branch_where_it_was(client, fake_vbox,
         "merge": "success", "tests": "failed", "passed": "failed", "build": "skipped", "push": "skipped",
         "tag": "skipped", "copy": "skipped"}
     assert sh("git", "-C", str(base / "api.git"), "for-each-ref") == before
-    assert not (tmp_path / "published").exists()
+    assert not list((tmp_path / "published").iterdir())
     entry = buildhistory.load(client.settings.builds_dir, "app")[-1]
     # its number is used up all the same
     assert entry["status"] == "failed" and entry["version"].endswith(".1.1")
@@ -279,7 +284,8 @@ async def test_who_may_run_it(client, fake_vbox, tmp_path, monkeypatch):
     assert ran["status"] == "failed" and "a user with an email" in ran["error"]
     assert buildhistory.load(client.settings.builds_dir, "app") == []
     # a repository, a line, a machine that are not there are refused at the save
-    for change, error in (({"sources": [{"repository": "gone", "line": "2026"}]}, "no repository gone"),
+    for change, error in (({"sources": [{"repository": "gone", "line": "2026"}], "steps": row(
+            data(), "steps", "build", args="{output}\\app.exe")["steps"]}, "no repository gone"),
                           ({"sources": [{"repository": "api", "line": "2027"}]}, "no line 2027"),
                           ({"machines": [{"machine": "nobody"}]}, "no machine nobody"),
                           ({"machines": [{"machine": "balancer:none"}]}, "no balancer none")):
@@ -332,3 +338,44 @@ def test_the_times_of_the_runs_and_the_forecast():
     graph = recipe_flows.Flow("x", {"a": "", "b": "", "c": ""}, [("a", "c"), ("b", "c")])
     took = {b: recipetimes.Took(s) for b, s in (("a", 10), ("b", 30), ("c", 5))}
     assert recipetimes.whole(graph, took, {"a", "b", "c"}) == (35, [])
+
+
+def test_no_path_of_a_computer_is_in_a_recipe():
+    kind = RecipeType()
+    recipe = kind.parse("app", data(env="A={repo:api}\nL={local}\nU=https://example.com/x", python="{machine:py}",
+                                    requirements="{repo:api}/req.txt"))
+    assert recipeops.absolute(recipe) == []
+    build = recipeops.build_of(recipe, recipe.block("build"), [builds.Repository("api", "https://e.com/x.git", "x")],
+                               [recipeops.MachineRef("vm")]).recipe
+    assert build.env["A"] == "{sources}\\api" and build.venv.requirements == ["api/req.txt"]
+    assert build.steps[0].args == ["/src", "{sources}\\api", "{output}\\app.exe"]
+    assert builds.machine_variables(build) == {"make", "py"}
+    moved = kind.follow(recipe, "repository", "api", "core")
+    assert moved.env["A"] == "{repo:core}" and moved.requirements == ["{repo:core}/req.txt"]
+    assert "{repo:core}" in moved.steps[1].args and moved.sources[0].folder == "api"
+    for change in ({"python": "C:\\py.exe"}, {"python": "/usr/bin/python3"}, {"env": "A=D:/x"},
+                   {"env": "A=\\\\host\\x"}, {"env": "A=/home/me/x"}):
+        assert len(recipeops.absolute(kind.parse("app", data(**change)))) == 1, change
+    for change in ({"script": "/bin/sh"}, {"args": "/OUT:C:\\x"}, {"args": '/c "cd /d E:\\x"'}):
+        assert len(recipeops.absolute(kind.parse("app", row(data(), "steps", "build", **change)))) == 1, change
+    assert recipeops.absolute(kind.parse("app", row(data(), "blocks", "copy", detail="/published")))
+
+
+async def test_a_path_is_not_saved_and_a_missing_variable_is_said(client, fake_vbox, tmp_path, monkeypatch):
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    said = await save(client, "recipe", "app", original="app", expect=400,
+                      **row(data(), "steps", "build", script="C:\\tools\\make.exe"))
+    assert "no path of one computer" in said["error"] and "Compile" in said["error"]
+    machine = {"original": "builder", "name": "builder", "type": "vbox_windows",
+               "values": {"vm": "debian13", "settle": 0}}
+    # a page of before gives no variables: they stay
+    assert (await client.post(SAVE, headers=auth(), json=machine)).status_code == 200
+    page = (await client.get("/objects/machine/builder", headers=auth())).text
+    assert "{machine:make}" in page and "C:\\tools\\make.exe" in page
+    assert (await client.post(SAVE, headers=auth(), json={**machine, "variables": "Bad Name=x"})).status_code == 400
+    assert (await client.post(SAVE, headers=auth(), json={**machine, "variables": "unit=C:\\tools\\unit.exe"})
+            ).status_code == 200
+    found = await ask(client, "recipe", "app", "run", "simulate", stage="develop")
+    assert any(x["level"] == "stop" and "builder has no variable make" in x["text"] for x in found["lines"]), found
+    ran = await done(client, "recipe", "app", "run", stage="develop")
+    assert ran["status"] == "failed" and ran["result"]["blocks"]["build"]["status"] == "failed"

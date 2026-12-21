@@ -3841,7 +3841,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                if vm.key in idle_timers else "",
                "commands": [{"name": c.name, "label": c.label, "script": c.script, "args": shlex.join(c.args),
                              "timeout": c.timeout} for c in vm.commands.values()],
-               "can_run": bool(vm_type and vm_type.can_run_commands),
+               "variables": dict(vm.variables), "can_run": bool(vm_type and vm_type.can_run_commands),
                "uses_credentials": bool(vm_type and vm_type.uses_credentials), "account": "",
                "settings": virtualmachines.to_dict(vm, vm_type),
                "can_share": bool(vm_type and vm_type.can_share), "shares": [
@@ -3978,6 +3978,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 return refuse(f"A job is running on {original}: change it when it ends")
             if data["type"] not in types:
                 return refuse(f"No type {data['type'] or '(none)'} of virtual machine is loaded")
+            # not given (a page or a program of before): they stay
+            data["variables"] = payload["variables"] if "variables" in payload else \
+                vms[original].variables if original else {}
             if original and vms[original].shares is not None:
                 # the spaces written before the accesses that it names
                 data["shares"] = list(vms[original].shares)
@@ -5075,8 +5078,13 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if vm.type != "vbox_windows":
             raise JobFailed(f"{vm.name} is a {vm.type} machine: a recipe runs on Windows machines "
                             "(vbox_windows) for now")
-        where = buildsources.places(build.name, settings.builds_letter)
-        cmd = "C:\\Windows\\System32\\cmd.exe"
+        where = {**buildsources.places(build.name, settings.builds_letter, settings.builds_local),
+                 **{f"{builds.MACHINE_PLACE}{name}": value for name, value in vm.variables.items()}}
+        missing = sorted(builds.machine_variables(recipe) - set(vm.variables))
+        if missing:
+            raise JobFailed(f"{vm.name} has no variable {', '.join(missing)}: give it on the Virtual machines page "
+                            "of its OmniaCLI")
+        cmd = where["cmd"]
         # the folder of the builds must be there: a machine that was
         # running before it was attached gets it at its next start
         buildhistory.enter(progress, "machine")
@@ -5091,9 +5099,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                             f"when OmniaCLI starts it (shut {vm.name} down, then run the build again)") from None
         if recipe.venv is not None:
             buildhistory.enter(progress, "venv")
-            venv = buildsources.venv_dir(build.name)
+            venv = where["venv"]
             job.log(f"--- the virtualenv {venv}")
-            await run_in_machine(job, vm, vm_type, recipe.venv.python, ["-m", "venv", venv], 1800)
+            await run_in_machine(job, vm, vm_type, builds.fill(recipe.venv.python, where), ["-m", "venv", venv], 1800)
             for req in recipe.venv.requirements:
                 await run_in_machine(job, vm, vm_type, where["python"],
                                      ["-m", "pip", "install", "--disable-pip-version-check", "-r",
@@ -5133,7 +5141,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             (host_dir / name).write_bytes(data)
         for name in (f"step{n}.log", f"step{n}.status", f"step{n}.stop", f"watch{n}.log"):
             (host_dir / name).unlink(missing_ok=True)
-        cmd, here = "C:\\Windows\\System32\\cmd.exe", desktopstep.folder(where)
+        cmd, here = where["cmd"], desktopstep.folder(where)
 
         async def logged_in() -> bool:
             try:

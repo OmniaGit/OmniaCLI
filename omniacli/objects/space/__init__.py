@@ -216,6 +216,8 @@ class SpaceType(ListedType):
 
     def fields(self) -> list:
         return [
+            Field("own_folder", "Its folder", kind="path", placeholder="empty: OmniaCLI makes one",
+                  help="A folder of this computer that is there already; a space keeps the folder it was made with"),
             Field("letter", "Drive letter", kind="select", choices=LETTERS,
                   help="In a Windows machine, unless its row gives another"),
             Field("limit_gb", "Size limit (GB)", kind="number", placeholder="empty: none",
@@ -264,10 +266,11 @@ class SpaceType(ListedType):
             "machines": {n: {"access": r.get("access") or READ, "letter": r.get("letter") or ""}
                          for n, r in rows("machines", "machine").items()},
             "users": {n: r.get("access") or READ for n, r in rows("users", "user").items()},
-            "limit_gb": int(limit) if limit else None})
+            "limit_gb": int(limit) if limit else None, "own_folder": data.get("own_folder") or ""})
 
     def to_dict(self, share: Share) -> dict:
-        return {"letter": share.letter, "limit_gb": share.limit_gb or "", "linked": share.scope == "linked",
+        return {"own_folder": share.own_folder, "letter": share.letter, "limit_gb": share.limit_gb or "",
+                "linked": share.scope == "linked",
                 "machines": [{"machine": n, "access": m.access, "letter": m.letter}
                              for n, m in sorted((share.machines or {}).items())],
                 "users": [{"user": n, "access": a} for n, a in sorted(share.users.items())],

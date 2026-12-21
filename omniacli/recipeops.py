@@ -21,6 +21,11 @@ every block works on those, or on what the merge made of them.
     copy     the files of the run blocks before it, named as their stage
              wants (builds.NAMES), into a space or a folder of this host
 
+No path of a computer is written in it: {repo:<name>} is the sources of a
+Repository object, {machine:<name>} a variable of the machine that does the
+block, {space:<name>} a shared space of the OmniaCLI that runs it, and
+{output}, {local}, {tools}, {python}, {cmd} are OmniaCLI's (buildsources.py).
+
 A block may be of some stages only: in the others it is passed, and the
 lines after it go on.
 
@@ -60,7 +65,11 @@ from .virtualmachines import MachineRef
 STAGES = builds.KINDS  # develop, test, production
 MERGE, RUN, CHECK, APPROVE, PUSH, TAG, COPY = KINDS = ("merge", "run", "check", "approve", "push", "tag", "copy")
 # in COPY's detail: a space, and a folder of it
-SPACE = re.compile(r"space:([a-z0-9][a-z0-9_-]{0,31})(/.*)?")
+SPACE = re.compile(r"\{space:([a-z0-9][a-z0-9_-]{0,31})\}(/.*)?")
+# the sources of one of its Repository objects, by its name
+REPO = re.compile(r"\{repo:([^{}]*)\}")
+# a path of one computer: C:\..., \\server\..., /home/...
+ABSOLUTE = re.compile(r"(?<![A-Za-z0-9}])[A-Za-z]:[\\/]|(?<![^\s\"'=;,:])\\\\[A-Za-z0-9]|^/[^/\s]+/")
 KIND = "recipe"  # of its jobs (jobs.KINDS)
 
 
@@ -131,6 +140,26 @@ class Recipe:
         return [b for b in found if b.kind == kind]
 
 
+def absolute(recipe: Recipe) -> list[str]:
+    """Where it writes a path of one computer, in words."""
+    found = [("the Python", recipe.python), *((f"the variable {k}", v) for k, v in recipe.env.items())]
+    for step in recipe.steps:
+        found += [(f"the step {step.label or step.block}", text) for text in (step.script, step.args)]
+    return [*(f"{where}: {text}" for where, text in found if ABSOLUTE.search(text)),
+            *(f"the block {b.name}: {b.detail}" for b in recipe.blocks if b.kind == COPY and b.detail[:1] == "/")]
+
+
+def with_sources(text: str, recipe: Recipe, where: str, root: str = "{sources}\\") -> str:
+    """text with each {repo:<name>} as its folder of the sources."""
+    def folder(match) -> str:
+        named = [s.folder for s in recipe.sources if s.repository == match.group(1)]
+        if len(named) != 1:
+            raise ConfigError(f"{where}: {match.group(0)} is " + ("two repositories of it" if named else
+                              "none of its repositories") + f" ({', '.join(s.repository for s in recipe.sources)})")
+        return root + named[0]
+    return REPO.sub(folder, text)
+
+
 def check_of(block: Block, where: str) -> "flows.CheckBlock":
     """"tests failures <= 0": the block it reads and the condition."""
     read, _, junit = block.detail.partition(" ")
@@ -148,13 +177,20 @@ def approve_of(block: Block, where: str) -> "flows.ApproveBlock":
 def build_of(recipe: Recipe, block: Block, repositories: list, refs: list[MachineRef]) -> "builds.Build":
     """The recipe of builds.py a run block is: its sources at the commits
     given, its steps, no number, tag nor publishing of its own (type test)."""
+    where = f"{recipe.name}, {block.name}"
+
+    def own(text: str) -> str:
+        return with_sources(text, recipe, where)
     data = {
         "label": f"{recipe.name}, {block.name}", "type": "test",
         "build_on": [builds.str_ref(r) for r in refs],
         "repositories": {r.name: r.to_dict() for r in repositories},
-        "venv": {"python": recipe.python, "requirements": recipe.requirements} if recipe.python else None,
-        "tools": recipe.tools, "env": recipe.env, "results": block.files or "*",
-        "steps": [{"label": s.label, "script": s.script, "args": words(s.args, s.block), "timeout": s.timeout,
+        "venv": {"python": recipe.python, "requirements": [
+            with_sources(r, recipe, where, "") for r in recipe.requirements]} if recipe.python else None,
+        "tools": recipe.tools, "env": {k: own(v) for k, v in recipe.env.items()},
+        "results": block.files or "*",
+        "steps": [{"label": s.label, "script": own(s.script), "args": [own(a) for a in words(s.args, s.block)],
+                   "timeout": s.timeout,
                    **({"desktop": True} if s.desktop else {})} for s in recipe.steps if s.block == block.name]}
     return builds.parse_build(f"{recipe.name}.{block.name}", {k: v for k, v in data.items() if v})
 
@@ -508,13 +544,14 @@ class Recipes:
             lines.append(("ok", f"{repo.name}: {taken['branch']} {taken['commit'][:9]}"
                           + (f", {', '.join(taken['merged'])} merged into it, no conflict" if taken.get("merged") else
                              ", nothing to merge" if recipe.merges(stage) else "")))
+        lines += [("warn", f"A path of one computer: {text}") for text in absolute(recipe)]
         for name in flows.order(recipe.graph):
             block = recipe.block(name)
             if not self._does(block, stage):
                 lines.append(("ok", f"{name}: not of a {stage} run"))
                 continue
             lines += [(level, f"{name}: {text}") for level, text in
-                      await self._block_would(recipe, block, stage, version, refs, changed, who)]
+                      await self._block_would(recipe, block, stage, version, repositories, refs, changed, who)]
         expect = (await asyncio.to_thread(self.times, recipe, builds.str_ref(refs[0]) if len(refs) == 1 else ""))[2]
         lines.append(("ok", f"It takes {self.forecast(recipe, stage, expect)}"
                       + (": " + ", ".join(f"{b} {duration_text(round(t.seconds))}" for b, t in expect.items()
@@ -522,8 +559,8 @@ class Recipes:
                          if expect else "")))
         return lines
 
-    async def _block_would(self, recipe: Recipe, block: Block, stage: str, version: str, refs: list[MachineRef],
-                           changed: list[str], who: Any) -> list[tuple[str, str]]:
+    async def _block_would(self, recipe: Recipe, block: Block, stage: str, version: str, repositories: list,
+                           refs: list[MachineRef], changed: list[str], who: Any) -> list[tuple[str, str]]:
         if block.kind == MERGE:
             return [("ok", f"new commits for {', '.join(changed)}, here only" if changed else "nothing to merge")]
         if block.kind == PUSH:
@@ -550,6 +587,14 @@ class Recipes:
             out = [("warn", "waits for a machine: " + "; ".join(f"{c.name}: {c.why}" for c in found))]
         else:
             return [("stop", "no machine can do it: " + "; ".join(f"{c.name}: {c.why}" for c in found))]
+        wants = builds.machine_variables(build_of(recipe, block, repositories, refs).recipe)
+        for one in found:
+            lacks = sorted(wants - (one.variables if one.variables is not None else wants))
+            if lacks:
+                out.append(("stop" if one is chosen or chosen is None else "warn",
+                            f"{one.name} has no variable {', '.join(lacks)} (Virtual machines page, there)"))
+            elif wants and one.variables is None and one.state != "out":
+                out.append(("later", f"whether {one.name} has the variables {', '.join(sorted(wants))}"))
         if changed and any(r.link for r in refs):
             out.append(("ok", f"the merge of {', '.join(changed)} reaches the linked OmniaCLI on a branch deleted at "
                               "the end"))

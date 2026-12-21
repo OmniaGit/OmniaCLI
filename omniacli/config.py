@@ -435,6 +435,8 @@ class Settings:
     builds_dir: Path | None = None
     # the drive letter the build machines see builds_dir/vm on (buildsources.py)
     builds_letter: str = "W"
+    # OmniaCLI's folder on the disk of a build machine: virtualenvs, {local}
+    builds_local: str = "C:\\omniacli"
     # the shared spaces of the virtual machines (vmshares.py)
     vm_shares_file: Path | None = None
     # the folders the VMs copied here are kept in (vmcopy.py)
@@ -1955,6 +1957,7 @@ def parse_settings(data: dict, base_dir: Path = Path(".")) -> Settings:
         uploads_file=servers_file.parent / "uploads.yaml",
         builds_dir=base_dir / data["builds_dir"] if data.get("builds_dir") else jobs_dir.parent / "builds",
         builds_letter=parse_builds_letter(data.get("builds_letter")),
+        builds_local=parse_builds_local(data.get("builds_local")),
         vm_shares_file=servers_file.parent / "vm_shares.yaml",
         vm_storages_file=servers_file.parent / "vm_storages.yaml",
         storage_roots=storage_roots,
@@ -1971,6 +1974,13 @@ def parse_builds_letter(value) -> str:
     if len(letter) != 1 or letter not in "DEFGHIJKLMNOPQRSTUVWXYZ":
         raise ConfigError(f"builds_letter: a drive letter from D to Z, not {value!r}")
     return letter
+
+
+def parse_builds_local(value) -> str:
+    folder = str(value or "C:\\omniacli").strip().rstrip("\\")
+    if not re.fullmatch(r"[C-Zc-z]:(\\[A-Za-z0-9._ -]+)+", folder) or ".." in folder:
+        raise ConfigError(f"builds_local: a folder of a Windows machine (C:\\omniacli), not {value!r}")
+    return folder
 
 
 def logs_dir_of(jobs_dir: Path) -> Path:

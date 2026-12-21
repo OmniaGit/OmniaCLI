@@ -110,6 +110,9 @@ class MachineType(ListedType):
         if row["idle_until"]:
             view.notes.append(("warn", f"Started for a command: shut down at {row['idle_until'][11:16]} "
                                        "if no other comes"))
+        if vm.variables:
+            view.tables.append(("Variables", ["In a recipe", "Here"], [
+                [f"{{machine:{n}}}", v] for n, v in sorted(vm.variables.items())]))
         if vm.commands:
             # not their arguments: who may run them sees them in Check
             view.tables.append(("Commands", ["Command", "Program"], [

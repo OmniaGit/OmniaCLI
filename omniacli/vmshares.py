@@ -17,11 +17,13 @@ in the guest), kept in vm_shares.yaml next to the machines' file:
           tests: {access: read, letter: T}   # on a letter of its own there
         users: {anna: read}      # besides the admins, who see them all
         limit_gb: 20             # what OmniaCLI writes in it stops there
+      software:
+        own_folder: /media/data/software   # a folder that is there already, never made nor moved
       output:
         scope: local
         letter: T
 
-Each share is the folder <folder>/<name>. One written before the accesses
+Each share is the folder <folder>/<name>, or its own_folder. One written before the accesses
 (no key machines) is seen, to read and write, by every machine that does not
 name its own (virtual_machines.yaml, shares: [...]), as it was then, until it
 is changed.
@@ -74,6 +76,8 @@ class Share:
     # {user: read or write}
     users: dict[str, str] = field(default_factory=dict)
     limit_gb: int | None = None
+    # a folder there already, in place of <folder>/<name>
+    own_folder: str = ""
 
     def direction(self, link: str) -> str:
         return self.directions.get(link, BOTH)
@@ -103,6 +107,8 @@ class Share:
             out["users"] = dict(sorted(self.users.items()))
         if self.limit_gb:
             out["limit_gb"] = self.limit_gb
+        if self.own_folder:
+            out["own_folder"] = self.own_folder
         return out
 
 
@@ -115,7 +121,8 @@ class Shares:
     folder_set: str = ""
 
     def path(self, name: str) -> Path:
-        return self.folder / name
+        share = self.shares.get(name)
+        return Path(share.own_folder) if share is not None and share.own_folder else self.folder / name
 
 
 # the build machines' folder of the recipes (buildsources.VBOX_SHARE)
@@ -129,7 +136,7 @@ def check_name(name: str) -> None:
         raise ConfigError(f"the share name {name!r} is the build machines' own: choose another")
 
 
-KEYS = ("scope", "label", "letter", "links", "directions", "machines", "users", "limit_gb")
+KEYS = ("scope", "label", "letter", "links", "directions", "machines", "users", "limit_gb", "own_folder")
 
 
 def _letter(value, where: str) -> str:
@@ -185,10 +192,13 @@ def parse_share(name: str, data, where: str = "") -> Share:
     if limit is not None and not (isinstance(limit, int) and not isinstance(limit, bool)
                                   and 0 < limit <= LIMIT_MAX_GB):
         raise ConfigError(f"{where}: limit_gb is a number of GB from 1 to {LIMIT_MAX_GB}")
+    own = str(data.get("own_folder") or "").strip()
+    if own and (not os.path.isabs(own) or os.path.normpath(own) in ("/", "//") or ".." in own.split("/")):
+        raise ConfigError(f"{where}: own_folder is the full path of a folder")
     return Share(name=name, scope=scope, label=str(data.get("label") or "").strip(), letter=letter,
                  links=links, directions={k: v for k, v in directions.items() if k in links}, machines=machines,
                  users={u: _access(a, f"{where}, {u}") for u, a in _mapping(data, "users", where).items()},
-                 limit_gb=limit)
+                 limit_gb=limit, own_folder=os.path.normpath(own) if own else "")
 
 
 def check_letters(shares: dict[str, Share]) -> None:
@@ -249,9 +259,11 @@ def save(path: Path, config: Shares) -> None:
 
 
 def make_folders(config: Shares) -> None:
-    """Every share's folder, made when missing (never emptied nor removed)."""
-    for name in config.shares:
-        config.path(name).mkdir(parents=True, exist_ok=True)
+    """Every share's folder, made when missing (never emptied nor removed);
+    a folder of its own is not: missing, its disk is perhaps not mounted."""
+    for name, share in config.shares.items():
+        if not share.own_folder:
+            config.path(name).mkdir(parents=True, exist_ok=True)
 
 
 def of_machine(machine: str, chosen: list[str] | None, config: Shares) -> list[tuple[Share, MachineAccess]]:

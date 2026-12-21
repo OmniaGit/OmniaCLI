@@ -404,6 +404,10 @@ shares:
 - Removing a space takes it off OmniaCLI and its machines: its folder and
   files stay. Renaming it renames its folder. The folder of the spaces
   changes only while there is none.
+- A space may be a folder that is there already (`own_folder`), of no other
+  space and not OmniaCLI's: it is never made, moved nor renamed, and the
+  space keeps it. When it is not there (its disk is not mounted) the space
+  says so.
 - **Copy to a space** copies a file or a folder into another space: a file
   that differs there stops the copy before it starts, unless **Replace** is
   ticked. **Delete a file** deletes one named file.
@@ -643,7 +647,9 @@ api-tray:
 ```
 
 - In a step's program and arguments `{sources}`, `{work}`, `{output}`,
-  `{tools}`, `{venv}` (the virtualenv's folder) and `{python}` (its
+  `{tools}`, `{local}` (`<builds_local>\work\<build>`, on the machine's own
+  disk), `{cmd}` (the command prompt), `{machine:<name>}` (a variable of the
+  machine that builds, `variables` in `virtual_machines.yaml`), `{venv}` (the virtualenv's folder) and `{python}` (its
   interpreter; both only with `venv`) become their paths in the machine,
   in `env` too (passed with `guestcontrol run --putenv`).
 - **Built by a linked OmniaCLI** (`<link>:<machine>` in `build_on`):
