@@ -87,6 +87,9 @@ def test_the_arguments_keep_windows_paths():
     (lambda d: d["steps"].pop(), "it has no step"),
     (lambda d: d["steps"].append({"block": "push", "script": "x.exe"}), "is no run block"),
     (lambda d: d.update(machines=[]), "has no machine"),
+    (lambda d: d["blocks"].insert(0, {"name": "lib", "kind": "recipe"}), "name of another recipe"),
+    (lambda d: d["blocks"].insert(0, {"name": "lib", "kind": "recipe", "detail": "app"}), "name of another recipe"),
+    (lambda d: d["blocks"].append({"name": "lib", "kind": "recipe", "detail": "lib"}), "after the recipes it uses"),
     (lambda d: row(d, "steps", "build", args="{nowhere}"), "nowhere"),
     (lambda d: row(d, "steps", "build", args="{repo:web}\\x.bat"), "none of its repositories"),
     (lambda d: row(d, "steps", "build", script="{machine:A b}"), "nowhere|no place|names no variable"),
@@ -379,3 +382,112 @@ async def test_a_path_is_not_saved_and_a_missing_variable_is_said(client, fake_v
     assert any(x["level"] == "stop" and "builder has no variable make" in x["text"] for x in found["lines"]), found
     ran = await done(client, "recipe", "app", "run", stage="develop")
     assert ran["status"] == "failed" and ran["result"]["blocks"]["build"]["status"] == "failed"
+
+
+LIB = {"product": "Lib", "sources": DATA["sources"], "machines": DATA["machines"],
+       "blocks": [{"name": "merge", "kind": "merge"},
+                  {"name": "build", "kind": "run", "after": "merge", "files": "*.exe"},
+                  {"name": "push", "kind": "push", "after": "build"}, {"name": "tag", "kind": "tag", "after": "push"},
+                  {"name": "copy", "kind": "copy", "after": "tag", "detail": "{space:published}/lib"}],
+       "steps": [{"block": "build", "script": "{machine:make}", "args": "{output}\\lib.exe"}]}
+
+
+async def with_lib(client):
+    await save(client, "recipe", "lib", **LIB)
+    given = row(data(), "blocks", "merge", after="lib")
+    given["blocks"].insert(0, {"name": "lib", "kind": "recipe", "detail": "lib"})
+    given["env"] = "LIB={inputs}\\lib"
+    resp = await client.post("/api/objects/recipe/save", headers=head(client),
+                             json={"original": "app", "name": "app", "data": given})
+    assert resp.status_code == 200, resp.text
+    return given
+
+
+async def test_a_recipe_uses_another(client, fake_vbox, tmp_path, monkeypatch):
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    given = await with_lib(client)
+    builds_dir = client.settings.builds_dir
+    versions = lambda name: [(e["version"].rsplit(".", 1)[-1], e["kind"], e["status"])  # noqa: E731
+                             for e in buildhistory.load(builds_dir, name)]
+    ran = await done(client, "recipe", "app", "run", stage="develop")
+    assert ran["status"] == "success", "\n".join(ran["lines"])
+    # never made: made now, a job of its own, its file in the inputs of the build
+    lib = ran["result"]["blocks"]["lib"]
+    child = (await client.get(f"/api/jobs/{lib['job']}", headers=auth())).json()
+    assert child["title"] == "lib (develop)" and child["result"]["object"]["name"] == "lib"
+    assert "never made in develop" in "\n".join(ran["lines"])
+    first = lib["version"]
+    assert (buildinputs.folder(builds_dir, "app.build") / "lib" / f"dev_Lib_{first}.exe").is_file()
+    assert [i["version"] for i in buildhistory.load(builds_dir, "app")[-1]["inputs"]] == [first]
+    # nothing changed: the last one is taken, and its time is not the time it takes
+    ran = await done(client, "recipe", "app", "run", stage="develop")
+    assert ran["status"] == "success" and ran["result"]["blocks"]["lib"]["taken"] == first
+    assert versions("lib") == [("1", "develop", "success")]
+    assert "lib" not in buildhistory.load(builds_dir, "app")[-1]["times"]
+    texts = [x["text"] for x in (await ask(client, "recipe", "app", "run", "simulate", stage="develop"))["lines"]]
+    assert f"lib: lib {first} is taken, its last build: nothing changed since" in texts
+    # a new commit: made again
+    from .test_buildsources import commit
+    seed = base / "api_seed"
+    commit(seed, "more", "x\n", "more work")
+    sh("git", "push", "-q", "origin", "HEAD:dev_2026", cwd=seed)
+    texts = [x["text"] for x in (await ask(client, "recipe", "app", "run", "simulate", stage="develop"))["lines"]]
+    assert any(t.startswith(f"lib: lib is made now, new commits in api since {first}") for t in texts), texts
+    assert "lib: lib, build: on builder" in texts
+    ran = await done(client, "recipe", "app", "run", stage="develop")
+    assert ran["result"]["blocks"]["lib"]["version"].endswith(".1.2"), "\n".join(ran["lines"])
+    # its file is gone: made again; the recipe changed: made again
+    (tmp_path / "published" / "lib" / f"dev_Lib_{ran['result']['blocks']['lib']['version']}.exe").unlink()
+    ran = await done(client, "recipe", "app", "run", stage="develop")
+    assert ran["result"]["blocks"]["lib"]["version"].endswith(".1.3") and "is gone" in "\n".join(ran["lines"])
+    resp = await client.post("/api/objects/recipe/save", headers=head(client), json={
+        "original": "lib", "name": "lib", "data": {**LIB, "env": "A=1"}})
+    assert resp.status_code == 200, resp.text
+    texts = [x["text"] for x in (await ask(client, "recipe", "app", "run", "simulate", stage="develop"))["lines"]]
+    assert any("the recipe changed since" in t for t in texts)
+    # test: the same repository merged and pushed by the one used, then nothing is left to merge
+    ran = await done(client, "recipe", "app", "run", stage="test")
+    assert ran["status"] == "success", "\n".join(ran["lines"])
+    libs = buildhistory.load(builds_dir, "lib")[-1]
+    assert libs["kind"] == "test" and libs["sources"]["api"]["commit"] == ran["result"]["sources"]["api"]["commit"]
+    # used: not deleted, followed when renamed, never in a circle
+    resp = await client.post("/api/objects/recipe/save", headers=head(client), json={
+        "original": "lib", "name": "lib", "data": {**LIB, "blocks": [
+            {"name": "app", "kind": "recipe", "detail": "app"}, {**LIB["blocks"][0], "after": "app"},
+            *LIB["blocks"][1:]]}})
+    assert resp.status_code >= 400 and "use each other" in resp.text
+    kind = RecipeType()
+    recipe = kind.parse("app", given)
+    assert ("recipe", "lib") in kind.uses(recipe)
+    assert kind.follow(recipe, "recipe", "lib", "base").block("lib").detail == "base"
+    assert "recipe app" in (await client.get("/objects/recipe/lib", headers=auth())).text
+
+
+async def test_what_is_not_pushed_of_a_recipe_used_stops_the_run(client, fake_vbox, tmp_path, monkeypatch):
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    await with_lib(client)
+    seed = base / "api_seed"
+    resp = await client.post("/api/objects/repository/save", headers=head(client), json={
+        "original": "api", "name": "api", "data": {"url": "https://git.example.com/api.git", "lines": [LINE],
+                                                   "folders": [{"path": str(seed)}]}})
+    assert resp.status_code == 200, resp.text
+    sh("git", "remote", "set-url", "origin", "https://git.example.com/api.git", cwd=seed)
+    (seed / "README").write_text("not committed\n")
+    found = await ask(client, "recipe", "app", "run", "simulate", stage="develop")
+    assert not found["possible"] and any(f"{seed} (dev_2026): 1 files changed" in x["text"] for x in found["lines"])
+    ran = await done(client, "recipe", "app", "run", stage="develop")
+    assert ran["status"] == "failed" and "nothing was started" in ran["error"]
+    assert buildhistory.load(client.settings.builds_dir, "app") == []
+    # the last build asked, and there is none
+    ran = await done(client, "recipe", "app", "run", stage="develop", unsent="last")
+    assert "never made in develop" in ran["result"]["blocks"]["lib"]["error"]
+    ran = await done(client, "recipe", "app", "run", stage="develop", unsent="pushed")
+    assert ran["status"] == "success", "\n".join(ran["lines"])
+    # with a build, it is taken whatever is new
+    from .test_buildsources import commit
+    commit(seed, "README", "pushed\n", "new")
+    sh("git", "push", "-q", str(base / "api.git"), "HEAD:dev_2026", cwd=seed)
+    ran = await done(client, "recipe", "app", "run", stage="develop", unsent="last")
+    assert ran["result"]["blocks"]["lib"]["taken"].endswith(".1.1"), "\n".join(ran["lines"])
+    # the recipe alone looks at no working copy: it takes what is pushed
+    assert (await done(client, "recipe", "lib", "run", stage="develop"))["status"] == "success"

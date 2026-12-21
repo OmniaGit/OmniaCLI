@@ -10,6 +10,10 @@ one merged into it. Their commits are taken once, before the first block;
 every block works on those, or on what the merge made of them.
 
     merge    the stage's merge, in OmniaCLI's clones only (develop has none)
+    recipe   another recipe, made in the same stage: its last build when
+             nothing changed since, else built now, a job of its own with
+             its own version, history and tag; the run blocks after it find
+             its files in {inputs}\\<block>
     run      steps in a build machine, a job of its own: the sources
              exported there, the virtualenv, the tools; files: what of
              {output} it makes
@@ -54,7 +58,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
-from . import buildhistory, builds, buildsources, flowrun, flows, gitcredentials, recipetimes
+from . import buildhistory, buildinputs, builds, buildsources, flowrun, flows, gitcredentials, recipetimes
 from .config import ConfigError
 from .jobs import SUCCESS, Job, JobFailed, duration_text
 from .machinebalance import choose
@@ -63,7 +67,10 @@ from .spaceops import SpaceRefused
 from .virtualmachines import MachineRef
 
 STAGES = builds.KINDS  # develop, test, production
-MERGE, RUN, CHECK, APPROVE, PUSH, TAG, COPY = KINDS = ("merge", "run", "check", "approve", "push", "tag", "copy")
+MERGE, SUB, RUN, CHECK, APPROVE, PUSH, TAG, COPY = KINDS = ("merge", "recipe", "run", "check", "approve", "push", "tag",
+                                                             "copy")
+# what is done with a recipe used here that has changes not pushed
+STOP, LAST, PUSHED = "stop", "last", "pushed"
 # in COPY's detail: a space, and a folder of it
 SPACE = re.compile(r"\{space:([a-z0-9][a-z0-9_-]{0,31})\}(/.*)?")
 # the sources of one of its Repository objects, by its name
@@ -102,7 +109,8 @@ class Block:
 
     def said(self) -> str:
         """What it does, for the drawing."""
-        text = {MERGE: "merge", RUN: f"run, makes {self.files}" if self.files else "run", CHECK: self.detail,
+        text = {MERGE: "merge", SUB: f"the recipe {self.detail}",
+                RUN: f"run, makes {self.files}" if self.files else "run", CHECK: self.detail,
                 APPROVE: self.detail, PUSH: "push", TAG: "tag", COPY: f"copy to {self.detail}"}[self.kind]
         return text + ("" if self.stages == STAGES else f" ({', '.join(self.stages)})")
 
@@ -140,6 +148,34 @@ class Recipe:
         return [b for b in found if b.kind == kind]
 
 
+@dataclass
+class Sub:
+    """A recipe with what it needs, as the objects say now: the one that is
+    run, and each one its blocks use."""
+
+    recipe: Recipe
+    repositories: list
+    refs: list[MachineRef]
+    # {block: the recipe it uses}
+    uses: "dict[str, Sub]" = field(default_factory=dict)
+    # its working copies with changes that are not pushed, in words
+    pending: list[str] = field(default_factory=list)
+
+    def unsent(self, stage: str) -> list[str]:
+        """What is not pushed of the recipes used in stage, theirs too."""
+        out = []
+        for block, sub in self.uses.items():
+            if stage in self.recipe.block(block).stages:
+                out += [f"{sub.recipe.name}: {text}" for text in sub.pending] + sub.unsent(stage)
+        return list(dict.fromkeys(out))
+
+
+def locks(name: str) -> list[str]:
+    """One run of a recipe at a time; build/<name>: a recipe of the Recipes
+    page of this name shares its numbers."""
+    return [f"object/recipe/{name}", f"build/{name}"]
+
+
 def absolute(recipe: Recipe) -> list[str]:
     """Where it writes a path of one computer, in words."""
     found = [("the Python", recipe.python), *((f"the variable {k}", v) for k, v in recipe.env.items())]
@@ -174,15 +210,21 @@ def approve_of(block: Block, where: str) -> "flows.ApproveBlock":
                                 **({"within": first} if timed else {})}, where)
 
 
-def build_of(recipe: Recipe, block: Block, repositories: list, refs: list[MachineRef]) -> "builds.Build":
+def build_of(recipe: Recipe, block: Block, repositories: list, refs: list[MachineRef],
+             versions: dict[str, str] | None = None) -> "builds.Build":
     """The recipe of builds.py a run block is: its sources at the commits
-    given, its steps, no number, tag nor publishing of its own (type test)."""
+    given, its steps, no number, tag nor publishing of its own (type test).
+    versions: {recipe block before it: the version taken}, its inputs;
+    None: not known yet."""
     where = f"{recipe.name}, {block.name}"
 
     def own(text: str) -> str:
         return with_sources(text, recipe, where)
+    inputs = {b.name: {"recipe": b.detail, "version": (versions or {}).get(b.name, "")}
+              for b in recipe.before(block, SUB) if versions is None or b.name in versions}
     data = {
         "label": f"{recipe.name}, {block.name}", "type": "test",
+        "inputs": inputs, "version_of": next(iter(inputs), ""),
         "build_on": [builds.str_ref(r) for r in refs],
         "repositories": {r.name: r.to_dict() for r in repositories},
         "venv": {"python": recipe.python, "requirements": [
@@ -357,11 +399,101 @@ class Recipes:
             except (JobFailed, OSError) as exc:
                 job.log(f"WARNING: {repo.name}: {branch} is still there, delete it by hand: {exc}")
 
+    # --- the recipes it uses -----------------------------------------------------
+
+    async def _stale(self, job: Job, sub: Sub, stage: str) -> tuple[str, str]:
+        """(the version of its last build of the stage, why it is not enough:
+        "" when nothing changed since)."""
+        recipe = sub.recipe
+        last = next((e for e in reversed(self.history(recipe.name)) if e.get("status") == SUCCESS
+                     and buildhistory.kind_of(e) == stage and e.get("type", "build") == "build"), None)
+        if last is None:
+            return "", f"never made in {stage}"
+        version = str(last["version"])
+        if last.get("fingerprint") != recipe.fingerprint:
+            return version, f"the recipe changed since {version}"
+        taken = {i.get("name"): i.get("version") for i in last.get("inputs") or []}
+        for block, inner in sub.uses.items():
+            if stage not in recipe.block(block).stages:
+                continue
+            there, why = await self._stale(job, inner, stage)
+            if why or there != taken.get(block):
+                return version, f"{inner.recipe.name}, which it uses, " + (f"is to be made ({why})" if why else
+                                                                           f"is {there} now")
+        options = self._options()
+        for repo in sub.repositories:
+            path = await buildsources.update_mirror(job, self.builds_dir, repo.url, options)
+            commit = (await buildsources.stage_commit(job, repo, path, stage))[1]
+            if commit != ((last.get("sources") or {}).get(repo.name) or {}).get("commit"):
+                return version, f"new commits in {repo.name} since {version}"
+            for branch in self._merge_plan(repo, stage)[1] if recipe.merges(stage) else ():
+                if await buildsources.tip(path, branch) is None:
+                    continue
+                code, _ = await capture(["git", "-C", str(path), "merge-base", "--is-ancestor",
+                                         f"refs/heads/{branch}", commit])
+                if code:
+                    return version, f"{repo.name}: {branch} has commits to merge"
+        try:
+            await self._files(recipe.name, version, stage)
+        except JobFailed as exc:
+            return version, str(exc)
+        return version, ""
+
+    async def _files(self, name: str, version: str, stage: str) -> list[dict]:
+        """What a build of a recipe published; JobFailed when it is gone or
+        is not what was made."""
+        given = builds.Recipe([], [], inputs=[builds.Input(name, name, version)])
+        return (await asyncio.to_thread(buildinputs.resolve, self.builds_dir, given, stage))[0]["files"]
+
+    async def _use(self, job: Job, block: Block, sub: Sub, stage: str, unsent: str, entry: dict,
+                   author: tuple[str, str], who: Any) -> dict:
+        """The recipe of a block: its last build, or one made now."""
+        name = sub.recipe.name
+        version, why = await self._stale(job, sub, stage)
+        if unsent == LAST and (sub.pending or sub.unsent(stage)):
+            if not version:
+                raise JobFailed(f"{name} was never made in {stage}: there is no last build to take")
+            why = ""
+        made = {}
+        if why:
+            job.log(f"--- {block.name}: {name} is made now, {why}")
+            one = self.start(sub, stage, f"recipe {job.title}: {job.source}", author, who, unsent)
+            entry["job"] = one.id
+            await flowrun.child(job, self.jobs, one, job.title)
+            if one.status != SUCCESS:
+                return {"status": one.status, "error": one.error or "no reason given"}
+            version = one.result["version"]
+        else:
+            # it took nothing of the time it takes to be made
+            made = {"taken": version}
+        files = await self._files(name, version, stage)
+        job.result["inputs"] = [*job.result.get("inputs", []),
+                                {"name": block.name, "recipe": name, "version": version, "kind": stage}]
+        return {**made, "version": version, "said": f"{name} {version}, " + ("made now" if why else "its last build")
+                + ": " + ", ".join(f["name"] for f in files)}
+
+    def start(self, sub: Sub, stage: str, source: str, author: tuple[str, str], who: Any, unsent: str) -> Job:
+        """A run of a recipe another one uses, as its own Run starts it."""
+        name = sub.recipe.name
+
+        async def made(job: Job) -> None:
+            job.result = {"object": {"type": KIND, "name": name, "action": "run"}, "outputs": {}}
+            job.result["outputs"] = await self.run(job, sub, stage, author, who, unsent)
+        return self.jobs.submit(f"{name} ({stage})", locks(name), source, made, kind=KIND)
+
     # --- a run ------------------------------------------------------------------
 
-    async def run(self, job: Job, recipe: Recipe, stage: str, repositories: list, refs: list[MachineRef],
-                  author: tuple[str, str], who: Any) -> dict:
-        """The recipe made in stage: {version, commits, files}."""
+    async def run(self, job: Job, sub: Sub, stage: str, author: tuple[str, str], who: Any,
+                  unsent: str = STOP) -> dict:
+        """The recipe made in stage: {version, commits, files}. unsent: what
+        is done when a recipe it uses has changes not pushed."""
+        recipe, repositories, refs = sub.recipe, sub.repositories, sub.refs
+        waiting = sub.unsent(stage)
+        if waiting and unsent == STOP:
+            raise JobFailed(f"nothing was started, there are changes not pushed: {'; '.join(waiting)}. Push them, or "
+                            "run it again choosing the last build or what is pushed")
+        for text in waiting:
+            job.log(f"WARNING: not pushed: {text}")
         if recipe.merges(stage) and not author[1]:
             raise JobFailed("its merges are signed by who runs it: a user with an email (Users page) runs it")
         async with self.history_lock:
@@ -396,6 +528,8 @@ class Recipes:
                 if block.kind == MERGE:
                     sources.update(await self._merge(job, repositories, stage, author, recipe.name))
                     return {}
+                if block.kind == SUB:
+                    return await self._use(job, block, sub.uses[name], stage, unsent, entry, author, who)
                 if block.kind == PUSH:
                     sent = await self._push(job, repositories, sources)
                     return {"said": ", ".join(sent) or "nothing to push"}
@@ -426,7 +560,7 @@ class Recipes:
         finally:
             await self._take_back(job, repositories, lending, lent)
             job.result["times"] = {b: {"status": s["status"], "seconds": s["seconds"]} for b, s in state.items()
-                                   if "seconds" in s}
+                                   if "seconds" in s and "taken" not in s}
             async with self.history_lock:
                 await asyncio.to_thread(buildhistory.finish, self.builds_dir, recipe.name, version, status,
                                         job.result, error, made, job.id)
@@ -458,7 +592,8 @@ class Recipes:
         user = who.name if who is not None else ""
         if any(r.link for r in refs):
             await self._lend(job, repositories, sources, lending, lent)
-        build = build_of(recipe, block, repositories, await self.ordered(refs, user))
+        build = build_of(recipe, block, repositories, await self.ordered(refs, user),
+                         {i["name"]: i["version"] for i in job.result.get("inputs", [])})
         commits = {buildsources.repository_key(r.url): {"commit": sources[r.name]["commit"],
                                                         "branch": sources[r.name]["branch"], "from": "the recipe's run"}
                    for r in repositories}
@@ -512,10 +647,39 @@ class Recipes:
 
     # --- what it would do ----------------------------------------------------------
 
-    async def would(self, recipe: Recipe, stage: str, repositories: list, refs: list[MachineRef],
-                    author: tuple[str, str], who: Any) -> list[tuple[str, str]]:
+    async def would(self, sub: Sub, stage: str, author: tuple[str, str], who: Any,
+                    unsent: str = STOP) -> list[tuple[str, str]]:
         """[(level, text)] (objects/api.Simulation): the clones are fetched,
-        and a merge is tried in a folder thrown away; nothing else changes."""
+        and a merge is tried in a folder thrown away; nothing else changes.
+        The recipes it uses are looked at the same way."""
+        lines = [("stop" if unsent == STOP else "warn", f"Not pushed: {text}") for text in sub.unsent(stage)]
+        if lines and unsent == STOP:
+            lines.append(("later", "Push them, or choose the last build or what is pushed"))
+        return lines + await self._would(sub, stage, author, who, unsent)
+
+    async def _use_would(self, job: Job, sub: Sub, stage: str, author: tuple[str, str], who: Any,
+                         unsent: str) -> list[tuple[str, str]]:
+        name = sub.recipe.name
+        gone = [r.name for r in sub.repositories
+                if not (buildsources.mirror_path(self.builds_dir, r.url) / "HEAD").is_file()]
+        if gone:
+            version, why = "", f"no clone yet of {', '.join(gone)}"
+        else:
+            try:
+                version, why = await self._stale(job, sub, stage)
+            except (JobFailed, OSError) as exc:
+                return [("stop", f"{name}: {exc}")]
+        if unsent == LAST and (sub.pending or sub.unsent(stage)):
+            return [("ok", f"{name} {version} is taken, its last build")] if version else \
+                [("stop", f"{name} was never made in {stage}: there is no last build to take")]
+        if not why:
+            return [("ok", f"{name} {version} is taken, its last build: nothing changed since")]
+        return [("ok", f"{name} is made now, {why}"),
+                *((level, f"{name}, {text}") for level, text in await self._would(sub, stage, author, who, unsent))]
+
+    async def _would(self, sub: Sub, stage: str, author: tuple[str, str], who: Any,
+                     unsent: str) -> list[tuple[str, str]]:
+        recipe, repositories, refs = sub.recipe, sub.repositories, sub.refs
         lines: list[tuple[str, str]] = []
         quiet = Job(id="simulation", title="", instances=[], source="")
         version = buildhistory.next_version(self.history(recipe.name), datetime.date.today().year, recipe.first_number)
@@ -550,8 +714,9 @@ class Recipes:
             if not self._does(block, stage):
                 lines.append(("ok", f"{name}: not of a {stage} run"))
                 continue
-            lines += [(level, f"{name}: {text}") for level, text in
-                      await self._block_would(recipe, block, stage, version, repositories, refs, changed, who)]
+            said = await self._use_would(quiet, sub.uses[name], stage, author, who, unsent) if block.kind == SUB else \
+                await self._block_would(recipe, block, stage, version, repositories, refs, changed, who)
+            lines += [(level, f"{name}: {text}") for level, text in said]
         expect = (await asyncio.to_thread(self.times, recipe, builds.str_ref(refs[0]) if len(refs) == 1 else ""))[2]
         lines.append(("ok", f"It takes {self.forecast(recipe, stage, expect)}"
                       + (": " + ", ".join(f"{b} {duration_text(round(t.seconds))}" for b, t in expect.items()

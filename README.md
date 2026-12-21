@@ -1516,7 +1516,8 @@ page. One recipe serves the three stages, chosen when **Run** is pressed:
 | test | the develop branches merged into the test one | `test_<product>_<version>` |
 | production | the test branch merged into the production one | `<product>.exe`, tag `prod_<product>_<version>` |
 
-A block does one thing: **merge** the stage (in OmniaCLI's clones only), **run**
+A block does one thing: **merge** the stage (in OmniaCLI's clones only), use
+another **recipe**, **run**
 steps in a machine, **check** the junit results of a run block, ask for an
 **approval**, **push** the merges, **tag** the commits, **copy** the files to a
 space. *After* says which blocks it waits for (`build`,
@@ -1543,6 +1544,16 @@ passed in the others.
   the build. The push only moves a branch forward; if one of the branches moved
   during the run, none is pushed. The merges are signed by who runs it, a user
   with an email.
+- A **recipe** block (its detail: the other recipe's name) gives its files to
+  the run blocks after it, in `{inputs}\<block>`. The other recipe is made in
+  the same stage, with its own version, history and tag, only when something
+  changed since its last build of that stage: its commits, the recipe itself,
+  or one it uses in turn; else that build is taken. When a working copy
+  OmniaCLI knows of its repositories has changed files or commits not pushed,
+  the run stops before it starts, unless *A recipe it uses has changes not
+  pushed* says to take the last build or to make what is pushed. A merge block
+  comes after the recipes used; two recipes never use each other; one that is
+  used is not deleted.
 - A machine of a linked OmniaCLI takes the sources by itself: a merge not
   pushed yet reaches it on the branch `omniacli/<job>`, deleted when the run
   ends.
