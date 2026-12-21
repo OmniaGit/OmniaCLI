@@ -1412,6 +1412,54 @@ themselves. Deleting a server takes it out of its workspace, renaming keeps
 it there, and a new server is in no workspace, whatever a workspace still
 names.
 
+### Objects
+
+The menu **Objects** holds what OmniaCLI works with, each thing written once
+and used wherever it is needed. The first type is the **Repository**; the
+others follow. An object belongs to a workspace, `main` when only the
+machine's own is there. Its data are in `objects/<type>.yaml` beside the
+servers' file (mode 600); an object written wrong by hand is shown with its
+error and kept as it is. One in use is not deleted.
+
+Every action has a **Check**: what it would do, changing nothing. Run, it is a
+job with its log and Stop, and one works on an object at a time.
+
+A **Repository** is an https address, its **lines** (a version, with the
+branch of each stage: production, test, develop) and its folders on this
+machine. The servers' folders are found by themselves; others can be added.
+**Propose from what is there** lists the repositories the recipes, the flows
+and the servers already use, with the branches they follow: nothing is saved
+before an administrator confirms.
+
+| Action | On | Role |
+|---|---|---|
+| Compare | OmniaCLI's own clone | user |
+| Fetch | the clone | developer |
+| Merge, New branch, Tag | the clone | admin |
+| Push | the clone | developer for a develop branch, else admin |
+| Pull, Commit | a folder | developer |
+| Push | a folder | developer when its branch is a develop one, else admin |
+| Change branch | a folder | admin |
+
+- A merge stays here until a push sends it. A conflict stops it and names the
+  files; a push is never forced.
+- The author of a commit is who runs the action, with the email of the Users
+  page: without one, or through a link, the action is refused.
+- Before a pull, Check names every server that runs from that folder.
+
+A type is an add-in, like the plugins: a subclass of
+`omniacli.objects.api.ObjectType`, declared by its package:
+
+```toml
+[project.entry-points."omniacli.objects"]
+bell = "omniacli_bell:Bell"
+```
+
+`omniacli/objects/api.py` is the contract and the only module it imports from
+OmniaCLI. It says its data, its actions with what each takes and gives, and
+how each is simulated; pages, form, file, roles, jobs and locks are the same
+for every type. `tests/test_objects.py` has a whole one in forty lines.
+
 ### Scheduled actions
 
 The **Schedules** page (admins) runs steps on an instance at the times of a

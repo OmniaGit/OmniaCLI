@@ -1,0 +1,16 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The fields an action of an object asks (objects/engine.params), drawn when
+   its dialog opens: they depend on the object as it is then. A checklist is
+   drawn by the page's script (_checklist.html) from data-rows. -#}
+{% from "_field.html" import field_input %}
+{% if not fields %}<p class="muted">Nothing to choose.</p>{% endif %}
+<div class="form-grid">
+{% for f in fields %}
+  <label for="act-{{ f.key }}">{{ f.label }}</label>
+  {% if f.kind == "checklist" %}
+  <div data-checklist="{{ f.key }}" data-rows='{{ f.choices | tojson }}'>{% if not f.choices %}<span class="muted">none</span>{% endif %}</div>
+  {% else %}
+  {{ field_input(f, "act-" ~ f.key) }}
+  {% endif %}
+{% endfor %}
+</div>

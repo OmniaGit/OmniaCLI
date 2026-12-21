@@ -1,0 +1,82 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The objects of a type (objects/routes.py): the same page for every type. #}
+{% extends "base.html" %}
+{% from "_list.html" import list_search, item %}
+{% block title %}{{ kind.plural }} · OmniaCLI{% endblock %}
+{% block content %}
+<h1>{{ kind.plural }}</h1>
+<p class="muted">{{ kind.about }} Kept in <span class="mono">{{ file }}</span>.</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if is_admin and not error %}
+<div class="actions" style="margin-bottom: 12px">
+  <button type="button" id="object-new">New…</button>
+  {% if kind.offers_found and not looked %}<a class="button" href="?found=1" title="What OmniaCLI already knows, to confirm: nothing is saved before">Propose from what is there</a>{% endif %}
+</div>
+{% endif %}
+{% if looked %}
+<h2 class="section-title">Proposed</h2>
+{% if proposed %}
+<p class="muted">Found in what OmniaCLI already uses. Nothing is saved yet: untick what you do not want, then confirm. Each can be changed after.</p>
+<form id="found">
+<div class="panel"><div class="scroll"><table>
+  <tr><th><input type="checkbox" checked aria-label="All" data-all></th><th>Name</th><th>What it would be</th><th>Notes</th></tr>
+  {% for f in proposed %}
+  <tr><td><input type="checkbox" checked name="found" value="{{ f.name }}" aria-label="{{ f.name }}"></td>
+    <td><strong>{{ f.name }}</strong></td>
+    <td>{% for key, value in f.data.items() %}{% if value is string %}<span class="mono">{{ value }}</span><br>
+      {% else %}{% for row in value %}<span class="muted">{{ key }}</span> {% for k, v in row.items() %}{{ k }} <span class="mono">{{ v if v is string else v | join(", ") }}</span>{% if not loop.last %} · {% endif %}{% endfor %}<br>{% endfor %}{% endif %}{% endfor %}</td>
+    <td>{% for note in f.notes %}<span class="muted">{{ note }}</span><br>{% endfor %}</td></tr>
+  {% endfor %}
+</table></div></div>
+<p class="error" data-error hidden></p>
+<div class="actions"><button type="submit">Confirm and save</button> <a class="button" href="?">Not now</a></div>
+</form>
+{% else %}<p class="muted">Nothing new to propose. <a href="?">Back to the list</a></p>{% endif %}
+{% if not_proposed %}<details><summary class="muted">Left out ({{ not_proposed | length }})</summary>
+<ul>{% for note in not_proposed %}<li class="muted">{{ note }}</li>{% endfor %}</ul></details>{% endif %}
+<h2 class="section-title">Defined</h2>
+{% endif %}
+{% if rows %}{{ list_search("objects", "Search") }}{% endif %}
+<div class="panel"><div class="scroll">
+<table data-list="objects">
+  <tr><th>Name</th><th></th><th></th></tr>
+  {% for r in rows %}
+  <tr {{ item(r.text) }}>
+    <td>{% if r.error %}<strong>{{ r.name }}</strong>{% else %}<a href="{{ prefix }}/objects/{{ kind.name }}/{{ r.name | urlencode }}"><strong>{{ r.name }}</strong></a>{% endif %}
+      {% if r.label %}<br><span class="muted">{{ r.label }}</span>{% endif %}</td>
+    <td>{{ r.summary }}{% if r.error %}<span class="error">{{ r.error }}</span>{% endif %}</td>
+    <td>{% if r.error and is_admin %}<button type="button" class="danger" data-object-delete="{{ r.name }}">Delete</button>{% endif %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="3" class="muted">None yet.</td></tr>
+  {% endfor %}
+</table>
+</div></div>
+{% include "_list.html" %}
+{% include "_object_form.html" %}
+<script>
+document.getElementById("object-new")?.addEventListener("click", () => omniaObjectForm.open());
+for (const button of document.querySelectorAll("[data-object-delete]")) {
+  button.addEventListener("click", async () => {
+    if (!confirm(`Delete ${button.dataset.objectDelete}?`)) return;
+    const done = await omniaPost({{ (prefix ~ "/api/objects/" ~ kind.name ~ "/") | tojson }} + encodeURIComponent(button.dataset.objectDelete) + "/delete");
+    done.error ? alert(done.error) : location.reload();
+  });
+}
+const found = document.getElementById("found");
+if (found) {
+  const ticks = () => [...found.querySelectorAll("[name=found]")], all = found.querySelector("[data-all]");
+  all.addEventListener("change", () => ticks().forEach((t) => { t.checked = all.checked; }));
+  found.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const error = found.querySelector("[data-error]"), button = event.submitter;
+    if (button) button.disabled = true;
+    const done = await omniaPost({{ (prefix ~ "/api/objects/" ~ kind.name ~ "/found") | tojson }},
+                                 {names: ticks().filter((t) => t.checked).map((t) => t.value)});
+    if (button) button.disabled = false;
+    error.hidden = !done.error; error.textContent = done.error || "";
+    if (!done.error) location.href = location.pathname;
+  });
+}
+</script>
+{% endblock %}

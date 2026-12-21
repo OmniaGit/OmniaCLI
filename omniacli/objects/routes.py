@@ -1,0 +1,202 @@
+# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The pages and the API of the objects, the same for every type."""
+
+from __future__ import annotations
+
+import dataclasses
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+
+from .api import ON_PART, ActionRefused, ConfigError, JobFailed, Table
+from .engine import Engine, Forbidden, NotFound, Refused
+
+
+def _dialogs(engine: Engine, kind, on: str, user) -> list[dict]:
+    """The buttons of the actions the caller may run, on the object or on a part."""
+    if user.kind == "token":
+        return []
+    return [{"id": a.id, "label": a.label, "tooltip": a.tooltip}
+            for a in kind.actions() if a.button and a.on == on and user.can(a.role)]
+
+
+def _form(kind) -> list[dict]:
+    """The fields of a type for the form's script."""
+    def one(f) -> dict:
+        return {"key": f.key, "label": f.label, "kind": f.kind, "required": f.required,
+                "placeholder": f.placeholder, "help": f.help, "choices": [list(c) for c in f.choices]}
+    return [{"key": f.key, "label": f.label, "help": f.help, "columns": [one(c) for c in f.columns]}
+            if isinstance(f, Table) else one(f) for f in kind.fields()]
+
+
+def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
+    """anyone, admin: the dependencies that give the caller, refused below that role."""
+
+    async def told(call):
+        """What call gives; what it refuses, as the interface expects it."""
+        try:
+            return await call
+        except NotFound as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        except Forbidden as exc:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        except (Refused, ActionRefused, ConfigError, JobFailed) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=status.HTTP_400_BAD_REQUEST)
+        except OSError as exc:
+            return JSONResponse({"error": f"{exc.strerror}: {exc.filename}"}, status_code=500)
+
+    def type_of(name: str):
+        try:
+            return engine.type(name)
+        except NotFound as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+
+    def record_of(kind, name: str):
+        try:
+            return engine.record(kind, name)
+        except NotFound as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        except (Refused, ConfigError) as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+
+    def form_data(record) -> dict:
+        return {"label": record.label, **record.data}
+
+    @app.get("/objects/{type}")
+    async def objects_page(request: Request, type: str, found: bool = False, me=Depends(anyone)):
+        """The objects of a type; found: with those OmniaCLI proposes."""
+        kind = type_of(type)
+        error, records = "", {}
+        try:
+            records = engine.records(kind)
+        except ConfigError as exc:
+            error = str(exc)
+        rows = [{"name": r.name, "label": r.label, "error": r.error,
+                 "summary": "" if r.error else kind.summary(r.value),
+                 "text": config_text(r)} for r in sorted(records.values(), key=lambda r: r.name.lower())]
+        proposed, notes = [], []
+        if found and me.can("admin") and kind.offers_found and not error:
+            try:
+                proposed, notes = await engine.found(kind)
+            except (ConfigError, JobFailed) as exc:
+                error = str(exc)
+        return templates.TemplateResponse(request, "objects.html", {
+            "kind": kind, "rows": rows, "error": error, "form": _form(kind), "file": engine.file(kind),
+            "looked": found, "proposed": [dataclasses.asdict(f) for f in proposed], "not_proposed": notes})
+
+    def config_text(record) -> str:
+        return " ".join(str(x) for x in (record.name, record.label, record.data))
+
+    @app.get("/objects/{type}/{name}")
+    async def object_page(request: Request, type: str, name: str, me=Depends(anyone)):
+        kind = type_of(type)
+        record = record_of(kind, name)
+        try:
+            view, users = await engine.view(kind, record)
+        except (ConfigError, JobFailed) as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+        running = [j for j in engine.jobs.jobs.values() if not j.finished_flag
+                   and (j.result or {}).get("object", {}).get("name") == name
+                   and (j.result or {}).get("object", {}).get("type") == type]
+        return templates.TemplateResponse(request, "object.html", {
+            "kind": kind, "record": record, "view": view, "users": users, "running": running, "form": _form(kind),
+            "data": form_data(record), "own_buttons": _dialogs(engine, kind, "object", me),
+            "part_buttons": _dialogs(engine, kind, ON_PART, me)})
+
+    @app.get("/objects/{type}/{name}/{action}/fields")
+    async def object_action_fields(request: Request, type: str, name: str, action: str, part: str = "",
+                                   me=Depends(anyone)):
+        """The fields of an action's dialog, drawn."""
+        kind = type_of(type)
+        record = record_of(kind, name)
+
+        async def fields():
+            asked = engine.action(kind, action)
+            if not me.can(asked.role):
+                raise Forbidden(f"The {asked.role} role is required")
+            return templates.TemplateResponse(request, "_object_fields.html", {
+                "fields": await engine.params(kind, record, asked, me, part), "action": asked})
+        return await told(fields())
+
+    # --- the API -------------------------------------------------------------
+
+    @app.get("/api/objects")
+    async def objects_types(me=Depends(anyone)):
+        """The types, with their fields and actions: what each takes and gives."""
+        return {"types": [{"name": kind.name, "label": kind.label, "plural": kind.plural, "fields": _form(kind),
+                           "actions": [{"id": a.id, "label": a.label, "role": a.role, "on": a.on,
+                                        "inputs": [dataclasses.asdict(p) for p in a.inputs],
+                                        "outputs": [dataclasses.asdict(p) for p in engine.outputs(a)]}
+                                       for a in kind.actions()]} for kind in engine.types().values()]}
+
+    @app.get("/api/objects/{type}")
+    async def objects_list(type: str, me=Depends(anyone)):
+        kind = type_of(type)
+
+        async def rows():
+            return {"objects": [{"name": r.name, "workspace": r.workspace, "error": r.error, **form_data(r)}
+                                for r in engine.records(kind).values() if isinstance(r.data, dict)]}
+        return await told(rows())
+
+    @app.post("/api/objects/{type}/save")
+    async def object_save(type: str, payload: dict = Body(...), me=Depends(admin)):
+        """A new object, or one changed: {original, name, data}."""
+        kind = type_of(type)
+
+        async def save():
+            data = payload.get("data")
+            record = await engine.save(kind, str(payload.get("original") or ""),
+                                       str(payload.get("name") or "").strip(), data if isinstance(data, dict) else {})
+            return {"ok": True, "name": record.name}
+        return await told(save())
+
+    @app.post("/api/objects/{type}/found")
+    async def objects_found_save(type: str, payload: dict = Body(...), me=Depends(admin)):
+        """The proposed objects an admin confirmed: {names}."""
+        kind = type_of(type)
+        names = payload.get("names")
+
+        async def save():
+            if not isinstance(names, list) or not names:
+                raise Refused("Choose at least one")
+            return {"ok": True, "saved": await engine.save_found(kind, [str(n) for n in names])}
+        return await told(save())
+
+    @app.post("/api/objects/{type}/{name}/delete")
+    async def object_delete(type: str, name: str, me=Depends(admin)):
+        kind = type_of(type)
+
+        async def delete():
+            await engine.delete(kind, name)
+            return {"ok": True}
+        return await told(delete())
+
+    def values_of(payload: dict) -> tuple[str, dict]:
+        values = payload.get("values")
+        return str(payload.get("part") or ""), values if isinstance(values, dict) else {}
+
+    @app.post("/api/objects/{type}/{name}/{action}/simulate")
+    async def object_simulate(type: str, name: str, action: str, payload: dict = Body(default={}), me=Depends(anyone)):
+        """What the action would do now: {part, values}; nothing is changed."""
+        kind = type_of(type)
+        part, values = values_of(payload)
+
+        async def simulate():
+            done = await engine.simulate(kind, record_of(kind, name), engine.action(kind, action), me, part, values)
+            return {"possible": done.possible, "lines": [{"level": lv, "text": t} for lv, t in done.lines],
+                    "outputs": done.outputs}
+        return await told(simulate())
+
+    @app.post("/api/objects/{type}/{name}/{action}/run")
+    async def object_run(type: str, name: str, action: str, payload: dict = Body(default={}), me=Depends(anyone)):
+        """The action as a job: {part, values}."""
+        kind = type_of(type)
+        part, values = values_of(payload)
+
+        async def run():
+            if me.kind == "token":
+                raise Forbidden("A token only reads")
+            job = await engine.start(kind, record_of(kind, name), engine.action(kind, action), me, part, values)
+            return {"job": job.id}
+        return await told(run())

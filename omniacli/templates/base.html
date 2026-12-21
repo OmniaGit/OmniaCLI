@@ -194,7 +194,7 @@ header a:hover { color: var(--accent); }
 main { padding: 20px; }
 a { color: var(--accent); }
 h1 { font-size: 20px; margin: 0 0 16px; }
-h2 { font-size: 17px; margin: 0; }
+h2 { font-size: 17px; margin: 0; } h2.section-title { margin: 22px 0 10px; }
 .server { background: var(--panel); border: 1px solid var(--border);
   border-radius: var(--r-lg); margin-bottom: 20px; }
 .server-head { display: flex; justify-content: space-between; align-items: center;
@@ -500,6 +500,12 @@ summary { cursor: pointer; color: var(--muted); }
       <a href="{{ prefix }}/jobs" title="Every job kept, with filters by server, machine, kind and text">Jobs</a>
     </div>
   </div>
+  {% if object_types and not scoped %}<div class="menu">
+    <button type="button" class="menu-label" aria-haspopup="true" title="What OmniaCLI works on">Objects ▾</button>
+    <div class="menu-items">
+      {% for t in object_types %}<a href="{{ prefix }}/objects/{{ t.name }}" title="{{ t.about }}">{{ t.plural }}</a>{% endfor %}
+    </div>
+  </div>{% endif %}
   {% if puller_connections and not prefix %}<div class="menu">
     <button type="button" class="menu-label" aria-haspopup="true" title="Instances operated through a relay">Pullers ▾</button>
     <div class="menu-items">

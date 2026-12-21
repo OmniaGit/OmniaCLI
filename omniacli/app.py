@@ -102,6 +102,11 @@ from . import vmcopy
 from . import desktopstep, flows
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
+from .objects import registry as object_registry
+from .objects.engine import Engine
+from .objects.routes import install as install_objects
+from .objects.services import GitService
+from .fields import field_value as _field_value
 from .jobs import KINDS, QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
                          VmHost, VmShare, VmState, restore_fetched)
@@ -145,6 +150,8 @@ def _page_context(request: Request) -> dict:
         # a type of virtual machine usable here (VirtualBox...): the Virtual
         # machines page (virtualmachines.py, vbox.py)
         "virtual_machines": _vm_page_offered(),
+        # the types of object (objects/): their pages, in the menu
+        "object_types": sorted(object_registry.registry().plugins.values(), key=lambda t: t.plural),
     }
 
 
@@ -175,8 +182,6 @@ _TEMPLATES.env.globals["_"] = lambda text, **values: text.format(**values) if va
 # The OmniaSolutions "O" (Client2019 Setup/dist/images/omnia.ico, 355x280,
 # centred on a transparent square); served without login, like any favicon.
 _STATIC = Path(__file__).parent / "static"
-# a value of a checklist field (backup_fields): a name, schema.table.column
-_CHECKLIST_VALUE = re.compile(r"[A-Za-z0-9_.$:-]{1,200}")
 # the terminal of the shell page: xterm.js 6.0.0 and its fit addon 0.11.0
 # (npm @xterm/xterm and @xterm/addon-fit, MIT), served after the login
 _STATIC_FILES = {"xterm.js": "text/javascript", "xterm.css": "text/css", "addon-fit.js": "text/javascript"}
@@ -231,42 +236,6 @@ WORKSPACE_ROUTES = frozenset({
 
 
 _logger = logging.getLogger(__name__)
-
-
-def _field_value(field, raw):
-    """A posted parameter as its Field's kind wants it (a form posts text,
-    a dialog's script JSON); ActionRefused when it cannot be one."""
-    if field.kind == "checkbox":
-        return raw not in (None, False, "", "0", "false", "off")
-    if field.kind == "checklist":
-        # the values ticked: a list (JSON), or one text of them separated by
-        # commas (a form); not posted: None, nobody chose
-        if raw is None:
-            return None
-        items = raw if isinstance(raw, list) else str(raw).split(",")
-        values = [str(v).strip() for v in items if str(v).strip()]
-        bad = [v for v in values if not _CHECKLIST_VALUE.fullmatch(v)]
-        if bad:
-            raise ActionRefused(f"{field.label}: {', '.join(bad)} is not a value of the list")
-        return values
-    if raw is None:
-        # not posted (a script that leaves it out): its default
-        raw = field.default
-    text = "" if raw is None else str(raw).strip()
-    if field.kind == "number":
-        if text == "":
-            if field.required:
-                raise ActionRefused(f"{field.label}: a number is required")
-            return None
-        try:
-            return int(text)
-        except ValueError:
-            raise ActionRefused(f"{field.label}: {text!r} is not a whole number") from None
-    if field.required and not text:
-        raise ActionRefused(f"{field.label} is required")
-    if field.kind == "select" and text and text not in [str(value) for value, _ in field.choices]:
-        raise ActionRefused(f"{field.label}: {text!r} is not one of the choices")
-    return text
 
 
 def _vm_page_offered() -> bool:
@@ -8142,6 +8111,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if job is None:
             return refuse(scheduler.history.data[name][0]["message"])
         return {"job": job.id}
+
+    # --- the objects (objects/), their pages and their actions ----------------
+
+    install_objects(app, Engine(settings.servers_file.parent / "objects", jobs, {"git": GitService(settings)},
+                                settings.user_email), _TEMPLATES, anyone, admin)
 
     # --- the caller's own password --------------------------------------
 

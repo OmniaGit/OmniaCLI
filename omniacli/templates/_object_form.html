@@ -1,0 +1,97 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The dialog that makes or changes an object, for any type: its fields and
+   its tables (objects/routes._form), drawn here. The page sets kind and form,
+   includes this once and calls omniaObjectForm.open(name, data): no name, a
+   new object. -#}
+<dialog id="object-form" style="min-width: min(920px, 92vw)">
+  <form>
+    <h2 style="margin-bottom: 8px"></h2>
+    <div class="form-grid" data-fields></div>
+    <div data-tables></div>
+    <p class="error" data-error hidden></p>
+    <div class="actions">
+      <button type="submit">Save</button>
+      <button type="button" data-cancel>Cancel</button>
+    </div>
+  </form>
+</dialog>
+<script>
+const omniaPost = async (url, body) => {
+  const resp = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                                 body: JSON.stringify(body || {})}).catch(() => null);
+  const data = resp ? await resp.json().catch(() => ({})) : {};
+  if (resp && resp.ok) return data;
+  return {error: data.error || data.detail || (resp ? "Error " + resp.status : "OmniaCLI cannot be reached")};
+};
+const omniaObjectForm = (function () {
+  const form = {{ form | tojson }}, label = {{ kind.label | tojson }};
+  const base = {{ (prefix ~ "/objects/" ~ kind.name) | tojson }}, api = {{ (prefix ~ "/api/objects/" ~ kind.name) | tojson }};
+  const dialog = document.getElementById("object-form"), error = dialog.querySelector("[data-error]");
+  const grid = dialog.querySelector("[data-fields]"), tables = dialog.querySelector("[data-tables]");
+  const make = (tag, props, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
+  let original = "";
+  const text = (v) => Array.isArray(v) ? v.join(", ") : v ?? "";
+  function input(f, value) {
+    let e;
+    if (f.kind === "select") {
+      e = make("select", {}, ...f.choices.map(([v, l]) => new Option(l, v)));
+      e.value = value ?? "";
+    } else if (f.kind === "checkbox") {
+      e = make("input", {type: "checkbox", checked: !!value});
+    } else {
+      e = make("input", {type: f.kind === "number" ? "number" : "text", value: text(value), placeholder: f.placeholder || ""});
+      if (f.kind === "path") e.className = "mono";
+    }
+    e.dataset.key = f.key;
+    e.title = f.help || "";
+    e.required = !!f.required && f.kind !== "checkbox";
+    return e;
+  }
+  const value = (e) => e.type === "checkbox" ? e.checked : e.value.trim();
+  function field(f, v) {
+    const e = input(f, v);
+    e.id = "object-field-" + f.key;
+    grid.append(make("label", {htmlFor: e.id, textContent: f.label}), e);
+  }
+  function table(f, rows) {
+    const body = make("tbody", {});
+    const add = (row) => {
+      const tr = make("tr", {}, ...f.columns.map((c) => make("td", {}, input(c, (row || {})[c.key]))),
+        make("td", {}, make("button", {type: "button", textContent: "Remove", onclick: () => tr.remove()})));
+      body.append(tr);
+    };
+    const head = make("tr", {}, ...f.columns.map((c) => make("th", {textContent: c.label})), make("th", {}));
+    const box = make("div", {}, make("h3", {textContent: f.label}), make("p", {className: "muted", textContent: f.help}),
+      make("div", {className: "scroll"}, make("table", {}, make("thead", {}, head), body)),
+      make("button", {type: "button", textContent: "Add a row", onclick: () => add()}));
+    box.dataset.table = f.key;
+    (rows || []).forEach(add);
+    tables.append(box);
+  }
+  dialog.querySelector("[data-cancel]").addEventListener("click", () => dialog.close());
+  dialog.querySelector("form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = {}, button = event.submitter;
+    for (const e of grid.querySelectorAll("[data-key]")) data[e.dataset.key] = value(e);
+    for (const box of tables.querySelectorAll("[data-table]")) {
+      data[box.dataset.table] = [...box.querySelectorAll("tbody tr")].map((tr) =>
+        Object.fromEntries([...tr.querySelectorAll("[data-key]")].map((e) => [e.dataset.key, value(e)])));
+    }
+    const name = data["\u0000name"]; delete data["\u0000name"];
+    if (button) button.disabled = true;
+    const done = await omniaPost(api + "/save", {original, name, data});
+    if (button) button.disabled = false;
+    error.hidden = !done.error; error.textContent = done.error || "";
+    if (!done.error) location.href = base + "/" + encodeURIComponent(done.name);
+  });
+  return {open(name, data) {
+    original = name || "";
+    dialog.querySelector("h2").textContent = name ? "Change " + name : "New " + label.toLowerCase();
+    grid.replaceChildren(); tables.replaceChildren(); error.hidden = true;
+    field({key: "\u0000name", label: "Name", kind: "text", required: true}, name);
+    field({key: "label", label: "Description", kind: "text"}, (data || {}).label);
+    for (const f of form) f.columns ? table(f, (data || {})[f.key]) : field(f, (data || {})[f.key]);
+    dialog.showModal();
+  }};
+})();
+</script>

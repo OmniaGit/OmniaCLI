@@ -346,7 +346,7 @@ async def merge_into(job: Job, builds_dir: Path, build: str, repo, path: Path, o
                 _, files = await capture(["git", "-C", str(tree), "diff", "--name-only", "--diff-filter=U"])
                 conflicts = ", ".join(files.split()) or out.strip()[-500:]
                 raise JobFailed(f"{repo.name}: merging {dev} into {into} conflicts ({conflicts}): "
-                                f"nothing was pushed; merge it by hand, push {into}, then run the build again")
+                                f"nothing was pushed; merge it by hand, push {into}, then run it again")
             job.log(f"{repo.name}: {dev} merged into {into}")
             merged.append(dev)
         _, after = await capture(["git", "-C", str(tree), "rev-parse", "HEAD"])
@@ -493,6 +493,59 @@ async def flow_sources(job: Job, recipes: list, run: str, builds_dir: Path, opti
     return found
 
 
+# --- one operation on a clone (path), its lock held by the caller: a flow's
+# repository block and the Repository object (objects/repository) use the same
+
+def clone_lock(path: Path) -> asyncio.Lock:
+    """One git at a time on the clone at path."""
+    return _locks.setdefault(path, asyncio.Lock())
+
+
+async def take_commit(repo, path: Path, branch: str) -> str:
+    """The commit of a branch that must be there."""
+    commit = await tip(path, branch)
+    if commit is None:
+        raise JobFailed(f"{repo.name}: no branch {branch} in {repo.url}")
+    return commit
+
+
+async def push_commit(job: Job, repo, path: Path, options: tuple[str, ...], commit: str, branch: str) -> None:
+    """commit sent to branch: a plain push, git refuses one that is not a
+    fast-forward."""
+    await run_git_push(job, options, path, repo.url, f"{commit}:refs/heads/{branch}")
+    await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{branch}", commit])
+
+
+async def make_branch(job: Job, repo, path: Path, options: tuple[str, ...], name: str, source: str) -> str:
+    """The new branch name at source's commit, pushed; its commit. One
+    already there on that commit is left, on another it is refused."""
+    start = await take_commit(repo, path, source)
+    there = await tip(path, name)
+    if there is not None and there != start:
+        raise JobFailed(f"{repo.name}: the branch {name} is already there, on {there}: it is not moved")
+    if there is None:
+        await push_commit(job, repo, path, options, start, name)
+    return start
+
+
+async def tag_commit(path: Path, name: str) -> str | None:
+    """The commit a tag is on; None: no such tag."""
+    code, out = await capture(["git", "-C", str(path), "rev-parse", "--verify", "-q", f"refs/tags/{name}^{{commit}}"])
+    return out.strip() if code == 0 and out.strip() else None
+
+
+async def make_tag(job: Job, repo, path: Path, options: tuple[str, ...], name: str, commit: str,
+                   author: tuple[str, str]) -> None:
+    """commit tagged name (annotated: it carries its author), pushed."""
+    there = await tag_commit(path, name)
+    if there is not None and there != commit:
+        raise JobFailed(f"{repo.name}: the tag {name} is already on {there}, not on {commit}")
+    if there is None:
+        await run(job, ["git", "-C", str(path), "tag", "-a", "-m", name, name, commit],
+                  env=child_env({**GIT_ENV, "GIT_COMMITTER_NAME": author[0], "GIT_COMMITTER_EMAIL": author[1]}))
+    await run_git_push(job, options, path, repo.url, f"refs/tags/{name}:refs/tags/{name}")
+
+
 async def repository_block(job: Job, block, run_name: str, builds_dir: Path, options: tuple[str, ...],
                            author: tuple[str, str], start: dict | None = None) -> dict:
     """A flow's repository block (flows.RepositoryBlock): its operations
@@ -511,13 +564,10 @@ async def repository_block(job: Job, block, run_name: str, builds_dir: Path, opt
         for op in block.do:
             job.log(f"{repo.name}: {op}")
             if op.what == "take":
-                branch, commit = op.names[0], await tip(path, op.names[0])
-                if commit is None:
-                    raise JobFailed(f"{repo.name}: no branch {branch} in {block.url}")
+                branch, commit = op.names[0], await take_commit(repo, path, op.names[0])
             elif op.what == "merge":
-                missing = [b for b in op.names if await tip(path, b) is None]
-                if missing:
-                    raise JobFailed(f"{repo.name}: no branch {', '.join(missing)} in {block.url}")
+                for source in op.names:
+                    await take_commit(repo, path, source)
                 commit, _ = await merge_into(job, builds_dir, run_name, repo, path, options, op.target, op.names,
                                              op.names[0], author, push=False)
                 branch = op.target
@@ -525,38 +575,15 @@ async def repository_block(job: Job, block, run_name: str, builds_dir: Path, opt
                 if not commit:
                     raise JobFailed(f"{repo.name}: push {op.names[0]}: no commit to push (a take or a merge "
                                     "before it, in this block or a repository block before it)")
-                # a plain push: git refuses one that is not a fast-forward
-                await run_git_push(job, options, path, block.url, f"{commit}:refs/heads/{op.names[0]}")
-                await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{op.names[0]}", commit])
+                await push_commit(job, repo, path, options, commit, op.names[0])
                 branch = op.names[0]
             elif op.what == "branch":
-                start = await tip(path, op.target)
-                if start is None:
-                    raise JobFailed(f"{repo.name}: no branch {op.target} in {block.url}")
-                there = await tip(path, op.names[0])
-                if there is not None and there != start:
-                    raise JobFailed(f"{repo.name}: the branch {op.names[0]} is already there, on {there}: "
-                                    "it is not moved")
-                if there is None:
-                    await run_git_push(job, options, path, block.url, f"{start}:refs/heads/{op.names[0]}")
-                    await run(job, ["git", "-C", str(path), "update-ref", f"refs/heads/{op.names[0]}", start])
-                branch, commit = op.names[0], start
+                branch, commit = op.names[0], await make_branch(job, repo, path, options, op.names[0], op.target)
             else:
-                name = op.names[0]
                 if not commit:
-                    raise JobFailed(f"{repo.name}: tag {name}: no commit to tag (a take or a merge before it, "
+                    raise JobFailed(f"{repo.name}: tag {op.names[0]}: no commit to tag (a take or a merge before it, "
                                     "in this block or a repository block before it)")
-                code, out = await capture(["git", "-C", str(path), "rev-parse", "--verify", "-q",
-                                           f"refs/tags/{name}^{{commit}}"])
-                if code == 0 and out.strip():
-                    if out.strip() != commit:
-                        raise JobFailed(f"{repo.name}: the tag {name} is already on {out.strip()}, not on {commit}")
-                else:
-                    # an annotated tag: it carries its author
-                    await run(job, ["git", "-C", str(path), "tag", "-a", "-m", name, name, commit],
-                              env=child_env({**GIT_ENV, "GIT_COMMITTER_NAME": author[0],
-                                             "GIT_COMMITTER_EMAIL": author[1]}))
-                await run_git_push(job, options, path, block.url, f"refs/tags/{name}:refs/tags/{name}")
+                await make_tag(job, repo, path, options, op.names[0], commit, author)
             job.log(f"{repo.name}: {branch} {commit}")
     return {"commit": commit, "branch": branch, "from": "the flow's repository block"}
 

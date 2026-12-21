@@ -1,0 +1,138 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The page of an object of any type: what it is, its actions, its parts
+   with theirs (objects/routes.py). An action's dialog says what it would do
+   (Check) before it is run. #}
+{% extends "base.html" %}
+{% block title %}{{ record.name }} · {{ kind.plural }} · OmniaCLI{% endblock %}
+{% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
+{{ crumbs([("Dashboard", "/"), (kind.plural, "/objects/" ~ kind.name), (record.name, None)]) }}
+{% endblock %}
+{% macro notes(lines) %}{% for level, text in lines %}<div class="{{ 'error' if level == 'stop' else 'muted' }}">{{ "⚠ " if level == "warn" }}{{ text }}</div>{% endfor %}{% endmacro %}
+{% macro facts(rows) %}<div class="form-grid">{% for label, value in rows %}<label>{{ label }}</label><span>{{ value }}</span>{% endfor %}</div>{% endmacro %}
+{% macro buttons(list, part="") %}{% if list %}<div class="actions">{% for b in list %}<button type="button" data-object-action="{{ b.id }}" data-label="{{ b.label }}" data-part="{{ part }}" {% if b.tooltip %}title="{{ b.tooltip }}"{% endif %}>{{ b.label }}</button>{% endfor %}</div>{% endif %}{% endmacro %}
+{% block content %}
+<h1>{{ record.name }}</h1>
+{% if record.label %}<p class="muted">{{ record.label }}</p>{% endif %}
+{% for j in running %}<p><a class="status running" href="{{ prefix }}/jobs/{{ j.id }}">{{ j.title }}: running</a></p>{% endfor %}
+<div class="panel">
+  {{ facts(view.facts) }}
+  {{ notes(view.notes) }}
+  {{ buttons(own_buttons) }}
+</div>
+{% for title, columns, rows in view.tables %}
+<h2 class="section-title">{{ title }}</h2>
+<div class="panel"><div class="scroll"><table>
+  <tr>{% for c in columns %}<th>{{ c }}</th>{% endfor %}</tr>
+  {% for row in rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}
+</table></div></div>
+{% endfor %}
+{% if view.parts_title %}
+<h2 class="section-title">{{ view.parts_title }}</h2>
+{% for part in view.parts %}
+<div class="panel" style="margin-bottom: 12px">
+  <h3 class="mono" style="margin-top: 0">{{ part.title }}</h3>
+  {{ facts(part.facts) }}
+  {{ notes(part.notes) }}
+  {{ buttons(part_buttons, part.key) }}
+</div>
+{% else %}<p class="muted">None.</p>{% endfor %}
+{% endif %}
+<h2 class="section-title">Used in</h2>
+<div class="panel">{% for user in users %}<div>{{ user }}</div>{% else %}<span class="muted">Nothing uses it.</span>{% endfor %}</div>
+{% if is_admin %}<div class="actions">
+  <button type="button" id="object-change">Change…</button>
+  <button type="button" class="danger" id="object-delete" {% if users %}disabled title="It is in use: it is not deleted"{% endif %}>Delete</button>
+</div>{% endif %}
+
+<dialog id="object-action" style="min-width: min(640px, 92vw)">
+  <form>
+    <h2 style="margin-bottom: 4px"></h2>
+    <p class="muted mono" data-part style="margin-top: 0"></p>
+    <div data-fields></div>
+    <div data-lines class="panel" style="margin-top: 10px; max-height: 40vh; overflow: auto" hidden></div>
+    <p class="error" data-error hidden></p>
+    <div class="actions">
+      <button type="button" data-check title="What it would do: nothing is changed">Check</button>
+      <button type="submit" class="danger" data-run></button>
+      <button type="button" data-cancel>Cancel</button>
+    </div>
+  </form>
+</dialog>
+{% include "_checklist.html" %}
+{% include "_object_form.html" %}
+<script>
+(function () {
+  const page = {{ (prefix ~ "/objects/" ~ kind.name ~ "/" ~ (record.name | urlencode)) | tojson }};
+  const api = {{ (prefix ~ "/api/objects/" ~ kind.name ~ "/" ~ (record.name | urlencode)) | tojson }};
+  const dialog = document.getElementById("object-action"), form = dialog.querySelector("form");
+  const at = (name) => dialog.querySelector(`[data-${name}]`);
+  const marks = {ok: "✓", warn: "⚠", stop: "✗", later: "…"};
+  let asked = null, lists = {};
+  const failed = (text) => { at("error").textContent = text || ""; at("error").hidden = !text; };
+  const values = () => ({
+    ...Object.fromEntries([...at("fields").querySelectorAll("[data-k]")].map((e) => [e.dataset.k, e.type === "checkbox" ? e.checked : e.value])),
+    ...Object.fromEntries(Object.entries(lists).map(([key, list]) => [key, list.values()])),
+  });
+  const busy = (on) => { at("check").disabled = at("run").disabled = on; };
+  // what was checked is no longer what is asked
+  const forget = () => { at("lines").hidden = true; at("run").disabled = false; failed(""); };
+  async function open(button) {
+    asked = {id: button.dataset.objectAction, part: button.dataset.part};
+    lists = {};
+    form.querySelector("h2").textContent = button.dataset.label;
+    at("run").textContent = button.dataset.label;
+    at("part").textContent = asked.part; at("part").hidden = !asked.part;
+    at("fields").textContent = "Loading…"; forget(); busy(true);
+    dialog.showModal();
+    const resp = await fetch(`${page}/${asked.id}/fields?part=${encodeURIComponent(asked.part)}`).catch(() => null);
+    const type = resp ? resp.headers.get("content-type") || "" : "";
+    if (!resp || !resp.ok || !type.startsWith("text/html")) {
+      const data = resp ? await resp.json().catch(() => ({})) : {};
+      at("fields").replaceChildren();
+      return failed(data.error || data.detail || "OmniaCLI cannot be reached");
+    }
+    at("fields").innerHTML = await resp.text();
+    for (const holder of at("fields").querySelectorAll("[data-checklist]")) {
+      const rows = JSON.parse(holder.dataset.rows);
+      if (!rows.length) continue;
+      const list = lists[holder.dataset.checklist] = omniaChecklist(holder, {onchange: forget});
+      list.setRows(rows.map(([value, label]) => ({value, label})));
+    }
+    busy(false);
+  }
+  async function check() {
+    forget(); busy(true); at("check").textContent = "Checking…";
+    const done = await omniaPost(`${api}/${asked.id}/simulate`, {part: asked.part, values: values()});
+    at("check").textContent = "Check"; busy(false);
+    if (done.error) return failed(done.error);
+    at("lines").replaceChildren(...done.lines.map(({level, text}) => {
+      const line = document.createElement("div");
+      line.className = level === "stop" ? "error" : level === "ok" ? "" : "muted";
+      line.style.whiteSpace = "pre-wrap";
+      line.textContent = `${marks[level] || ""} ${text}`;
+      return line;
+    }));
+    at("lines").hidden = false;
+    at("run").disabled = !done.possible;
+  }
+  at("fields").addEventListener("input", forget);
+  at("check").addEventListener("click", () => { if (form.reportValidity()) check(); });
+  at("cancel").addEventListener("click", () => dialog.close());
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    failed(""); busy(true);
+    const done = await omniaPost(`${api}/${asked.id}/run`, {part: asked.part, values: values()});
+    if (done.error) { busy(false); return failed(done.error); }
+    location.href = {{ (prefix ~ "/jobs/") | tojson }} + done.job;
+  });
+  for (const button of document.querySelectorAll("[data-object-action]")) button.addEventListener("click", () => open(button));
+  document.getElementById("object-change")?.addEventListener("click", () =>
+    omniaObjectForm.open({{ record.name | tojson }}, {{ data | tojson }}));
+  document.getElementById("object-delete")?.addEventListener("click", async () => {
+    if (!confirm({{ ("Delete " ~ record.name ~ "?") | tojson }})) return;
+    const done = await omniaPost(`${api}/delete`);
+    done.error ? alert(done.error) : location.href = {{ (prefix ~ "/objects/" ~ kind.name) | tojson }};
+  });
+})();
+</script>
+{% endblock %}

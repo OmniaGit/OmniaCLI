@@ -275,6 +275,21 @@ async def update_submodules(job: Job, repo: Repository, check: bool = True) -> N
 PACKAGE_CHOICE = ":package"
 
 
+async def pull_repository(job: Job, repo: Repository, keep_changes: bool = False) -> bool:
+    """Fast-forward one working copy and its submodules; True if it moved."""
+    job.log(f"--- [{repo.name}] pull {repo.remote}/{repo.branch}")
+    await ensure_ready(job, repo, keep_changes=keep_changes)
+    before = await git(repo, "rev-parse", "HEAD")
+    await run(job, repo.git("pull", "--ff-only", repo.remote, repo.branch), cwd=repo.path)
+    await update_submodules(job, repo)
+    after = await git(repo, "rev-parse", "HEAD")
+    if before == after:
+        job.log(f"[{repo.name}] already up to date")
+        return False
+    job.log(await git(repo, "log", "--oneline", f"{before}..{after}"))
+    return True
+
+
 async def pull(job: Job, instance: Instance, only: set[str] | None = None) -> bool:
     """Fast-forward every repository of the instance and its submodules,
     then install its package if a new one is published (packages.py).
@@ -289,17 +304,8 @@ async def pull(job: Job, instance: Instance, only: set[str] | None = None) -> bo
     for repo in instance.repositories:
         if only is not None and repo.name not in only:
             continue
-        job.log(f"--- [{repo.name}] pull {repo.remote}/{repo.branch}")
-        await ensure_ready(job, repo, keep_changes=instance.keeps_local_changes)
-        before = await git(repo, "rev-parse", "HEAD")
-        await run(job, repo.git("pull", "--ff-only", repo.remote, repo.branch), cwd=repo.path)
-        await update_submodules(job, repo)
-        after = await git(repo, "rev-parse", "HEAD")
-        if before != after:
+        if await pull_repository(job, repo, keep_changes=instance.keeps_local_changes):
             changed = True
-            job.log(await git(repo, "log", "--oneline", f"{before}..{after}"))
-        else:
-            job.log(f"[{repo.name}] already up to date")
     if instance.package is not None and (only is None or PACKAGE_CHOICE in only) \
             and await packages.update(job, instance):
         changed = True

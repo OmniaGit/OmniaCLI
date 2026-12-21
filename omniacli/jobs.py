@@ -109,7 +109,7 @@ def duration_text(seconds: float) -> str:
 
 # the kinds of job, and what the Jobs page calls them
 KINDS = {"build": "Build", "install": "Install", "machine": "Virtual machine", "share": "Shared space",
-         "flow": "Flow"}
+         "flow": "Flow", "object": "Object"}
 
 
 def filter_jobs(jobs: list[Job], server: str = "", query: str = "", machine: str = "",
