@@ -99,7 +99,7 @@ from .config import (
     server_to_dict,
 )
 from . import machinebalance, vmcopy
-from . import desktopstep, flows
+from . import desktopstep, flowrun, flows, recipeops
 from . import odoohelper, odooservers
 from . import odoologins, odoologinsreader
 from .objects import registry as object_registry
@@ -4058,8 +4058,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return []
 
     def builds_machine(vm: "virtualmachines.VirtualMachine") -> bool:
-        """A machine that builds recipes: role build, or named by a recipe's build_on."""
-        if vm.role == "build":
+        """A machine that builds recipes: role build, or named by a recipe's
+        build_on, or one a Recipe object runs its blocks on."""
+        if vm.role == "build" or vm.name in objects_engine.builders():
             return True
         try:
             defined = builds.load(settings.builds_file)
@@ -4892,8 +4893,9 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         resolved first) and builds from the commits that build was made
         from (commits: the ones its link chose). flow: a block of a run of a
         flow (flows.py), {commits: by repository_key, versions: {recipe:
-        version}}: its repositories at the commits the run took, its inputs
-        the builds the run made."""
+        version}, version: of the recipe whose block it is}: its
+        repositories at the commits the run took, its inputs the builds the
+        run made."""
         recipe = build.recipe
         resolved = pinned = None
         fixed = (flow or {}).get("versions") or {}
@@ -4901,7 +4903,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             resolved = await asyncio.to_thread(buildinputs.resolve, settings.builds_dir, recipe, kind, fixed)
         if recipe.type != "build" and not build.kept_by:
             tested = next((g for g in resolved if g["name"] == recipe.tested_input()), None)
-            version = tested["version"] if tested else ""
+            # a block of a recipe (recipeops.py) carries that recipe's version
+            version = (flow or {}).get("version") or (tested["version"] if tested else "")
             recipes = {n: b.recipe for n, b in defined_builds().items() if b.recipe is not None}
             pinned = buildinputs.pinned_commits(recipe, resolved, recipes)
         elif build.kept_by and commits:
@@ -5471,10 +5474,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             await run_in_machine(job, vm, vm_type, cmd.script, cmd.args, cmd.timeout)
 
     def build_job(build: "builds.Build", source: str, kind: str = "develop", version: str | None = None,
-                  tag: str | None = None, commits: dict[str, dict] | None = None, flow: dict | None = None) -> Job:
+                  tag: str | None = None, commits: dict[str, dict] | None = None, flow: dict | None = None,
+                  title: str = "") -> Job:
         if build.recipe is not None:
             what = {"build": "Build", "test": "Test", "install": "Install", "script": "Script"}[build.recipe.type]
-            return jobs.submit(f"{what} {build.label or build.name} ({kind})", [build.key], source,
+            return jobs.submit(title or f"{what} {build.label or build.name} ({kind})", [build.key], source,
                                lambda job: run_recipe(job, build, kind, version, tag, commits, flow), kind="build")
         return jobs.submit(f"Build {build.label or build.name}", [build.key], source,
                            lambda job: run_build(job, build), kind="build")
@@ -5899,6 +5903,28 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                  "error": last.error, "blocks": (last.result or {}).get("blocks", {})} if last else None})
         return out
 
+    async def ask_approval(job: Job, block: str, entry: dict, ask: "flows.ApproveBlock") -> None:
+        """Waits for an admin's answer (the job's page, the Flows list)
+        until the block's time runs out; entry: the block in the job's
+        result."""
+        future = asyncio.get_running_loop().create_future()
+        approvals[(job.id, block)] = future
+        deadline = datetime.datetime.now() + datetime.timedelta(seconds=ask.seconds)
+        entry.update(asking=True, until=deadline.isoformat(timespec="seconds"))
+        job.log(f"--- {block}: waiting for an admin to approve: {ask.question} "
+                f"(until {deadline:%Y-%m-%d %H:%M})")
+        try:
+            approved, by = await asyncio.wait_for(future, ask.seconds)
+        except asyncio.TimeoutError:
+            raise JobFailed(f"nobody answered within {ask.within}") from None
+        finally:
+            approvals.pop((job.id, block), None)
+            entry.pop("asking", None)
+        entry["by"] = by
+        if not approved:
+            raise JobFailed(f"refused by {by}")
+        job.log(f"--- {block}: approved by {by}")
+
     async def run_flow(job: Job, flow: "flows.Flow", kind: str) -> None:
         """A run of the flow: the sources of every recipe taken once
         (buildsources.flow_sources), then each block's recipe run as its own
@@ -5982,128 +6008,34 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             if not holds:
                 raise JobFailed(f"{check} does not hold ({read})")
 
-        async def approval_step(block: str) -> None:
-            """Waits for an admin's answer (the job's page, the Flows list)
-            until the block's time runs out."""
-            ask = asks[block]
-            future = asyncio.get_running_loop().create_future()
-            approvals[(job.id, block)] = future
-            deadline = datetime.datetime.now() + datetime.timedelta(seconds=ask.seconds)
-            state[block].update(asking=True, until=deadline.isoformat(timespec="seconds"))
-            job.log(f"--- {block}: waiting for an admin to approve: {ask.question} "
-                    f"(until {deadline:%Y-%m-%d %H:%M})")
-            try:
-                approved, by = await asyncio.wait_for(future, ask.seconds)
-            except asyncio.TimeoutError:
-                raise JobFailed(f"nobody answered within {ask.within}") from None
-            finally:
-                approvals.pop((job.id, block), None)
-                state[block].pop("asking", None)
-            state[block]["by"] = by
-            if not approved:
-                raise JobFailed(f"refused by {by}")
-            job.log(f"--- {block}: approved by {by}")
+        async def begin(block: str) -> dict:
+            if block in checks:
+                check_step(block)
+                return {"said": f"{checks[block]} holds"}
+            if block in repo_blocks:
+                state[block]["job"] = job.id
+                job.log(f"--- {block}: the repository {repo_blocks[block].name}")
+                made[block] = await repository_step(block)
+                return {"commit": made[block]["commit"], "branch": made[block]["branch"],
+                        "said": f"{made[block]['branch']} {made[block]['commit']}"}
+            if block in asks:
+                state[block]["job"] = job.id
+                await ask_approval(job, block, state[block], asks[block])
+                return {}
+            child = build_job(recipes[block], f"flow {flow.name}: {job.source}", kind=kind,
+                              flow={"commits": commits_for(block), "versions": dict(versions)})
+            state[block]["job"] = child.id
+            job.log(f"--- {block}: {flow.blocks[block]} started (job {child.id})")
+            await flowrun.child(job, jobs, child, f"the flow {flow.name}")
+            result = child.result or {}
+            if child.status == SUCCESS and recipes[block].recipe.type == "build" and result.get("version"):
+                versions[flow.blocks[block]] = result["version"]
+            return {"status": child.status, "version": result.get("version", ""),
+                    "results": list(result.get("results") or []),
+                    **({"error": child.error} if child.error else {}),
+                    "said": f"version {result['version']}" if result.get("version") else ""}
 
-        def line_holds(a: str, b: str) -> bool:
-            status_a, wanted = state[a]["status"], flow.condition(a, b)
-            if wanted == "success":
-                return status_a == SUCCESS
-            if wanted == "failed":
-                return status_a in ("failed", "interrupted")
-            return status_a in (SUCCESS, "failed", "interrupted")
-
-        waiting: dict[asyncio.Future, str] = {}
-        try:
-            while True:
-                for block in flows.order(flow):
-                    entry = state[block]
-                    if entry["status"] != "waiting":
-                        continue
-                    before = flow.before(block)
-                    if any(state[a]["status"] in ("waiting", "running") for a in before):
-                        continue
-                    unmet = [a for a in before if not line_holds(a, block)]
-                    if unmet:
-                        entry["status"] = "skipped"
-                        job.log(f"--- {block}: skipped (" + ", ".join(
-                            f"{a} {state[a]['status']}, the line waits for {flow.condition(a, block)}"
-                            for a in unmet) + ")")
-                        continue
-                    if block in checks:
-                        try:
-                            check_step(block)
-                            entry["status"] = SUCCESS
-                            job.log(f"--- {block}: success, {checks[block]} holds")
-                        except JobFailed as exc:
-                            entry.update(status="failed", error=str(exc))
-                            job.log(f"--- {block}: failed: {exc}")
-                        # the blocks after it may start now
-                        waiting[asyncio.ensure_future(asyncio.sleep(0))] = ""
-                        continue
-                    if block in repo_blocks:
-                        entry.update(status="running", job=job.id)
-                        job.log(f"--- {block}: the repository {repo_blocks[block].name}")
-                        waiting[asyncio.ensure_future(repository_step(block))] = block
-                        continue
-                    if block in asks:
-                        entry.update(status="running", job=job.id)
-                        waiting[asyncio.ensure_future(approval_step(block))] = block
-                        continue
-                    child = build_job(recipes[block], f"flow {flow.name}: {job.source}", kind=kind,
-                                      flow={"commits": commits_for(block), "versions": dict(versions)})
-                    entry.update(status="running", job=child.id)
-                    job.log(f"--- {block}: {flow.blocks[block]} started (job {child.id})")
-                    waiting[asyncio.ensure_future(jobs.wait(child))] = block
-                if not waiting:
-                    break
-                done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
-                for future in done:
-                    block = waiting.pop(future)
-                    if not block:
-                        continue
-                    entry = state[block]
-                    if block in asks:
-                        try:
-                            future.result()
-                            entry["status"] = SUCCESS
-                        except JobFailed as exc:
-                            entry.update(status="failed", error=str(exc))
-                            job.log(f"--- {block}: failed: {exc}")
-                        continue
-                    if block in repo_blocks:
-                        try:
-                            made[block] = future.result()
-                            entry.update(status=SUCCESS, commit=made[block]["commit"], branch=made[block]["branch"])
-                            job.log(f"--- {block}: success, {made[block]['branch']} {made[block]['commit']}")
-                        except (JobFailed, OSError) as exc:
-                            entry.update(status="failed", error=str(exc))
-                            job.log(f"--- {block}: failed: {exc}")
-                        continue
-                    child = future.result()
-                    entry = state[block]
-                    result = child.result or {}
-                    entry.update(status=child.status, version=result.get("version", ""),
-                                 results=list(result.get("results") or []))
-                    if child.status == SUCCESS and recipes[block].recipe.type == "build" and result.get("version"):
-                        versions[flow.blocks[block]] = result["version"]
-                    job.log(f"--- {block}: {child.status}"
-                            + (f", version {result['version']}" if result.get("version") else "")
-                            + (f": {child.error}" if child.error else ""))
-        except asyncio.CancelledError:
-            for future, block in waiting.items():
-                future.cancel()
-                if not block:
-                    continue
-                if block not in repo_blocks and block not in asks:
-                    jobs.stop(state[block]["job"], f"the flow {flow.name}")
-                state[block]["status"] = "stopped"
-            raise
-        # a block skipped because its line's condition was not met (one
-        # waiting for a failure that did not come) is no failure of the run
-        bad = [b for b, entry in state.items() if entry["status"] in ("failed", "stopped", "interrupted")]
-        if bad:
-            raise JobFailed("blocks that did not succeed: "
-                            + ", ".join(f"{b} ({state[b]['status']})" for b in bad))
+        await flowrun.run(job, flow, state, begin)
 
     @app.post("/api/flows/runs/{job_id}/{block}/answer")
     async def flow_answer(job_id: str, block: str, payload: dict = Body(...), me: Principal = Depends(admin)):
@@ -7620,6 +7552,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         "spaces": spaces,
         "balance": balance,
         "uploads": UploadService(settings),
+        "recipes": recipeops.Recipes(settings, jobs, spaces, balance, build_job, ask_approval, history_lock),
     }, settings.user_email)
     install_objects(app, objects_engine, _TEMPLATES, anyone, admin)
 

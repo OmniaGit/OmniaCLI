@@ -133,6 +133,8 @@ class View:
     parts_title: str = ""
     parts: list[Part] = field(default_factory=list)
     notes: list[tuple[str, str]] = field(default_factory=list)
+    # a drawing of blocks (_flow_chart.html): {name, columns, blocks, links}
+    chart: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -288,6 +290,11 @@ class ObjectType(ABC):
     def uses(self, obj: Any) -> list[tuple[str, str]]:
         """The other objects it names: (type, name). Each tells it in its
         "Used in", and is not deleted before."""
+        return []
+
+    def builds_on(self, ctx: "Context", obj: Any) -> list:
+        """Where it builds (virtualmachines.MachineRef): they see the folder
+        of the builds."""
         return []
 
     def follow(self, obj: Any, type: str, old: str, new: str) -> Any:

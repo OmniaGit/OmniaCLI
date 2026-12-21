@@ -1,0 +1,278 @@
+# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The Recipe as an object (recipeops.py, objects/recipe): one recipe, the
+stage chosen at the run."""
+import copy
+
+import pytest
+
+from omniacli import buildhistory, buildinputs, builds, recipeops
+from omniacli.config import ConfigError
+from omniacli.objects.recipe import RecipeType
+
+from .conftest import sh
+from .test_build_jobs import SAVE
+from .test_object_balancer import ask, done, head, save
+from .test_vbox import auth, client, fake_vbox, wait_job  # noqa: F401 (fixtures)
+
+DATA = {
+    "product": "App",
+    "sources": [{"repository": "api", "line": "2026"}],
+    "machines": [{"machine": "builder"}],
+    "blocks": [
+        {"name": "merge", "kind": "merge", "stages": "test, production"},
+        {"name": "tests", "kind": "run", "after": "merge", "files": "*.xml"},
+        {"name": "passed", "kind": "check", "after": "tests always", "detail": "tests failures <= 0"},
+        {"name": "build", "kind": "run", "after": "passed", "files": "*.exe"},
+        {"name": "push", "kind": "push", "after": "build"},
+        {"name": "tag", "kind": "tag", "after": "push"},
+        {"name": "copy", "kind": "copy", "after": "tag", "files": "*.exe", "detail": "/published"}],
+    "steps": [
+        {"block": "tests", "script": "C:\\tools\\unit.exe", "args": "\"{output}\\junit.xml\""},
+        {"block": "build", "label": "Compile", "script": "C:\\tools\\make.exe",
+         "args": "/src \"{sources}\\api\" {output}\\app.exe"}],
+}
+LINE = {"name": "2026", "production": "2026", "test": "2026_candidate", "develop": "dev_2026"}
+
+
+def data(**more):
+    return {**copy.deepcopy(DATA), **more}
+
+
+def row(given, table, which, /, **more):
+    next(r for r in given[table] if r.get("name", r.get("block")) == which).update(more)
+    return given
+
+
+def test_a_recipe_is_read_and_written_back():
+    kind = RecipeType()
+    recipe = kind.parse("app", data(env="A={sources}\\api\nB=x=y", first_number="7"))
+    assert recipe.graph.columns() == [["merge"], ["tests"], ["passed"], ["build"], ["push"], ["tag"], ["copy"]]
+    assert recipe.graph.condition("tests", "passed") == "always"
+    assert recipe.sources[0].folder == "api" and recipe.env == {"A": "{sources}\\api", "B": "x=y"}
+    again = kind.parse("app", kind.to_dict(recipe))
+    assert again == recipe and again.fingerprint == recipe.fingerprint
+    assert kind.parse("app", data()).fingerprint != recipe.fingerprint
+    assert ("repository", "api") in kind.uses(recipe) and ("machine", "builder") in kind.uses(recipe)
+    assert kind.uses(kind.follow(recipe, "machine", "builder", "other"))[1] == ("machine", "other")
+    given = row(data(machines=[{"machine": "balancer:win"}, {"machine": "office:vm"}]), "blocks", "copy",
+                detail="space:share/App")
+    recipe = kind.parse("app", given)
+    assert kind.uses(recipe) == [("repository", "api"), ("balancer", "win"), ("space", "share")]
+    moved = kind.follow(kind.follow(recipe, "space", "share", "new"), "balancer", "win", "w2")
+    assert moved.block("copy").detail == "space:new/App" and moved.machines == ["balancer:w2", "office:vm"]
+
+
+def test_the_arguments_keep_windows_paths():
+    assert recipeops.words('/c "{sources}\\a b\\x.bat" C:\\d\\ it\'s', "x") == ["/c", "{sources}\\a b\\x.bat",
+                                                                                "C:\\d\\", "it's"]
+    with pytest.raises(ConfigError):
+        recipeops.words('"open', "x")
+
+
+@pytest.mark.parametrize("change, error", [
+    (lambda d: d.update(product="a b"), "the product is"),
+    (lambda d: d.update(blocks=[]), "at least one block"),
+    (lambda d: row(d, "blocks", "tag", name="push"), "no name of its own"),
+    (lambda d: row(d, "blocks", "merge", after="copy"), "loop|circle|each other"),
+    (lambda d: row(d, "blocks", "push", after="nobody"), "no other block"),
+    (lambda d: row(d, "blocks", "push", stages="release"), "its stages are"),
+    (lambda d: row(d, "blocks", "passed", detail="build failures <= 0"), "no run block before it"),
+    (lambda d: row(d, "blocks", "tests", files=""), "says no files"),
+    (lambda d: row(d, "blocks", "copy", detail="here"), "where the files go"),
+    (lambda d: row(d, "blocks", "copy", detail="/a/../b"), "where the files go"),
+    (lambda d: row(d, "blocks", "push", after=""), "no merge before it"),
+    (lambda d: d["steps"].pop(), "it has no step"),
+    (lambda d: d["steps"].append({"block": "push", "script": "x.exe"}), "is no run block"),
+    (lambda d: d.update(machines=[]), "has no machine"),
+    (lambda d: row(d, "steps", "build", args="{nowhere}"), "nowhere"),
+])
+def test_what_a_recipe_refuses(change, error):
+    given = data()
+    change(given)
+    with pytest.raises(ConfigError, match=error):
+        RecipeType().parse("app", given)
+
+
+async def setup(client, fake_vbox, tmp_path, monkeypatch, unit_exit=0):
+    from .test_buildsources import remotes
+    base = remotes(tmp_path, monkeypatch)
+    given = fake_vbox()
+    given["vms"][0].update(guest_user="uomnia", root_password="s3cret", scripts={
+        "C:\\Windows\\System32\\cmd.exe": {"output": "sources"},
+        "C:\\tools\\unit.exe": {"output": "unit tests", "exit": unit_exit, "creates_last_arg": True},
+        "C:\\tools\\make.exe": {"output": "compiled", "creates_last_arg": True}})
+    fake_vbox(vms=given["vms"])
+    resp = await client.post(SAVE, headers=auth(), json={
+        "name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
+        "guest_user": "uomnia", "guest_password": "s3cret"})
+    assert resp.status_code == 200, resp.text
+    client.settings.emails["admin"] = "admin@example.com"
+    # the fake machine writes no junit: the counts are the test's
+    monkeypatch.setattr(recipeops.flows, "junit_counts", lambda files: {
+        "files": len(files), "tests": 4, "failures": unit_exit, "errors": 0, "skipped": 0, "passed": 4 - unit_exit})
+    await save(client, "repository", "api", url="https://git.example.com/api.git", lines=[LINE])
+    await save(client, "recipe", "app", **row(data(), "blocks", "copy", detail=str(tmp_path / "published")))
+    return base
+
+
+def head_of(base, ref):
+    return sh("git", "-C", str(base / "api.git"), "rev-parse", ref)
+
+
+async def test_the_three_stages_of_one_recipe(client, fake_vbox, tmp_path, monkeypatch):
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    dev, main = head_of(base, "dev_2026"), head_of(base, "2026")
+    # --- develop: no merge, no push, a tag
+    ran = await done(client, "recipe", "app", "run", stage="develop")
+    assert ran["status"] == "success", "\n".join(ran["lines"])
+    result, blocks = ran["result"], ran["result"]["blocks"]
+    version = result["version"]
+    assert version.endswith(".1.1") and ran["title"] == "app (develop)" and ran["kind"] == "recipe"
+    assert {b: s["status"] for b, s in blocks.items()} == {
+        "merge": "passed", "tests": "success", "passed": "success", "build": "success", "push": "success",
+        "tag": "success", "copy": "success"}
+    assert result["sources"]["api"] == {"branch": "dev_2026", "commit": dev}
+    assert (tmp_path / "published" / f"dev_App_{version}.exe").is_file()
+    assert head_of(base, f"dev_App_{version}^{{commit}}") == dev and head_of(base, "2026") == main
+    child = (await client.get(f"/api/jobs/{blocks['build']['job']}", headers=auth())).json()
+    assert child["result"]["version"] == version and child["result"]["sources"]["api"]["commit"] == dev
+    assert "tagged" not in child["result"] and child["source"] == "recipe app: manual: admin"
+    assert "nothing to push" in "\n".join(ran["lines"])
+    # --- test: the develop branch merged into a new candidate, pushed after the build
+    ran = await done(client, "recipe", "app", "run", stage="test")
+    assert ran["status"] == "success", "\n".join(ran["lines"])
+    version2, commit = ran["result"]["version"], ran["result"]["sources"]["api"]["commit"]
+    assert version2.endswith(".1.2") and head_of(base, "2026_candidate") == commit
+    assert head_of(base, f"test_App_{version2}^{{commit}}") == commit and head_of(base, "2026") == main
+    lines = "\n".join(ran["lines"])
+    assert lines.index("--- build: success") < lines.index("--- push: push")
+    # --- production: the candidate into the branch, the file with the product's name
+    ran = await done(client, "recipe", "app", "run", stage="production")
+    assert ran["status"] == "success", "\n".join(ran["lines"])
+    assert head_of(base, "2026") == head_of(base, "2026_candidate")
+    assert (tmp_path / "published" / "App.exe").is_file()
+    # the history: the numbers, and what the recipes that take its files read
+    entries = buildhistory.load(client.settings.builds_dir, "app")
+    assert [(e["kind"], e["status"]) for e in entries] == [(k, "success") for k in ("develop", "test", "production")]
+    assert entries[0]["fingerprint"] and entries[0]["machine"] == "builder"
+    other = builds.parse_build("other", {"build_on": ["builder"], "steps": ["x.exe"], "inputs": {"app": "app"},
+                                         "repositories": {"api": {"url": "https://git.example.com/api.git",
+                                                                  "branch": "2026"}}}).recipe
+    taken = buildinputs.resolve(client.settings.builds_dir, other, "develop")
+    assert taken[0]["version"] == version and taken[0]["commits"] == {"api": dev}
+    # the pages: the drawing, the runs, the run's own page
+    page = (await client.get("/objects/recipe/app", headers=auth())).text
+    assert 'id="object-chart"' in page and version2 in page and f"dev_App_{version}.exe" in page
+    page = (await client.get(f"/jobs/{ran['id']}", headers=auth())).text
+    assert 'id="flow-chart"' in page and "const OmniaFlowChart" in page
+    assert "app" in (await client.get("/objects/repository/api", headers=auth())).text
+
+
+async def test_tests_that_fail_keep_every_branch_where_it_was(client, fake_vbox, tmp_path, monkeypatch):
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch, unit_exit=1)
+    before = sh("git", "-C", str(base / "api.git"), "for-each-ref")
+    ran = await done(client, "recipe", "app", "run", stage="test")
+    assert ran["status"] == "failed"
+    assert {b: s["status"] for b, s in ran["result"]["blocks"].items()} == {
+        "merge": "success", "tests": "failed", "passed": "failed", "build": "skipped", "push": "skipped",
+        "tag": "skipped", "copy": "skipped"}
+    assert sh("git", "-C", str(base / "api.git"), "for-each-ref") == before
+    assert not (tmp_path / "published").exists()
+    entry = buildhistory.load(client.settings.builds_dir, "app")[-1]
+    # its number is used up all the same
+    assert entry["status"] == "failed" and entry["version"].endswith(".1.1")
+
+
+async def test_check_says_what_a_run_would_do_and_changes_nothing(client, fake_vbox, tmp_path, monkeypatch):
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    found = await ask(client, "recipe", "app", "run", "simulate", stage="test")
+    # no clone yet: the first run makes it
+    assert found["possible"] and any("no clone of it yet" in x["text"] for x in found["lines"]), found
+    assert (await done(client, "recipe", "app", "run", stage="develop"))["status"] == "success"
+    before = sh("git", "-C", str(base / "api.git"), "for-each-ref")
+    found = await ask(client, "recipe", "app", "run", "simulate", stage="test")
+    texts = [x["text"] for x in found["lines"]]
+    assert found["possible"], texts
+    assert any(t.startswith("Version ") and t.endswith(".1.2") for t in texts)
+    assert any("dev_2026 merged into it, no conflict" in t for t in texts) and "push: api pushed" in texts
+    assert any(t.startswith("tag: test_App_") for t in texts) and "build: on builder" in texts
+    assert sh("git", "-C", str(base / "api.git"), "for-each-ref") == before
+    assert len(buildhistory.load(client.settings.builds_dir, "app")) == 1
+    # a conflict is seen before the run
+    from .test_buildsources import commit
+    seed = base / "api_seed"
+    sh("git", "checkout", "-q", "-B", "2026_candidate", "origin/2026", cwd=seed)
+    commit(seed, "README", "another line\n", "a change on the candidate")
+    sh("git", "push", "-q", "origin", "HEAD:2026_candidate", cwd=seed)
+    found = await ask(client, "recipe", "app", "run", "simulate", stage="test")
+    assert not found["possible"] and any("conflicts (README)" in x["text"] for x in found["lines"]), found
+
+
+async def test_a_branch_that_moved_is_not_pushed(client, fake_vbox, tmp_path, monkeypatch):
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    from .test_buildsources import commit
+    seed, whole = base / "api_seed", recipeops.Recipes._run_block
+
+    async def someone_pushes(self, job, recipe, block, *args):
+        out = await whole(self, job, recipe, block, *args)
+        if block.name == "build":
+            sh("git", "checkout", "-q", "-B", "2026_candidate", "origin/2026", cwd=seed)
+            commit(seed, "theirs", "x\n", "work of another")
+            sh("git", "push", "-q", "origin", "HEAD:2026_candidate", cwd=seed)
+        return out
+    monkeypatch.setattr(recipeops.Recipes, "_run_block", someone_pushes)
+    ran = await done(client, "recipe", "app", "run", stage="test")
+    assert ran["status"] == "failed" and "moved while it ran" in ran["result"]["blocks"]["push"]["error"]
+    assert ran["result"]["blocks"]["tag"]["status"] == "skipped"
+    assert head_of(base, "2026_candidate") == sh("git", "rev-parse", "HEAD", cwd=seed)
+
+
+async def test_a_merge_reaches_a_linked_machine_on_a_branch_of_the_run(client, fake_vbox, tmp_path, monkeypatch):
+    """The linked OmniaCLI takes the sources by itself: what is not pushed
+    is lent on a branch, away again when the run ends, well or not."""
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    seen = {}
+
+    async def linked(ctx, recipe):
+        repositories, _ = await real(ctx, recipe)
+        return repositories, [recipeops.MachineRef("vm", "office")]
+
+    def build_job(build, source, **more):
+        seen["refs"] = sh("git", "-C", str(base / "api.git"), "for-each-ref", "--format=%(refname) %(objectname)")
+        seen["build"], seen["flow"] = build, more["flow"]
+        raise recipeops.JobFailed("stopped here")
+    from omniacli.objects import recipe as module
+    real = module._ready
+    monkeypatch.setattr(module, "_ready", linked)
+    whole = recipeops.Recipes.run
+
+    async def run(self, *args):
+        self.build_job = build_job
+        return await whole(self, *args)
+    monkeypatch.setattr(recipeops.Recipes, "run", run)
+    ran = await done(client, "recipe", "app", "run", stage="test")
+    assert ran["status"] == "failed", ran
+    commit = ran["result"]["sources"]["api"]["commit"]
+    assert f"refs/heads/omniacli/{ran['id']} {commit}" in seen["refs"]
+    assert [r.link for r in seen["build"].build_on] == ["office"] and seen["build"].recipe.type == "test"
+    assert [c["commit"] for c in seen["flow"]["commits"].values()] == [commit]
+    assert "omniacli/" not in sh("git", "-C", str(base / "api.git"), "for-each-ref")
+
+
+async def test_who_may_run_it(client, fake_vbox, tmp_path, monkeypatch):
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    del client.settings.emails["admin"]
+    found = await ask(client, "recipe", "app", "run", "simulate", stage="test")
+    assert not found["possible"] and any("a user with an email" in x["text"] for x in found["lines"])
+    ran = await done(client, "recipe", "app", "run", stage="test")
+    assert ran["status"] == "failed" and "a user with an email" in ran["error"]
+    assert buildhistory.load(client.settings.builds_dir, "app") == []
+    # a repository, a line, a machine that are not there are refused at the save
+    for change, error in (({"sources": [{"repository": "gone", "line": "2026"}]}, "no repository gone"),
+                          ({"sources": [{"repository": "api", "line": "2027"}]}, "no line 2027"),
+                          ({"machines": [{"machine": "nobody"}]}, "no machine nobody"),
+                          ({"machines": [{"machine": "balancer:none"}]}, "no balancer none")):
+        resp = await client.post("/api/objects/recipe/save", headers=head(client), json={
+            "original": "", "name": "b", "data": data(**change)})
+        assert resp.status_code >= 400 and error in resp.text, resp.text

@@ -20,6 +20,12 @@
   {{ buttons(own_buttons) }}
   {% if pages %}<div class="actions">{% for text, path in pages %}<a class="button" href="{{ prefix }}{{ path }}">{{ text }}</a>{% endfor %}</div>{% endif %}
 </div>
+{% if view.chart %}
+{% include "_flow_chart.html" %}
+<div id="object-chart"></div>
+<script id="object-chart-data" type="application/json">{{ view.chart | tojson }}</script>
+<script>OmniaFlowChart.draw(document.getElementById("object-chart"), JSON.parse(document.getElementById("object-chart-data").textContent), {{ ((running[-1].result or {}).get("blocks") if running else None) | tojson }});</script>
+{% endif %}
 {% for title, columns, rows in view.tables %}
 <h2 class="section-title">{{ title }}</h2>
 <div class="panel"><div class="scroll"><table>
@@ -51,7 +57,7 @@
     <h2 style="margin-bottom: 4px"></h2>
     <p class="muted mono" data-part style="margin-top: 0"></p>
     <div data-fields></div>
-    <div data-lines class="panel" style="margin-top: 10px; max-height: 40vh; overflow: auto" hidden></div>
+    <div data-lines class="panel" style="margin-top: 10px; max-height: 40vh; overflow: auto; overflow-wrap: anywhere" hidden></div>
     <p class="error" data-error hidden></p>
     <div class="actions">
       <button type="button" data-check title="What it would do: nothing is changed">Check</button>

@@ -1416,9 +1416,9 @@ names.
 
 The menu **Objects** holds what OmniaCLI works with, each thing written once
 and used wherever it is needed: the **Repository**, the **Server**, the
-**Virtual machine**, the **Space**, the **Balancer**, the **Pool** and
-the **Destination**; the others follow. An object belongs to a workspace, `main` when only the
-machine's own is there. Its data are in `objects/<type>.yaml` beside the
+**Virtual machine**, the **Space**, the **Balancer**, the **Pool**, the
+**Destination** and the **Recipe**. An object belongs to a workspace, `main`
+when only the machine's own is there. Its data are in `objects/<type>.yaml` beside the
 servers' file (mode 600); an object written wrong by hand is shown with its
 error and kept as it is. One in use is not deleted.
 
@@ -1505,6 +1505,40 @@ deleted.
 A **Destination** is a server files are published on, with its channels
 (docs/vms.md, "Destinations"), where the recipes upload; its password is
 written and never shown again.
+
+A **Recipe** makes a product: its ingredients (a line of each repository, the
+machines, the Python and the tools) and the blocks that make it, drawn on its
+page. One recipe serves the three stages, chosen when **Run** is pressed:
+
+| Stage | The sources | The files and the tag |
+|---|---|---|
+| develop | the newest develop branch of the line | `dev_<product>_<version>` |
+| test | the develop branches merged into the test one | `test_<product>_<version>` |
+| production | the test branch merged into the production one | `<product>.exe`, tag `prod_<product>_<version>` |
+
+A block does one thing: **merge** the stage (in OmniaCLI's clones only), **run**
+steps in a machine, **check** the junit results of a run block, ask for an
+**approval**, **push** the merges, **tag** the commits, **copy** the files to a
+space or a folder. *After* says which blocks it waits for (`build`,
+`tests if failed`, `tests always`); a block may be of some stages only, and is
+passed in the others.
+
+- The commits are taken once, before the first block: every block works on the
+  same ones.
+- The merge stays here until the push block, so put that after the tests and
+  the build. The push only moves a branch forward; if one of the branches moved
+  during the run, none is pushed. The merges are signed by who runs it, a user
+  with an email.
+- A machine of a linked OmniaCLI takes the sources by itself: a merge not
+  pushed yet reaches it on the branch `omniacli/<job>`, deleted when the run
+  ends.
+- The version is `<year>.1.<n>`, one above every number of the recipe's
+  history. A recipe of the Recipes page of the same name has the same history,
+  and the two never run together.
+- **Check** tries the merges aside, looks at the machines and at where the
+  files go, and says what would happen. Whether the steps succeed only a run
+  says.
+- A developer runs develop; test and production are an admin's.
 
 A type is an add-in, like the plugins: a subclass of
 `omniacli.objects.api.ObjectType`, declared by its package:

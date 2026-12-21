@@ -1,0 +1,348 @@
+# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The Recipe: the ingredients of a product (repositories, machines, tools)
+and the blocks that make it, one recipe for all three stages: the stage is
+chosen at the run (recipeops.py does the work)."""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any
+
+from ... import builds, flows, recipeops
+from ...flowrun import SUCCESS
+from ...recipeops import (APPROVE, CHECK, COPY, KIND, KINDS, MERGE, PUSH, RUN, SPACE, STAGES, TAG, Block, Recipe,
+                          Source, Step)
+from ...virtualmachines import parse_machine_ref
+from .. import api
+from ..api import Action, ConfigError, Context, Field, JobFailed, ObjectType, Port, Table, View
+
+REPOSITORY, BALANCER, MACHINE, SPACES = "repository", "balancer", "machine", "space"
+WHAT = ((MERGE, "Merge the stage"), (RUN, "Run in a machine"), (CHECK, "Check the tests"), (APPROVE, "Approval"),
+        (PUSH, "Push the merges"), (TAG, "Tag the commits"), (COPY, "Copy the files"))
+AFTER = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s+(if failed|always))?")
+SHOWN = 10  # runs on the page
+
+
+def _rows(data: dict, key: str, where: str) -> list[dict]:
+    rows = data.get(key) or []
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise ConfigError(f"{where}: {key} is a list of rows")
+    # a row left empty in the form is none
+    return [r for r in rows if any(v for v in r.values())]
+
+
+def _text(row: dict, key: str) -> str:
+    return str(row.get(key) or "").strip()
+
+
+def _lines(data: dict, key: str) -> list[str]:
+    given = data.get(key) or []
+    given = given if isinstance(given, list) else str(given).splitlines()
+    return [str(x).strip() for x in given if str(x).strip()]
+
+
+def _blocks(name: str, data: dict) -> tuple[list[Block], "flows.Flow"]:
+    blocks, links, when = [], [], {}
+    rows = _rows(data, "blocks", name)
+    names = [_text(r, "name") for r in rows]
+    for row in rows:
+        block, kind = _text(row, "name"), _text(row, "kind")
+        where = f"{name}, block {block}"
+        if not flows.BLOCK_NAME.fullmatch(block) or names.count(block) > 1:
+            raise ConfigError(f"{name}: the block {block!r} has no name of its own (letters, digits, . _ -)")
+        if kind not in KINDS:
+            raise ConfigError(f"{where}: it is one of {', '.join(KINDS)}")
+        stages = [s.strip() for s in _text(row, "stages").split(",") if s.strip()]
+        if set(stages) - set(STAGES):
+            raise ConfigError(f"{where}: its stages are {', '.join(STAGES)}, or none for all")
+        after = []
+        for part in (p.strip() for p in _text(row, "after").split(",") if p.strip()):
+            match = AFTER.fullmatch(part)
+            if match is None or match.group(1) not in names or match.group(1) == block:
+                raise ConfigError(f"{where}: after {part!r} is no other block of it (<block>, <block> if failed or "
+                                  "<block> always)")
+            links.append((match.group(1), block))
+            after.append(part)
+            if match.group(2):
+                when[links[-1]] = flows.WHEN[match.group(2)]
+        files = _text(row, "files")
+        if "/" in files or "\\" in files:
+            raise ConfigError(f"{where}: files is a pattern of file names (*.exe), no folder")
+        blocks.append(Block(block, kind, ", ".join(after), tuple(s for s in STAGES if not stages or s in stages),
+                            files, _text(row, "detail")))
+    if not blocks:
+        raise ConfigError(f"{name}: at least one block is needed")
+    graph = flows.Flow(name, {b.name: b.kind for b in blocks}, list(dict.fromkeys(links)), when)
+    try:
+        flows.order(graph)
+    except ConfigError as exc:
+        raise ConfigError(str(exc).replace("flow ", "", 1)) from None
+    return blocks, graph
+
+
+def _check_blocks(recipe: Recipe) -> None:
+    """What each block needs of the others."""
+    for block in recipe.blocks:
+        where = f"{recipe.name}, block {block.name}"
+        if block.kind == RUN:
+            if not any(s.block == block.name for s in recipe.steps):
+                raise ConfigError(f"{where}: it has no step")
+            if not recipe.machines:
+                raise ConfigError(f"{where}: the recipe has no machine")
+        elif block.kind == CHECK:
+            read = recipeops.check_of(block, where).block
+            if read not in {b.name for b in recipe.before(block, RUN)}:
+                raise ConfigError(f"{where}: it checks {read}, which is no run block before it")
+            if not recipe.block(read).files:
+                raise ConfigError(f"{where}: {read} says no files: the junit xml it makes")
+        elif block.kind == APPROVE:
+            recipeops.approve_of(block, where)
+        elif block.kind == COPY:
+            space = SPACE.fullmatch(block.detail)
+            if not (space or os.path.isabs(block.detail)) or ".." in block.detail.split("/"):
+                raise ConfigError(f"{where}: its detail is where the files go: space:<name>/<folder>, or the full "
+                                  "path of a folder")
+            if not any(b.files for b in recipe.before(block, RUN)):
+                raise ConfigError(f"{where}: no run block before it says the files it makes")
+        elif block.kind == PUSH:
+            merges = recipe.before(block, MERGE)
+            if not merges:
+                raise ConfigError(f"{where}: there is no merge before it to push")
+        elif block.kind == TAG and not recipe.sources:
+            raise ConfigError(f"{where}: the recipe has no repository to tag")
+    for step in recipe.steps:
+        if not any(b.name == step.block and b.kind == RUN for b in recipe.blocks):
+            raise ConfigError(f"{recipe.name}: the step {step.label or step.script} is of {step.block or 'no block'}, "
+                              "which is no run block")
+
+
+async def _ready(ctx: Context, recipe: Recipe) -> tuple[list, list]:
+    """The repositories (builds.Repository) and the machines (MachineRef),
+    as the objects say now; ConfigError when one is not there."""
+    objects = ctx.services["objects"]
+    return ([recipeops.repository_of(s, objects.value(REPOSITORY, s.repository)) for s in recipe.sources],
+            _machines(ctx, recipe))
+
+
+def _machines(ctx: Context, recipe: Recipe) -> list:
+    refs: list = []
+    for name in recipe.machines:
+        if name.startswith(f"{BALANCER}:"):
+            found = ctx.services["objects"].value(BALANCER, name.partition(":")[2])
+            if found is None:
+                raise ConfigError(f"There is no {name.replace(':', ' ')}")
+            refs += [r for r in found.machines if r not in refs]
+        else:
+            refs.append(parse_machine_ref(name, recipe.name))
+    return refs
+
+
+async def _run(ctx: Context, job, recipe: Recipe, values: dict) -> dict:
+    try:
+        repositories, refs = await _ready(ctx, recipe)
+    except ConfigError as exc:
+        raise JobFailed(str(exc)) from None
+    return await ctx.services["recipes"].run(job, recipe, values["stage"], repositories, refs, ctx.author, ctx.caller)
+
+
+async def _start(ctx: Context, recipe: Recipe, values: dict, source: str, wrap) -> Any:
+    # build/<name>: a recipe of the Recipes page of this name shares its
+    # numbers, one of the two runs at a time
+    return ctx.services["recipes"].jobs.submit(
+        f"{recipe.name} ({values['stage']})", [f"object/{RecipeType.name}/{recipe.name}", f"build/{recipe.name}"],
+        source, wrap(lambda job: _run(ctx, job, recipe, values)), kind=KIND)
+
+
+async def _would(ctx: Context, recipe: Recipe, values: dict) -> api.Simulation:
+    try:
+        repositories, refs = await _ready(ctx, recipe)
+    except ConfigError as exc:
+        raise JobFailed(str(exc)) from None
+    return api.Simulation(lines=await ctx.services["recipes"].would(recipe, values["stage"], repositories, refs,
+                                                                    ctx.author, ctx.caller))
+
+
+async def _role(ctx: Context, recipe: Recipe, values: dict) -> str:
+    """As the Repository: a push to a test or a production branch is an admin's."""
+    return "admin" if values["stage"] != "develop" else "developer"
+
+
+class RecipeType(ObjectType):
+    name, label, plural, api_version = "recipe", "Recipe", "Recipes", api.OBJECT_API
+    about = ("What a product is made of and the blocks that make it: one recipe for develop, test and production, the "
+             "stage chosen when it is run. Check says what a run would do, and changes nothing.")
+    needs = ("recipes", "objects", "balance")
+
+    def fields(self) -> list:
+        return [
+            Field("product", "Product", required=True, placeholder="MyProduct",
+                  help="In the names of its files and tags: dev_<product>_<version>"),
+            Table("sources", "Repositories", (
+                Field(REPOSITORY, "Repository", kind="select", required=True),
+                Field("line", "Line", required=True, placeholder="2026"),
+                Field("folder", "Folder", placeholder="the repository's name", help="Its folder in {sources}"),
+            ), "The stage of the run says the branch of the line."),
+            Table("machines", "Machines", (Field(MACHINE, "Machine or balancer", kind="select", required=True),),
+                  "Where its run blocks go: the least loaded of those free."),
+            Table("blocks", "Blocks", (
+                Field("name", "Block", required=True),
+                Field("kind", "Does", kind="select", choices=WHAT, required=True),
+                Field("after", "After", placeholder="block, block if failed, block always"),
+                Field("stages", "Only in", placeholder="all", help="develop, test, production: some of them"),
+                Field("files", "Files", placeholder="*.exe", help="Run: what it makes. Copy: which of them"),
+                Field("detail", "Detail", help="Check: tests failures <= 0. Approval: 24h The question. "
+                                               "Copy: space:<name>/<folder>, or a folder of this host"),
+            ), "Each starts when those it comes after have ended well; with none, at once. In a stage that is not its "
+               "own a block is passed."),
+            Table("steps", "Steps of the run blocks", (
+                Field("block", "Block", required=True),
+                Field("label", "Step"),
+                Field("script", "Program", required=True, help="Its full path in the machine, or {python}"),
+                Field("args", "Arguments", help='Split at spaces, "…" kept whole; {sources}, {output}, {work}, '
+                                                '{tools}, {python} are filled'),
+                Field("timeout", "Seconds at most", kind="number", default=3600),
+                Field("desktop", "Desktop", kind="checkbox", help="In the desktop session, for what has windows"),
+            ), "In this order."),
+            Field("python", "Python in the machine", kind="path",
+                  help="The interpreter its virtualenv is made with; empty: none"),
+            Field("requirements", "Requirements", kind="lines", help="Files of the sources: <folder>/requirements.txt"),
+            Field("tools", "Tools", kind="lines", help="Of OmniaCLI's tools folder"),
+            Field("env", "Environment", kind="lines", placeholder="NAME={sources}\\api"),
+            Field("first_number", "First number", kind="number", default=1,
+                  help="The lowest <n> of its versions <year>.1.<n>"),
+        ]
+
+    async def choices(self, ctx: Context) -> dict[str, list]:
+        objects, balance = ctx.services["objects"], ctx.services["balance"]
+        machines = [*sorted(balance.machines(), key=str.lower),
+                    *await balance.names_there(ctx.caller.name if ctx.caller is not None else "")]
+        return {f"sources.{REPOSITORY}": [("", "choose…"), *((n, n) for n in objects.names(REPOSITORY))],
+                f"machines.{MACHINE}": [("", "choose…"),
+                                        *((f"{BALANCER}:{n}", f"balancer {n}") for n in objects.names(BALANCER)),
+                                        *((n, n) for n in machines)]}
+
+    def parse(self, name: str, data: dict) -> Recipe:
+        product = _text(data, "product")
+        if not builds.PRODUCT.fullmatch(product):
+            raise ConfigError(f"{name}: the product is letters, digits and . _ -")
+        sources = []
+        for row in _rows(data, "sources", name):
+            one = Source(_text(row, REPOSITORY), _text(row, "line"), _text(row, "folder") or _text(row, REPOSITORY))
+            if not one.repository or not one.line:
+                raise ConfigError(f"{name}: a repository and its line are needed")
+            if one.folder in {s.folder for s in sources}:
+                raise ConfigError(f"{name}: two repositories in the folder {one.folder}")
+            sources.append(one)
+        machines = list(dict.fromkeys(_text(r, MACHINE) for r in _rows(data, "machines", name)))
+        for machine in machines:
+            if not machine.startswith(f"{BALANCER}:"):
+                parse_machine_ref(machine, name)
+        env = {}
+        given = data.get("env") or []
+        for line in ([f"{k}={v}" for k, v in given.items()] if isinstance(given, dict) else _lines(data, "env")):
+            key, equal, value = line.partition("=")
+            if not equal:
+                raise ConfigError(f"{name}: the environment is NAME=value, one for each line")
+            env[key.strip()] = value.strip()
+        steps = [Step(_text(r, "block"), _text(r, "label"), _text(r, "script"), _text(r, "args"),
+                      int(r.get("timeout") or 3600), bool(r.get("desktop"))) for r in _rows(data, "steps", name)]
+        blocks, graph = _blocks(name, data)
+        recipe = Recipe(name, product, sources, machines, _text(data, "python"), _lines(data, "requirements"),
+                        _lines(data, "tools"), env, int(data.get("first_number") or 1), blocks, steps, graph)
+        _check_blocks(recipe)
+        # a run block is a recipe of builds.py: what that refuses is refused now
+        stand_in = [builds.Repository(s.folder, "https://example.com/x.git", "x") for s in sources]
+        for block in blocks:
+            if block.kind == RUN:
+                recipeops.build_of(recipe, block, stand_in, [parse_machine_ref("machine", name)])
+        recipe.fingerprint = recipeops.fingerprint(self.to_dict(recipe))
+        return recipe
+
+    def to_dict(self, r: Recipe) -> dict:
+        out = {
+            "product": r.product,
+            "sources": [{REPOSITORY: s.repository, "line": s.line, "folder": s.folder} for s in r.sources],
+            "machines": [{MACHINE: m} for m in r.machines],
+            "blocks": [{k: v for k, v in (("name", b.name), ("kind", b.kind), ("after", b.after),
+                                          ("stages", "" if b.stages == STAGES else ", ".join(b.stages)),
+                                          ("files", b.files), ("detail", b.detail)) if v} for b in r.blocks],
+            "steps": [{k: v for k, v in (("block", s.block), ("label", s.label), ("script", s.script),
+                                         ("args", s.args), ("timeout", s.timeout), ("desktop", s.desktop)) if v}
+                      for s in r.steps],
+            "python": r.python, "requirements": "\n".join(r.requirements), "tools": "\n".join(r.tools),
+            "env": "\n".join(f"{k}={v}" for k, v in r.env.items()), "first_number": r.first_number}
+        return {k: v for k, v in out.items() if v}
+
+    def summary(self, recipe: Recipe) -> str:
+        return " → ".join(", ".join(column) for column in recipe.graph.columns())
+
+    def uses(self, recipe: Recipe) -> list[tuple[str, str]]:
+        out = [(REPOSITORY, s.repository) for s in recipe.sources]
+        for name in recipe.machines:
+            kind, colon, other = name.partition(":")
+            out += [(BALANCER, other)] if kind == BALANCER and colon else [] if colon else [(MACHINE, name)]
+        return out + [(SPACES, m.group(1)) for b in recipe.blocks if b.kind == COPY
+                      and (m := SPACE.fullmatch(b.detail))]
+
+    def builds_on(self, ctx: Context, recipe: Recipe) -> list:
+        return _machines(ctx, recipe)
+
+    def follow(self, recipe: Recipe, type: str, old: str, new: str) -> Recipe:
+        data = self.to_dict(recipe)
+        if type == REPOSITORY:
+            for row in data.get("sources", []):
+                row[REPOSITORY] = new if row[REPOSITORY] == old else row[REPOSITORY]
+        elif type in (BALANCER, MACHINE):
+            was, now = (f"{BALANCER}:{old}", f"{BALANCER}:{new}") if type == BALANCER else (old, new)
+            for row in data.get("machines", []):
+                row[MACHINE] = now if row[MACHINE] == was else row[MACHINE]
+        elif type == SPACES:
+            for row in data["blocks"]:
+                match = SPACE.fullmatch(row.get("detail", "")) if row["kind"] == COPY else None
+                if match and match.group(1) == old:
+                    row["detail"] = f"space:{new}{match.group(2) or ''}"
+        return self.parse(recipe.name, data)
+
+    async def conflict(self, ctx: Context, recipe: Recipe, others: dict) -> str:
+        try:
+            _, refs = await _ready(ctx, recipe)
+        except ConfigError as exc:
+            return str(exc)
+        balance = ctx.services["balance"]
+        for ref in refs:
+            if ref.link and ref.link not in balance.settings.link_targets:
+                return f"There is no link {ref.link}"
+            if not ref.link and ref.vm not in balance.machines():
+                return f"There is no machine {ref.vm}"
+        return ""
+
+    async def describe(self, ctx: Context, recipe: Recipe) -> View:
+        entries = ctx.services["recipes"].history(recipe.name)
+        last = {s: next((e for e in reversed(entries) if e.get("status") == SUCCESS and e.get("kind") == s
+                         and e.get("type", "build") == "build"), None) for s in STAGES}
+        view = View(facts=[("Product", recipe.product),
+                           ("Repositories", ", ".join(f"{s.repository} {s.line}" for s in recipe.sources) or "none"),
+                           ("Machines", ", ".join(recipe.machines) or "none"),
+                           *((f"Last {s}", f"{e['version']}, {e['finished'].replace('T', ' ')}" if e else "never")
+                             for s, e in last.items())],
+                    chart=recipeops.Recipes.chart(recipe))
+        view.tables.append(("Runs", ["Version", "Stage", "How it ended", "When", "Files", "Job"], [
+            [str(e.get("version") or ""), str(e.get("kind") or ""),
+             str(e.get("status") or "") + (f": {e['error']}" if e.get("error") else ""),
+             str(e.get("started") or "").replace("T", " "),
+             ", ".join(p.rsplit("/", 1)[-1] for p in e.get("published") or []), str(e.get("job") or "")]
+            for e in reversed(entries[-SHOWN:])]))
+        return view
+
+    def delete_note(self, recipe: Recipe) -> str:
+        return "The history of its versions stays: a recipe of the same name goes on from there."
+
+    def actions(self) -> list[Action]:
+        return [Action("run", "Run", None, _would, role="developer", role_for=_role, submit=_start, params=(
+            Field("stage", "Stage", kind="select", required=True, default="develop",
+                  choices=tuple((s, s) for s in STAGES)),),
+            outputs=(Port("version", api.VERSION, "Version"), Port("commits", api.COMMIT, "Commits"),
+                     Port("files", api.FILES, "Files")),
+            tooltip="Made in the stage chosen: its branches, its version, its files")]

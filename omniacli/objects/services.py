@@ -10,6 +10,7 @@ servers: ServerService: the servers, and what is done to them (serverops).
 machines: MachineService: the virtual machines, and their jobs.
 balance: machinebalance.Balance: one of several machines to do something.
 uploads: UploadService: where files are published, and the recipes that do.
+recipes: recipeops.Recipes: the runs of the recipes, and their versions.
 objects: engine.ObjectService: the actions of the other objects, for a type
 that wraps one."""
 
@@ -25,7 +26,7 @@ from ..config import ConfigError, Repository
 from ..ops import capture
 from ..jobs import JobManager
 
-NAMES = ("git", "servers", "machines", "spaces", "balance", "uploads", "objects")
+NAMES = ("git", "servers", "machines", "spaces", "balance", "uploads", "recipes", "objects")
 
 
 @dataclass

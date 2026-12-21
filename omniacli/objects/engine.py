@@ -199,6 +199,26 @@ class Engine:
             await asyncio.to_thread(store.save, self.file(kind), records)
         return [f.name for f in chosen]
 
+    def builders(self) -> set[str]:
+        """Where the objects build, on this OmniaCLI (ObjectType.builds_on)."""
+        out = set()
+        for kind in self.types().values():
+            if isinstance(kind, ListedType):
+                continue
+            ctx = self.context(kind)
+            try:
+                found = self.records(kind).values()
+            except ConfigError:
+                continue
+            for record in found:
+                if record.value is None:
+                    continue
+                try:
+                    out |= {r.vm for r in kind.builds_on(ctx, record.value) if not r.link}
+                except ConfigError:
+                    continue
+        return out
+
     async def view(self, kind: ObjectType, record: store.Record) -> tuple[View, list[str]]:
         ctx = self.context(kind)
         view, users = await asyncio.gather(kind.describe(ctx, record.value), self._used_by(kind, record))
@@ -330,6 +350,13 @@ class ObjectService:
             return {r.name: r.label for r in self.engine.records(self.engine.type(type_name), user).values()}
         except (NotFound, ConfigError):
             return {}
+
+    def value(self, type_name: str, name: str) -> Any:
+        """An object as its type made it; None when it is not there or cannot be used."""
+        try:
+            return self.engine.record(self.engine.type(type_name), name).value
+        except (NotFound, Refused, ConfigError):
+            return None
 
     async def params(self, type_name: str, name: str, action: str, user) -> list:
         kind, record, asked = self._find(type_name, name, action, user)

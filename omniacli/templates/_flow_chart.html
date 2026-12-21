@@ -23,7 +23,7 @@
 .flow-chart .running .fc-box { stroke: var(--warn); stroke-dasharray: 5 3; animation: fc-run 1s linear infinite; }
 .flow-chart .running .fc-state { fill: var(--warn); }
 .flow-chart .asking .fc-box { stroke: var(--warn); stroke-width: 3; }
-.flow-chart .skipped { opacity: .45; }
+.flow-chart .passed, .flow-chart .skipped { opacity: .45; }
 .flow-chart .fc-line { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 .flow-chart .fc-line.failed { stroke: var(--err); stroke-dasharray: 6 4; }
 .flow-chart .fc-line.always { stroke-dasharray: 2 3; }
@@ -53,12 +53,22 @@ const OmniaFlowChart = (function () {
   // what a block does, in a few words
   function what(def) {
     if (typeof def === "string") return "recipe " + def;
+    if (def.said) return def.said;
     if (def.check) return `check ${def.check}: ${def.junit}`;
     if (def.approve) return `approval, ${def.within}`;
     if (def.repository) return (def.repository.split("/").pop() || "").replace(/\.git$/, "") + ": " + (def.do || []).join("; ");
     return "";
   }
-  const cut = (text, n) => text.length > n ? text.slice(0, n - 1) + "…" : text;
+  // the texts of a block cut to its width, once they are on the page
+  function fit(svg) {
+    for (const node of svg.querySelectorAll(".fc-block text")) {
+      let text = node.textContent;
+      while (text.length > 1 && node.getComputedTextLength() > W - 34) {
+        text = text.slice(0, -1);
+        node.textContent = text + "…";
+      }
+    }
+  }
 
   // the columns in time: a block one after the last of the blocks before it
   function columns(blocks, links) {
@@ -146,11 +156,11 @@ const OmniaFlowChart = (function () {
         g.addEventListener("mouseup", (event) => edit.up(block, event));
       }
       g.append(el("rect", {x: p.x, y: p.y, width: W, height: H, rx: 6, class: "fc-box"}));
-      g.append(el("text", {x: p.x + 10, y: p.y + 17, class: "fc-name"}, cut(block, 22)));
-      g.append(el("text", {x: p.x + 10, y: p.y + 32, class: "fc-what"}, cut(what(def), 26)));
+      g.append(el("text", {x: p.x + 10, y: p.y + 17, class: "fc-name"}, block));
+      g.append(el("text", {x: p.x + 10, y: p.y + 32, class: "fc-what"}, what(def)));
       const label = status === "asking" ? "waiting for approval" :
         [status, state.version].filter(Boolean).join(" ");
-      if (label) g.append(el("text", {x: p.x + 10, y: p.y + 47, class: "fc-state"}, cut(label, 26)));
+      if (label) g.append(el("text", {x: p.x + 10, y: p.y + 47, class: "fc-state"}, label));
       g.append(el("title", {}, [block, what(def), label, state.error].filter(Boolean).join("\n")));
       if (!edit && state.job && state.job !== (flow.job || "")) {
         const link = el("a", {href: "{{ prefix }}/jobs/" + state.job});
@@ -159,6 +169,7 @@ const OmniaFlowChart = (function () {
       } else svg.append(g);
     }
     host.replaceChildren(svg);
+    fit(svg);
     return {svg, at, W, H};
   }
   return {draw, parseLine, columns};
