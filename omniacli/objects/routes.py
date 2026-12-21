@@ -30,7 +30,8 @@ def _form(kind, known: dict | None = None) -> list[dict]:
 
     def one(f, where: str = "") -> dict:
         return {"key": f.key, "label": f.label, "kind": f.kind, "required": f.required,
-                "placeholder": f.placeholder, "help": f.help,
+                "placeholder": f.placeholder, "help": f.help, "default": f.default, "shown_with": f.shown_with,
+                "buttons": [{"label": b.label, "id": b.route} for b in f.buttons],
                 "choices": [list(c) for c in known.get(where + f.key, f.choices)]}
     return [{"key": f.key, "label": f.label, "help": f.help, "columns": [one(c, f"{f.key}.") for c in f.columns]}
             if isinstance(f, Table) else one(f) for f in kind.fields()]
@@ -199,6 +200,18 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
             await engine.delete(kind, name)
             return {"ok": True}
         return await told(delete())
+
+    @app.post("/api/objects/{type}/form/{button}")
+    async def object_form_button(type: str, button: str, payload: dict = Body(...), me=Depends(admin)):
+        """A button of the form: {data}, what is typed in it; nothing is saved."""
+        kind = type_of(type)
+        data = payload.get("data")
+
+        async def ask():
+            if button not in {b.route for f in kind.fields() if not isinstance(f, Table) for b in f.buttons}:
+                raise NotFound(f"The form of a {kind.label.lower()} has no button {button}")
+            return await kind.form_button(engine.context(kind, me), button, data if isinstance(data, dict) else {})
+        return await told(ask())
 
     def values_of(payload: dict) -> tuple[str, dict]:
         values = payload.get("values")

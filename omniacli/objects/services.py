@@ -9,6 +9,7 @@ spaces: spaceops.Spaces: the shared spaces, their files and their syncs.
 servers: ServerService: the servers, and what is done to them (serverops).
 machines: MachineService: the virtual machines, and their jobs.
 balance: machinebalance.Balance: one of several machines to do something.
+uploads: UploadService: where files are published, and the recipes that do.
 objects: engine.ObjectService: the actions of the other objects, for a type
 that wraps one."""
 
@@ -24,7 +25,7 @@ from ..config import ConfigError, Repository
 from ..ops import capture
 from ..jobs import JobManager
 
-NAMES = ("git", "servers", "machines", "spaces", "balance", "objects")
+NAMES = ("git", "servers", "machines", "spaces", "balance", "uploads", "objects")
 
 
 @dataclass
@@ -171,6 +172,22 @@ class ServerService:
         for path in sorted(users):
             out.setdefault(tuple(sorted(users[path])), []).append(path)
         return out
+
+
+@dataclass
+class UploadService:
+    settings: Any
+
+    @property
+    def file(self) -> Path:
+        """uploads.yaml (uploads.py)."""
+        return self.settings.uploads_file
+
+    def recipes(self, name: str) -> list[tuple[str, str]]:
+        """[(recipe, <destination>:<channel>)] of those that upload there."""
+        return [(build.name, target) for build in builds.load(self.settings.builds_file).values()
+                if build.recipe is not None for target in dict.fromkeys(build.recipe.upload.values())
+                if target.partition(":")[0] == name]
 
 
 @dataclass

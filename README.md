@@ -1416,8 +1416,8 @@ names.
 
 The menu **Objects** holds what OmniaCLI works with, each thing written once
 and used wherever it is needed: the **Repository**, the **Server**, the
-**Virtual machine**, the **Space**, the **Balancer** and the **Pool**; the
-others follow. An object belongs to a workspace, `main` when only the
+**Virtual machine**, the **Space**, the **Balancer**, the **Pool** and
+the **Destination**; the others follow. An object belongs to a workspace, `main` when only the
 machine's own is there. Its data are in `objects/<type>.yaml` beside the
 servers' file (mode 600); an object written wrong by hand is shown with its
 error and kept as it is. One in use is not deleted.
@@ -1501,6 +1501,10 @@ one thing at a time.
 
 A machine or a balancer renamed keeps its place in both; one they name is not
 deleted.
+
+A **Destination** is a server files are published on, with its channels
+(docs/vms.md, "Destinations"), where the recipes upload; its password is
+written and never shown again.
 
 A type is an add-in, like the plugins: a subclass of
 `omniacli.objects.api.ObjectType`, declared by its package:

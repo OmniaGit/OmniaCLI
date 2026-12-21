@@ -824,12 +824,15 @@ api-tray:
   7. **Installing**: `install_on` installs the results found in `publish`,
      by their names there (`install.installers` matches those)
      (`install.in_machine` is `publish` as those machines reach it).
-- **Upload destinations** (`omniacli/uploads.py`, on the Recipes page, admins
-  only; `GET /api/uploads`, `POST /api/uploads/save|delete|scan`): kept in
-  `uploads.yaml` next to the servers file (0600). Each is a server, one
-  protocol, a user and its channels: per channel the folder on the server
-  (for https the path posted to) and, optionally, the https address its
-  files are downloaded from.
+- **Destinations** (`omniacli/uploads.py`; their page **Objects >
+  Destinations**, admins only): kept in `uploads.yaml` next to the servers
+  file (0600). Each is a server, one protocol, a user and its channels: per
+  channel the folder on the server (for https the path posted to) and,
+  optionally, the https address its files are downloaded from. One a recipe
+  uploads to is not deleted nor renamed, nor loses that channel. Its actions:
+  **Publish files** (of the spaces; Check says what is replaced there),
+  **Check a download**, **List a channel** (not over https, where a file is
+  only posted).
   - **ftp**, **ftps** (TLS required): `curl -T`, the folder made when
     missing; **https**: `curl` POSTs the file as the multipart field
     `files` with basic auth (as uploadserver behind nginx takes it). The

@@ -43,6 +43,8 @@ from .jobs import Job, JobFailed
 from .ops import capture
 
 PROTOCOLS = ("ftp", "ftps", "sftp", "https")
+# those whose server lists a folder
+LISTED = ("ftp", "ftps", "sftp")
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 HOST = re.compile(r"(?=.{1,253}(?::|$))[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                   r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
@@ -55,6 +57,7 @@ FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,200}")
 KNOWN_HOST = re.compile(r"\S+ (ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/=]{20,}")
 CONNECT_TIMEOUT = 30
 UPLOAD_TIMEOUT = 3600
+LIST_TIMEOUT = 60
 
 
 class UploadError(ValueError):
@@ -80,6 +83,7 @@ class Destination:
     key: str = ""
     host_key: str = ""
     channels: dict[str, Channel] = field(default_factory=dict)
+    label: str = ""
 
     def public(self) -> dict:
         """What the pages show: never the password."""
@@ -100,6 +104,8 @@ class Destination:
             out["key"] = self.key
         if self.host_key:
             out["host_key"] = self.host_key
+        if self.label:
+            out["label"] = self.label
         out["channels"] = {n: {"path": c.path, **({"download": c.download} if c.download else {})}
                            for n, c in self.channels.items()}
         return out
@@ -165,7 +171,8 @@ def check(name: str, data: dict) -> Destination:
             raise UploadError(f"{name}, {channel}: download is an https address (https://host/download)")
         channels[channel] = Channel(path=path, download=download)
     return Destination(name=name, protocol=protocol, host=host, username=username, port=port, password=password,
-                       key=key, host_key=host_key, channels=channels)
+                       key=key, host_key=host_key, channels=channels,
+                       label=str(data.get("label") or "").strip()[:200])
 
 
 def load(path: Path | None) -> dict[str, Destination]:
@@ -235,6 +242,24 @@ def where(dest: Destination, channel: str, name: str) -> str:
     return f"{scheme}://{_netloc(dest)}{path.rstrip('/')}/{name}"
 
 
+def address(dest: Destination, channel: str, name: str) -> str:
+    """Where the file is downloaded from, "" for a channel that does not say it."""
+    download = dest.channels[channel].download
+    return f"{download}/{quote(name)}" if download else ""
+
+
+def _sftp(dest: Destination, known_hosts: Path) -> list[str]:
+    return ["sftp", "-q", "-b", "-", "-i", dest.key, "-F", "/dev/null",
+            "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", f"ConnectTimeout={CONNECT_TIMEOUT}", *(["-P", str(dest.port)] if dest.port else []),
+            f"{dest.username}@{dest.host}"]
+
+
+def _curl(timeout: int) -> list[str]:
+    return ["curl", "-sS", "--fail", "--connect-timeout", str(CONNECT_TIMEOUT), "--max-time", str(timeout), "-K", "-"]
+
+
 def command(dest: Destination, channel: str, file: Path, name: str, known_hosts: Path | None = None) \
         -> tuple[list[str], bytes]:
     """The program that uploads file as name, and its standard input."""
@@ -246,21 +271,13 @@ def command(dest: Destination, channel: str, file: Path, name: str, known_hosts:
     if dest.protocol == "sftp":
         if known_hosts is None:
             raise UploadError("sftp needs the server's known_hosts file")
-        cmd = ["sftp", "-q", "-b", "-", "-i", dest.key, "-F", "/dev/null",
-               "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-               "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
-               "-o", f"ConnectTimeout={CONNECT_TIMEOUT}"]
-        if dest.port:
-            cmd += ["-P", str(dest.port)]
-        cmd.append(f"{dest.username}@{dest.host}")
         parts = [p for p in path.split("/") if p]
         # each level made when missing (-: a folder already there is no
         # error), as curl --ftp-create-dirs does for ftp
         batch = "".join(f'-mkdir "/{"/".join(parts[:n])}"\n' for n in range(1, len(parts) + 1))
         batch += f'put "{file}" "/{"/".join([*parts, name])}"\n'
-        return cmd, batch.encode()
-    cmd = ["curl", "-sS", "--fail", "--connect-timeout", str(CONNECT_TIMEOUT), "--max-time", str(UPLOAD_TIMEOUT),
-           "-K", "-"]
+        return _sftp(dest, known_hosts), batch.encode()
+    cmd = _curl(UPLOAD_TIMEOUT)
     if dest.protocol == "https":
         cmd += ["-F", f"files=@{file};filename={name};type=application/octet-stream", where(dest, channel, name)]
     else:
@@ -279,6 +296,31 @@ def known_hosts_file(uploads_file: Path, dest: Destination) -> Path:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(dest.host_key + "\n")
     return path
+
+
+def list_command(dest: Destination, channel: str, known_hosts: Path | None = None) -> tuple[list[str], bytes]:
+    """The program that lists a channel's folder (LISTED), and its standard input."""
+    path = dest.channels[channel].path.rstrip("/") + "/"
+    if dest.protocol == "sftp":
+        return _sftp(dest, known_hosts), f'ls -l "{path}"\n'.encode()
+    return [*_curl(LIST_TIMEOUT), *(["--ssl-reqd"] if dest.protocol == "ftps" else []),
+            f"ftp://{_netloc(dest)}{path}"], _curl_config(dest)
+
+
+async def listed(job: Job, uploads_file: Path, dest: Destination, channel: str) -> list[str]:
+    """What the server lists in the channel's folder, a line each, as it says it."""
+    known = known_hosts_file(uploads_file, dest) if dest.protocol == "sftp" else None
+    cmd, given = list_command(dest, channel, known)
+    code, out = await capture(cmd, input=given, timeout=LIST_TIMEOUT + 30)
+    # sftp repeats what it was asked
+    lines = [line for line in (out or "").splitlines() if line.strip() and not line.startswith("sftp> ")]
+    for line in lines:
+        job.log(f"  {line}")
+    if code:
+        raise JobFailed(f"{dest.name}:{channel} cannot be listed ({cmd[0]} exited with {code})")
+    if not lines:
+        job.log(f"--- {dest.name}:{channel} is empty")
+    return lines
 
 
 async def downloaded_size(url: str, timeout: float = 600) -> int:
@@ -315,9 +357,8 @@ async def upload(job: Job, uploads_file: Path, dest: Destination, channel: str, 
     if code:
         raise JobFailed(f"the upload of {name} to {target} failed ({cmd[0]} exited with {code})")
     done = {"destination": dest.name, "channel": channel, "name": name, "size": size, "url": "", "checked": False}
-    download = dest.channels[channel].download
-    if download:
-        url = f"{download}/{quote(name)}"
+    url = address(dest, channel, name)
+    if url:
         try:
             got = await downloaded_size(url)
         except httpx.HTTPError as exc:

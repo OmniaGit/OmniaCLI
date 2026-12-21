@@ -94,7 +94,7 @@
         {% for kind in (build_names or {}).keys() %}
         <label for="bw-upload-{{ kind }}" data-build-only>Upload, {{ kind }}</label>
         <div data-build-only><input type="text" id="bw-upload-{{ kind }}" class="mono" data-build-upload="{{ kind }}" list="bw-upload-targets" placeholder="none">
-          {% if loop.first %}<span class="muted"><span class="mono">destination:channel</span> (Upload destinations, below); empty: not uploaded</span>{% endif %}</div>
+          {% if loop.first %}<span class="muted"><span class="mono">destination:channel</span> (Objects, Destinations); empty: not uploaded</span>{% endif %}</div>
         {% endfor %}
         <datalist id="bw-upload-targets">{% for d in upload_destinations or [] %}{% for c in d.channels %}<option value="{{ d.name }}:{{ c }}">{% endfor %}{% endfor %}</datalist>
       </div>

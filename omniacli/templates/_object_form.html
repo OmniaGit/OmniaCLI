@@ -33,6 +33,10 @@ const omniaObjectForm = (function () {
       e.value = value ?? "";
     } else if (f.kind === "checkbox") {
       e = make("input", {type: "checkbox", checked: !!value});
+    } else if (f.kind === "lines") {
+      e = make("textarea", {className: "mono", rows: 3, wrap: "off", value: text(value), placeholder: f.placeholder || ""});
+    } else if (f.kind === "password") {
+      e = make("input", {type: "password", autocomplete: "new-password", placeholder: f.placeholder || ""});
     } else {
       e = make("input", {type: f.kind === "number" ? "number" : "text", value: text(value), placeholder: f.placeholder || ""});
       if (f.kind === "path") e.className = "mono";
@@ -46,7 +50,29 @@ const omniaObjectForm = (function () {
   function field(f, v) {
     const e = input(f, v);
     e.id = "object-field-" + f.key;
-    grid.append(make("label", {htmlFor: e.id, textContent: f.label}), e);
+    const title = make("label", {htmlFor: e.id, textContent: f.label});
+    const buttons = (f.buttons || []).map((b) => make("button", {type: "button", textContent: b.label, onclick: (event) => press(b, event.target)}));
+    const box = buttons.length ? make("div", {}, e, ...buttons, make("div", {className: "muted"})) : e;
+    if (buttons.length) box.lastChild.dataset.notes = f.key;
+    grid.append(title, box);
+    if (f.shown_with) shows.push(() => {
+      const [, key, not, wanted] = f.shown_with.match(/^(\w+)(!?)=(.*)$/);
+      const on = (grid.querySelector(`[data-key="${key}"]`)?.value === wanted) !== !!not;
+      title.hidden = box.hidden = e.disabled = !on;
+    });
+  }
+  // a field that is not shown is not sent
+  const typed = () => Object.fromEntries([...grid.querySelectorAll("[data-key]:not(:disabled)")].map((e) => [e.dataset.key, value(e)]));
+  const refused = (done) => { error.hidden = !done.error; error.textContent = done.error || ""; };
+  let shows = [];
+  grid.addEventListener("change", () => shows.forEach((show) => show()));
+  async function press(b, button) {
+    button.disabled = true;
+    const done = await omniaPost(`${api}/form/${b.id}`, {data: typed()});
+    button.disabled = false;
+    refused(done);
+    for (const [key, v] of Object.entries(done.fill || {})) grid.querySelector(`[data-key="${key}"]`).value = v;
+    button.parentElement.querySelector("[data-notes]").textContent = (done.notes || []).join("; ");
   }
   function table(f, rows) {
     const body = make("tbody", {});
@@ -66,8 +92,7 @@ const omniaObjectForm = (function () {
   dialog.querySelector("[data-cancel]").addEventListener("click", () => dialog.close());
   dialog.querySelector("form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const data = {}, button = event.submitter;
-    for (const e of grid.querySelectorAll("[data-key]")) data[e.dataset.key] = value(e);
+    const data = typed(), button = event.submitter;
     for (const box of tables.querySelectorAll("[data-table]")) {
       data[box.dataset.table] = [...box.querySelectorAll("tbody tr")].map((tr) =>
         Object.fromEntries([...tr.querySelectorAll("[data-key]")].map((e) => [e.dataset.key, value(e)])));
@@ -76,16 +101,17 @@ const omniaObjectForm = (function () {
     if (button) button.disabled = true;
     const done = await omniaPost(api + "/save", {original, name, data});
     if (button) button.disabled = false;
-    error.hidden = !done.error; error.textContent = done.error || "";
+    refused(done);
     if (!done.error) location.href = base + "/" + encodeURIComponent(done.name);
   });
   return {open(name, data) {
     original = name || "";
     dialog.querySelector("h2").textContent = name ? "Change " + name : "New " + label.toLowerCase();
-    grid.replaceChildren(); tables.replaceChildren(); error.hidden = true;
+    grid.replaceChildren(); tables.replaceChildren(); error.hidden = true; shows = [];
     field({key: "\u0000name", label: "Name", kind: "text", required: true}, name);
     field({key: "label", label: "Description", kind: "text"}, (data || {}).label);
-    for (const f of form) f.columns ? table(f, (data || {})[f.key]) : field(f, (data || {})[f.key]);
+    for (const f of form) f.columns ? table(f, (data || {})[f.key]) : field(f, data ? data[f.key] : f.default);
+    shows.forEach((show) => show());
     dialog.showModal();
   }};
 })();

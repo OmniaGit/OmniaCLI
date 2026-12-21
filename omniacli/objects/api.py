@@ -36,10 +36,10 @@ from typing import Any, Callable, Union
 from ..auth import ROLES as ACCESS_ROLES
 from ..config import ConfigError
 from ..jobs import Job, JobFailed
-from ..plugin_api import FIELD_KINDS, ActionRefused, Field
+from ..plugin_api import FIELD_KINDS, ActionRefused, Field, FormButton
 
-__all__ = ["OBJECT_API", "Action", "ActionRefused", "ConfigError", "Context", "Field", "Found", "Job", "JobFailed",
-           "Listed", "ListedType", "ObjectType", "Part", "Port", "Simulation", "Table", "View"]
+__all__ = ["OBJECT_API", "Action", "ActionRefused", "ConfigError", "Context", "Field", "FormButton", "Found",
+           "Job", "JobFailed", "Listed", "ListedType", "ObjectType", "Part", "Port", "Simulation", "Table", "View"]
 
 # the version of this contract: a type declares the one it was written for
 OBJECT_API = 1
@@ -53,6 +53,11 @@ OUTCOME_KEY = "outcome"
 
 ON_OBJECT, ON_PART = "object", "part"
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+# of a type's fields, besides those of the plugins: password, written and never
+# shown (to_dict leaves it out); lines, a text of more lines. Such a field may
+# have shown_with "<field>=<value>" or "<field>!=<value>", and buttons that
+# ask the type (form_button; route: its id)
+FORM_KINDS = (*FIELD_KINDS, "password", "lines")
 # keys of an object's data that are OmniaCLI's own
 CORE_KEYS = ("name", "label", "workspace")
 
@@ -263,6 +268,11 @@ class ObjectType(ABC):
         [(value, label)]}; it may be async."""
         return {}
 
+    async def form_button(self, ctx: Context, button: str, data: dict) -> dict:
+        """A button of a field of the form, with what is typed in it now:
+        {"fill": {field: value}, "notes": [text]}; it saves nothing."""
+        raise ConfigError(f"no button {button}")
+
     def pages(self, ctx: Context, obj: Any) -> list[tuple[str, str]]:
         """More pages of the object: (label, path)."""
         return []
@@ -337,7 +347,7 @@ class ListedType(ObjectType):
         return ""
 
 
-_ASYNC = ("describe", "used_by", "conflict", "found")
+_ASYNC = ("describe", "used_by", "conflict", "found", "form_button")
 _ASYNC_LISTED = ("save", "delete")
 
 
@@ -380,8 +390,8 @@ def parts_problems(kind: ObjectType) -> list[str]:
         elif not isinstance(f, Field):
             problems.append(f"{f!r} is not a Field nor a Table")
             continue
-        elif f.kind not in FIELD_KINDS:
-            problems.append(f"field {f.key}: kind {f.kind!r} is not one of {', '.join(FIELD_KINDS)}")
+        elif f.kind not in FORM_KINDS:
+            problems.append(f"field {f.key}: kind {f.kind!r} is not one of {', '.join(FORM_KINDS)}")
         if f.key in CORE_KEYS:
             problems.append(f"field {f.key} is a key of OmniaCLI")
         if f.key in keys:

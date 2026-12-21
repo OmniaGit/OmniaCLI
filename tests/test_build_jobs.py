@@ -400,12 +400,11 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     assert data["status"] == "failed" and "no upload destination site" in data["error"], data
     rows = (await client.get("/api/builds", headers=auth())).json()["builds"]
     assert "upload of a develop build: no upload destination site" in rows[0]["problems"]
-    resp = await client.post("/api/uploads/save", headers=auth(), json={
-        "name": "site", "protocol": "https", "host": "dl.example.com", "username": "up", "password": "pw",
-        "channels": {"candidate": {"path": "/upload", "download": "https://dl.example.com/candidate"}}})
+    site = {"protocol": "https", "host": "dl.example.com", "username": "up", "password": "pw", "channels": [
+        {"channel": "candidate", "path": "/upload", "download": "https://dl.example.com/candidate"}]}
+    resp = await client.post("/api/objects/destination/save", headers=auth(), json={
+        "original": "", "name": "site", "data": site})
     assert resp.status_code == 200, resp.text
-    listed = (await client.get("/api/uploads", headers=auth())).json()["destinations"]
-    assert listed[0]["password_set"] is True and "pw" not in str(listed[0]).replace("password_set", "")
     sent = []
 
     async def upload(job, uploads_file, dest, channel, file, name):
@@ -414,7 +413,13 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
         return {"destination": dest.name, "channel": channel, "name": name, "size": 1, "url": "u", "checked": True}
     from omniacli import uploads
     monkeypatch.setattr(uploads, "upload", upload)
-    assert (await client.post("/api/uploads/delete", headers=auth(), json={"name": "site"})).status_code == 400
+    resp = await client.post("/api/objects/destination/site/delete", headers=auth())
+    assert resp.status_code == 400 and "recipe api-tray: site:candidate" in resp.json()["error"]
+    # nor is it renamed, or without the channel it uploads to
+    for name, more in (("other", {}), ("site", {"channels": [{"channel": "stable", "path": "/s"}]})):
+        resp = await client.post("/api/objects/destination/save", headers=auth(), json={
+            "original": "site", "name": name, "data": {**site, **more}})
+        assert resp.status_code == 400 and "uploads to site:candidate" in resp.json()["error"]
 
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
                                                      json={"kind": "develop"})).json()["job"])

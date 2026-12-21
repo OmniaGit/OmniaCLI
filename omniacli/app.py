@@ -105,7 +105,7 @@ from . import odoologins, odoologinsreader
 from .objects import registry as object_registry
 from .objects.engine import Engine
 from .objects.routes import install as install_objects
-from .objects.services import GitService, MachineService, ServerService
+from .objects.services import GitService, MachineService, ServerService, UploadService
 from .fields import field_value as _field_value
 from .jobs import KINDS, QUEUED, RUNNING, SUCCESS, Job, JobFailed, JobManager, filter_jobs
 from .plugin_api import (ENTRY_POINT_GROUP, PLUGIN_API, VM_ENTRY_POINT_GROUP, VM_TYPE_API, ActionRefused, Host,
@@ -5588,70 +5588,6 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         except uploads.UploadError:
             return {}
 
-    @app.get("/api/uploads", dependencies=[Depends(admin)])
-    async def uploads_list():
-        """The upload destinations of the builds (uploads.py), without their
-        passwords."""
-        try:
-            found = await asyncio.to_thread(uploads.load, settings.uploads_file)
-        except uploads.UploadError as exc:
-            return refuse(str(exc), 500)
-        return {"destinations": [d.public() for _, d in sorted(found.items())]}
-
-    @app.post("/api/uploads/save")
-    async def uploads_save(payload: dict = Body(...), me: Principal = Depends(admin)):
-        """A destination added or changed ({name, protocol, host, port,
-        username, password, key, host_key, channels}); an empty password
-        keeps the saved one."""
-        if me.kind == "build":
-            return refuse("A build cannot change the upload destinations")
-        name = str(payload.get("name") or "").strip()
-        try:
-            found = await asyncio.to_thread(uploads.load, settings.uploads_file)
-            data = {k: payload.get(k) for k in ("protocol", "host", "port", "username", "password", "key",
-                                                  "host_key", "channels")}
-            old = found.get(name)
-            if not data.get("password") and old is not None and old.protocol == data.get("protocol") \
-                    and old.host == str(data.get("host") or "").strip():
-                data["password"] = old.password
-            found[name] = uploads.check(name, data)
-            await asyncio.to_thread(uploads.save, settings.uploads_file, found)
-        except uploads.UploadError as exc:
-            return refuse(str(exc))
-        except OSError as exc:
-            return refuse(f"Cannot write {settings.uploads_file}: {exc}", 500)
-        return {"ok": True, "destination": found[name].public()}
-
-    @app.post("/api/uploads/delete")
-    async def uploads_delete(payload: dict = Body(...), me: Principal = Depends(admin)):
-        if me.kind == "build":
-            return refuse("A build cannot change the upload destinations")
-        name = str(payload.get("name") or "").strip()
-        try:
-            found = await asyncio.to_thread(uploads.load, settings.uploads_file)
-        except uploads.UploadError as exc:
-            return refuse(str(exc), 500)
-        if name not in found:
-            return refuse(f"No upload destination {name}", status.HTTP_404_NOT_FOUND)
-        used = sorted(n for n, b in defined_builds().items()
-                      if b.recipe is not None and any(t.split(":")[0] == name for t in b.recipe.upload.values()))
-        if used:
-            return refuse(f"{name} is where {', '.join(used)} upload{'s' if len(used) == 1 else ''}: "
-                          f"change {'it' if len(used) == 1 else 'them'} first")
-        del found[name]
-        await asyncio.to_thread(uploads.save, settings.uploads_file, found)
-        return {"ok": True}
-
-    @app.post("/api/uploads/scan", dependencies=[Depends(admin)])
-    async def uploads_scan(payload: dict = Body(...)):
-        """The host keys an sftp server shows now, with their fingerprints:
-        the admin compares them with the server's before saving them."""
-        try:
-            return {"keys": await uploads.scan_host_key(str(payload.get("host") or "").strip(),
-                                                        int(payload["port"]) if payload.get("port") else None)}
-        except (uploads.UploadError, ValueError) as exc:
-            return refuse(str(exc))
-
     @app.post("/api/builds/save")
     async def build_save(payload: dict = Body(...), me: Principal = Depends(admin)):
         """Add a build, or change one (original: its name before). A machine
@@ -7683,6 +7619,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                                    lambda: sorted(settings.link_targets), machine_users),
         "spaces": spaces,
         "balance": balance,
+        "uploads": UploadService(settings),
     }, settings.user_email)
     install_objects(app, objects_engine, _TEMPLATES, anyone, admin)
 
