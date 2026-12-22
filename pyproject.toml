@@ -36,7 +36,7 @@ omniacli = "omniacli.cli:main"
 
 [tool.setuptools]
 # omniacli.odoo, omniacli.docker: the Odoo plugins, built in; omniacli.objects.*: the types of object
-packages = ["omniacli", "omniacli.odoo", "omniacli.docker", "omniacli.objects", "omniacli.objects.repository", "omniacli.objects.server", "omniacli.objects.machine", "omniacli.objects.space", "omniacli.objects.balancer", "omniacli.objects.pool", "omniacli.objects.destination", "omniacli.objects.recipe"]
+packages = ["omniacli", "omniacli.odoo", "omniacli.docker", "omniacli.objects", "omniacli.objects.repository", "omniacli.objects.server", "omniacli.objects.machine", "omniacli.objects.space", "omniacli.objects.balancer", "omniacli.objects.squad", "omniacli.objects.destination", "omniacli.objects.recipe"]
 
 [tool.setuptools.package-data]
 omniacli = ["templates/*.html", "static/*", "vm_first_run.sh"]
