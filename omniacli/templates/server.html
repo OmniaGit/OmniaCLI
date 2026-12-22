@@ -251,6 +251,11 @@
       <div class="tile"><div class="tile-label">CPU now</div><div class="tile-value" data-tile="cpu">–</div></div>
       <div class="tile"><div class="tile-label">Memory</div><div class="tile-value" data-tile="mem">–</div></div>
       <div class="tile"><div class="tile-label">Processes</div><div class="tile-value" data-tile="procs">–</div></div>
+      {% if can_act and inst.plugin.has_sizes %}
+      {# what it takes on disk, read every few minutes #}
+      <div class="tile" data-sizes="{{ prefix }}/api/servers/{{ server.name | urlencode }}/{{ inst.role }}/sizes"><div class="tile-label">Database</div><div class="tile-value" data-tile="database">–</div></div>
+      <div class="tile"><div class="tile-label">Filestore</div><div class="tile-value" data-tile="files">–</div></div>
+      {% endif %}
     </div>
     <p class="muted source" style="margin: 6px 0 10px"></p>
     <h3 class="chart-title">CPU, % of one core (this machine has <span class="cores">?</span>)</h3>
@@ -388,6 +393,29 @@
     if (all.length) since = Math.max(...all.map((p) => p.t));
   }
   const poll = OmniaPoll.every(5000, refresh);
+
+  // the tiles of what each instance takes on disk: OmniaCLI reads it again every few minutes
+  const diskSize = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GiB"
+    : b >= 1048576 ? (b / 1048576).toFixed(1) + " MiB" : Math.round(b / 1024) + " KiB";
+  async function sizes() {
+    for (const tile of document.querySelectorAll("[data-sizes]")) {
+      const panel = tile.closest(".tiles"), db = panel.querySelector('[data-tile="database"]');
+      const files = panel.querySelector('[data-tile="files"]');
+      const resp = await fetch(tile.dataset.sizes).catch(() => null);
+      const data = resp ? await resp.json().catch(() => ({})) : {};
+      if (!resp || !resp.ok || data.error) {
+        db.textContent = files.textContent = "?";
+        db.title = files.title = data.error || data.detail || "OmniaCLI cannot be reached";
+        continue;
+      }
+      const when = "read at " + data.read.slice(11, 16);
+      db.textContent = diskSize(data.database);
+      db.title = `On PostgreSQL's disk, indexes included; ${when}`;
+      files.textContent = data.files === null || data.files === undefined ? "–" : diskSize(data.files);
+      files.title = (data.file_count === null || data.file_count === undefined ? "" : `${data.file_count} files; `) + when;
+    }
+  }
+  OmniaPoll.every(60000, sizes);
   window.addEventListener("resize", () => { since = 0; for (const k in series) delete series[k]; poll(); });
 
   // the backup list loads when it is opened

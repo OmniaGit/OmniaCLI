@@ -98,6 +98,15 @@ async def _binary_dump(instance: Instance, mode: str, mark: str, input: bytes | 
     return data
 
 
+async def storage_sizes(instance: Instance) -> dict:
+    """The size on disk of the instance's database (pg_database_size, 0: no
+    such database) and of its filestore (binary_dump.py room)."""
+    found = await _binary_dump(instance, "room", ROOM_MARK, timeout=300)
+    filestore = found.get("filestore") or {}
+    return {"database": int(found.get("database_bytes") or 0), "files": filestore.get("bytes"),
+            "file_count": filestore.get("files")}
+
+
 async def restore_room(instance: Instance) -> dict:
     """Where a restore into the instance writes and what it drops first
     (binary_dump.py room), with PostgreSQL's data folder found by

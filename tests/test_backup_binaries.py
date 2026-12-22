@@ -200,6 +200,26 @@ async def test_room_places_each_folder_on_its_disk(client, env, monkeypatch):
                              headers={"Authorization": basic("viewer")})).status_code == 403
 
 
+async def test_sizes_of_an_instance_read_once_in_a_while(client, env, monkeypatch):
+    """The tiles of the instance's page: its database and filestore on disk,
+    read again only after a few minutes."""
+    calls = []
+
+    async def fake(instance, mode, mark, input=None, timeout=600):
+        calls.append(mode)
+        return {"database_bytes": 7 * MB, "filestore": {"path": "/x", "bytes": 3 * MB, "files": 2}}
+
+    monkeypatch.setattr(odoo_ops, "_binary_dump", fake)
+    url = "/api/servers/srv/test/sizes"
+    got = (await client.get(url, headers={"Authorization": AUTH})).json()
+    assert got["database"] == 7 * MB and got["files"] == 3 * MB and got["file_count"] == 2 and got["read"]
+    assert (await client.get(url, headers={"Authorization": AUTH})).json()["database"] == 7 * MB
+    assert calls == ["room"]
+    assert (await client.get(url, headers={"Authorization": basic("viewer")})).status_code == 403
+    page = (await client.get("/servers/srv", headers={"Authorization": AUTH})).text
+    assert 'data-sizes="/api/servers/srv/test/sizes"' in page and 'data-tile="files"' in page
+
+
 async def test_room_unknown_path():
     from omniacli import restoreroom
 

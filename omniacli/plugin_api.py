@@ -415,6 +415,13 @@ class ServicePlugin(ABC):
         Raise JobFailed when it cannot be told."""
         raise JobFailed(f"{self.label} has no estimate of a backup")
 
+    async def storage_sizes(self, instance: Instance) -> dict:
+        """What the instance takes on disk now, for its page (has_sizes):
+        {"database": bytes, "files": bytes or None (no files of its own),
+        "file_count": int or None}. Read without reading the data: it may
+        run every few minutes. Raise JobFailed when it cannot be told."""
+        raise JobFailed(f"{self.label} does not tell its sizes")
+
     async def restore_room(self, instance: Instance) -> dict:
         """Where a restore into the instance writes, for the room check of
         the dialogs: {"paths": {"database": folder or None (not known),
@@ -599,6 +606,10 @@ class ServicePlugin(ABC):
     @property
     def has_restore(self) -> bool:
         return type(self).restore is not ServicePlugin.restore
+
+    @property
+    def has_sizes(self) -> bool:
+        return type(self).storage_sizes is not ServicePlugin.storage_sizes
 
 
 # the methods a plugin must write as async def

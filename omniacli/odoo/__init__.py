@@ -293,6 +293,9 @@ class OdooPlugin(ServicePlugin):
                 "files_off": "no_filestore", "list": "binary_columns", "list_on": "no_binaries",
                 "lists": {"binary_columns": _column_rows(found)}}
 
+    async def storage_sizes(self, instance: Instance) -> dict:
+        return await ops.storage_sizes(instance)
+
     async def restore_room(self, instance: Instance) -> dict:
         found = await ops.restore_room(instance)
         notes = []

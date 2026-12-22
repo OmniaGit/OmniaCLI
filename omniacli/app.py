@@ -192,6 +192,8 @@ _PUBLIC_FILES = {"/favicon.ico": ("favicon.ico", "image/x-icon"),
                  "/login-background.jpg": ("login-background.jpg", "image/jpeg")}
 # what a linked instance sends: the path it serves our pages under, and the
 # name of its user acting through the link
+# seconds between two readings of what an instance takes on disk (its page's tiles)
+SIZES_EVERY = 300
 _PREFIX_HEADER = "x-omniacli-prefix"
 _ON_BEHALF_HEADER = "x-omniacli-user"
 # the role of that user there: a link acts with the lower of it and its own
@@ -1350,6 +1352,27 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return {**found, "ticked": ticked,
                 "remembered": {"values": remembered.get("values") or {}, "shown": remembered.get("shown") or {},
                                "user": remembered.get("user"), "saved": remembered.get("saved")}}
+
+    # what each instance takes on disk, read at most every SIZES_EVERY seconds
+    sizes_read: dict[str, tuple[float, dict]] = {}
+    sizes_locks: dict[str, asyncio.Lock] = {}
+
+    @app.get("/api/servers/{server}/{role}/sizes")
+    async def instance_sizes(server: str, role: str, user: Principal = Depends(developer)):
+        """The size on disk of the instance's database and files
+        (plugin_api.storage_sizes), with when it was read."""
+        instance = get_instance(server, role)
+        if not instance.plugin.has_sizes:
+            return refuse(f"{instance.plugin.label} does not tell its sizes", status.HTTP_404_NOT_FOUND)
+        async with sizes_locks.setdefault(instance.key, asyncio.Lock()):
+            read = sizes_read.get(instance.key)
+            if read is None or time.time() - read[0] >= SIZES_EVERY:
+                try:
+                    found = await instance.plugin.storage_sizes(instance)
+                except JobFailed as exc:
+                    found = {"error": str(exc)}
+                read = sizes_read[instance.key] = (time.time(), found)
+        return {**read[1], "read": datetime.datetime.fromtimestamp(read[0]).isoformat(timespec="seconds")}
 
     @app.get("/api/servers/{server}/{role}/restore/room")
     async def restore_room(server: str, role: str, user: Principal = Depends(developer)):
