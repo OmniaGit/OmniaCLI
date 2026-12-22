@@ -3991,12 +3991,12 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
     @app.get("/api/virtual-machines/load", dependencies=[Depends(admin)])
     async def vm_load(since: int = 0):
         """What each machine used lately (the Dashboard's rows): {cores,
-        machines: {name: {running, points: [{t, cpu, rx, tx}], disks}}};
+        machines: {name: {running, points: [{t, cpu, rx, tx}], disks, job: {id, title} or null}}};
         cpu: percent of this computer's whole CPU."""
         return {"cores": sampler.cores, "interval": vm_sampler.INTERVAL, "machines": {
             name: {"running": vm_sampler.running.get(name, False), "points": vm_sampler.series(name, since),
-                   "disks": vm_sampler.disks.get(name, [])}
-            for name in virtual_machines()}}
+                   "disks": vm_sampler.disks.get(name, []), "job": working_on(vm)}
+            for name, vm in virtual_machines().items()}}
 
     @app.post("/api/virtual-machines/save", dependencies=[Depends(admin)])
     async def vm_save(payload: dict = Body(...)):
@@ -4756,6 +4756,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 shut_down_when_idle(vm)
 
     # --- one of several machines (machinebalance.py) -------------------------------
+
+    def working_on(vm: "virtualmachines.VirtualMachine") -> dict | None:
+        """The job that works on the machine now, {id, title}: the build that
+        holds it, else one running on it; None: none."""
+        found = jobs.get(build_holding[vm.key]) if vm.key in build_holding else None
+        if found is None and not vm.error:
+            vm_type = vm_types().get(vm.type)
+            keys = machine_keys(vm, vm_type) if vm_type else [vm.key]
+            found = next((j for j in map(jobs.running_on, keys) if j), None)
+        return {"id": found.id, "title": found.title} if found is not None else None
 
     def machine_holder(vm: "virtualmachines.VirtualMachine") -> str:
         """Why no other job may take the machine now, "" when it may."""

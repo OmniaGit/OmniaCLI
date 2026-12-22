@@ -1149,7 +1149,7 @@ async def test_developer_role_acts_but_does_not_configure(client, env):
 
 async def test_admin_sees_everything(client):
     page = (await client.get("/servers/srv?view=both", headers={"Authorization": AUTH})).text
-    assert "Merge test to production" in page and "/config\">Servers<" in page and "/servers/srv/test/pull" in page
+    assert "Merge test to production" in page and "/objects/server\" title=" in page and "/servers/srv/test/pull" in page
 
 
 async def test_link_serves_prefixed_pages_and_acts(client, env):

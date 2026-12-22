@@ -232,6 +232,9 @@ class ObjectType(ABC):
     about: str = ""
     # the names of the services it works with (services.py)
     needs: tuple = ()
+    # where the load of its objects is read, by their names (_load.html,
+    # OmniaLoad.byName): their rows and pages show it; "" none
+    load_url: str = ""
 
     @abstractmethod
     def fields(self) -> list:

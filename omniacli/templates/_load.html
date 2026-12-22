@@ -5,7 +5,8 @@
    value, or the disks' compact widgets (_disk.html).
 
    Markup (import the macros): cpu(label), net(label), disks(), and
-   machine_row(link, label), a machine's CPU, network and disks in one line
+   machine_row(link, label), a machine's CPU, memory, network and disks in one line;
+   load_row(label): the same, of this OmniaCLI, for the pages of any object type
    (link "" is this machine).
    Script (include this file once; needs _charts.html and _disk.html):
      OmniaLoad.cpu(el, points, opts): opts {key ("cpu"), text: (point) =>
@@ -19,9 +20,16 @@
        disks, base), OmniaLoad.state(row, text): fill a machine_row
      OmniaLoad.watch(row): a machine_row that fetches its own load, every
        5 s, and its disks every minute (a linked instance, through its link)
+     OmniaLoad.byName(root, url, base): the virtual machines' rows under
+       root ([data-vm] holding a machine_row), their load, disks and the job
+       working on each, from url every 5 s (the Dashboard, the list and the
+       page of the Virtual machine objects)
      OmniaLoad.rate(bytes): bytes per second as text #}
 {% macro cpu(label) -%}
 <span class="load-cpu"><svg class="spark" width="120" height="28" role="img" aria-label="CPU of {{ label }}, recent minutes"></svg><span class="mono load-value">–</span></span>
+{%- endmacro %}
+{% macro mem(label) -%}
+<span class="load-mem"><svg class="spark" width="120" height="28" role="img" aria-label="Memory of {{ label }}, recent minutes"></svg><span class="mono load-value">–</span></span>
 {%- endmacro %}
 {% macro net(label) -%}
 <span class="load-net"><svg class="spark" width="120" height="28" role="img" aria-label="Network traffic of {{ label }}, recent minutes"></svg><span class="mono load-value">–</span></span>
@@ -29,9 +37,11 @@
 {% macro disks() -%}
 <span class="load-disks">–</span>
 {%- endmacro %}
+{% macro load_row(label) -%}{{ machine_row("", label) }}{%- endmacro %}
 {% macro machine_row(link, label) -%}
 <span class="machine-row" data-link="{{ link }}">
   <span class="sum-item"><span class="muted">CPU</span>{{ cpu(label) }}</span>
+  <span class="sum-item"><span class="muted">Memory</span>{{ mem(label) }}</span>
   <span class="sum-item"><span class="muted">Network</span>{{ net(label) }}</span>
   <span class="sum-item"><span class="muted">Disks</span>{{ disks() }}</span>
   <span class="muted machine-row-state"><span class="loading" role="status">Loading…</span></span>
@@ -42,6 +52,7 @@ const OmniaLoad = (function () {
   const WINDOW = 15 * 60;
   const rate = (b) => b === null || b === undefined ? "–" : b >= 1048576 ? (b / 1048576).toFixed(1) + " MiB/s"
     : b >= 1024 ? (b / 1024).toFixed(0) + " KiB/s" : b.toFixed(0) + " B/s";
+  const gib = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GiB" : (b / 1048576).toFixed(0) + " MiB";
   const lastWith = (points, key) => points.filter((p) => p[key] !== null && p[key] !== undefined).pop();
   function cpu(el, points, opts) {
     opts = opts || {};
@@ -77,6 +88,10 @@ const OmniaLoad = (function () {
     state(row, "");
     const recent = points.filter((p) => p.t >= Date.now() / 1000 - WINDOW);
     cpu(row.querySelector(".load-cpu"), recent, {title: (p) => `${p.cpu}% of ${cores} ${cores === 1 ? "core" : "cores"}`});
+    const memory = row.querySelector(".load-mem");
+    // a virtual machine's: what it takes of the memory it was given; a computer's: of its own
+    if (memory) cpu(memory, recent, {key: "mem", minMax: 100, title: (p) => p.mem_used && p.mem_total
+      ? `${gib(p.mem_used)} of the ${gib(p.mem_total)} it was given` : `${p.mem}% of its memory in use`});
     net(row.querySelector(".load-net"), recent);
   }
   const machineDisks = (row, found, base) =>
@@ -106,6 +121,40 @@ const OmniaLoad = (function () {
     OmniaPoll.every(5000, metrics);
     OmniaPoll.every(60000, diskList);
   }
-  return {cpu, net, disks, machineDisk, machine, machineDisks, state, watch, rate};
+  // the virtual machines of this OmniaCLI: every [data-vm] under root that
+  // holds a machine_row, from url (/api/virtual-machines/load), every 5 s,
+  // with the job that works on each now
+  function byName(root, url, base) {
+    const kept = {};
+    let since = 0;
+    async function refresh() {
+      try {
+        const resp = await fetch(`${url}?since=${since || Math.floor(Date.now() / 1000) - WINDOW}`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        // root may be a row itself (the page of one machine)
+        for (const el of [...(root.matches("[data-vm]") ? [root] : []), ...root.querySelectorAll("[data-vm]")]) {
+          const vm = data.machines[el.dataset.vm], row = el.querySelector(".machine-row");
+          if (!row) continue;
+          if (!vm) { state(row, "No longer a machine of this OmniaCLI."); continue; }
+          const points = (kept[el.dataset.vm] || []).concat(vm.points).slice(-180);
+          kept[el.dataset.vm] = points;
+          for (const p of vm.points) since = Math.max(since, p.t);
+          machine(row, points, data.cores);
+          disks(row.querySelector(".load-disks"), vm.disks);
+          state(row, vm.running ? "" : "Not running.");
+          if (vm.job) {
+            const link = Object.assign(document.createElement("a"), {
+              href: `${base}/jobs/${encodeURIComponent(vm.job.id)}`, textContent: vm.job.title,
+              title: "The job that works on it now"});
+            const at = row.querySelector(".machine-row-state");
+            at.append(at.textContent ? " " : "", "Job: ", link);
+          }
+        }
+      } catch (e) { /* the next round tries again */ }
+    }
+    OmniaPoll.every(5000, refresh);
+  }
+  return {cpu, net, disks, machineDisk, machine, machineDisks, state, watch, byName, rate};
 })();
 </script>

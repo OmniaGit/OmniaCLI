@@ -2,6 +2,7 @@
 {# The objects of a type (objects/routes.py): the same page for every type. #}
 {% extends "base.html" %}
 {% from "_list.html" import list_search, item %}
+{% from "_load.html" import load_row %}
 {% block title %}{{ kind.plural }} · OmniaCLI{% endblock %}
 {% block content %}
 <h1>{{ kind.plural }}</h1>
@@ -40,20 +41,28 @@
 {% if rows %}{{ list_search("objects", "Search") }}{% endif %}
 <div class="panel"><div class="scroll">
 <table data-list="objects">
-  <tr><th>Name</th><th></th><th></th></tr>
+  {% set loads = kind.load_url and is_admin %}
+  <tr><th>Name</th><th></th>{% if loads %}<th></th>{% endif %}<th></th></tr>
   {% for r in rows %}
-  <tr {{ item(r.text) }}>
-    <td>{% if r.error %}<strong>{{ r.name }}</strong>{% else %}<a href="{{ prefix }}/objects/{{ kind.name }}/{{ r.name | urlencode }}"><strong>{{ r.name }}</strong></a>{% endif %}
+  <tr {{ item(r.text) }}{% if loads %} data-vm="{{ r.name }}"{% endif %}>
+    <td>{% if r.error %}<strong>{{ r.name }}</strong>{% else %}<a href="{{ prefix }}/objects/{{ kind.name }}/{{ r.name | urlencode }}" data-nav="{{ r.name }}"><strong>{{ r.name }}</strong></a>{% endif %}
       {% if r.label %}<br><span class="muted">{{ r.label }}</span>{% endif %}</td>
     <td>{{ r.summary }}{% if r.error %}<span class="error">{{ r.error }}</span>{% endif %}</td>
+    {% if loads %}<td>{% if not r.error %}{{ load_row(r.name) }}{% endif %}</td>{% endif %}
     <td>{% if r.error and is_admin and file %}<button type="button" class="danger" data-object-delete="{{ r.name }}">Delete</button>{% endif %}</td>
   </tr>
   {% else %}
-  <tr><td colspan="3" class="muted">None yet.</td></tr>
+  <tr><td colspan="{{ 4 if loads else 3 }}" class="muted">None yet.</td></tr>
   {% endfor %}
 </table>
 </div></div>
 {% include "_list.html" %}
+{% if loads %}
+{% include "_charts.html" %}
+{% include "_disk.html" %}
+{% include "_load.html" %}
+<script>OmniaLoad.byName(document.querySelector('[data-list="objects"]'), {{ (prefix ~ kind.load_url) | tojson }}, {{ prefix | tojson }});</script>
+{% endif %}
 {% include "_object_post.html" %}
 {% if own and is_admin %}{% include "_object_form.html" %}{% endif %}
 <script>

@@ -20,6 +20,7 @@ import datetime
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import vbox, vboxscreen
@@ -45,6 +46,22 @@ _STATES = {
     "starting": "starting", "restoring": "starting",
     "stopping": "stopping", "saving": "stopping",
 }
+
+
+# the memory each VM was given, read again after MEMORY_EVERY seconds: {vm: (when, bytes)}
+_GIVEN: dict = {}
+MEMORY_EVERY = 60.0
+
+
+async def _memory_given(name: str) -> int | None:
+    """The memory the VM was given (its settings), in bytes."""
+    now = time.monotonic()
+    if name not in _GIVEN or now - _GIVEN[name][0] >= MEMORY_EVERY:
+        try:
+            _GIVEN[name] = (now, (await vbox.machine(name)).memory_mb * 1048576 or None)
+        except vbox.VBoxError:
+            return None
+    return _GIVEN[name][1]
 
 
 class VBoxLinux(VmType):
@@ -203,7 +220,7 @@ class VBoxLinux(VmType):
     async def usage(self, vm: VirtualMachine) -> VmUsage | None:
         name = vm.options["vm"]
         try:
-            cpu = await vbox.cpu_load(name)
+            cpu, memory = await vbox.load(name)
         except vbox.VBoxError:
             return None
         if cpu is None:
@@ -212,7 +229,8 @@ class VBoxLinux(VmType):
             net = await vbox.net_counters(name)
         except vbox.VBoxError:
             net = None
-        return VmUsage(cpu=cpu, rx_bytes=net[0] if net else None, tx_bytes=net[1] if net else None)
+        return VmUsage(cpu=cpu, rx_bytes=net[0] if net else None, tx_bytes=net[1] if net else None,
+                       memory=memory, memory_total=await _memory_given(name) if memory is not None else None)
 
     async def disks(self, vm: VirtualMachine) -> list[dict]:
         """Its first hard disk: its capacity, and as used the space its file

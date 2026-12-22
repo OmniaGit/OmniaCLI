@@ -910,7 +910,7 @@ api-tray:
   is shown. A build on a linked OmniaCLI follows the phase its job there
   is in.
 
-**On the Recipes page** (Configure, admins; the runs are the Jobs
+**On the Recipes page** (Configure, *Recipes (old)*, admins; the runs are the Jobs
 page, under the Dashboard menu): it lists the recipes, each
 with the machines it builds and installs on, its last run (built on
 which machine, each install OK or not) and Run, Change, Delete. *New
@@ -926,7 +926,7 @@ the machines it ran on.
 
 ### Flows
 
-A **flow** runs recipes in an order, as one job (Configure, *Flows*;
+A **flow** runs recipes in an order, as one job (Configure, *Flows (old)*;
 `flows.yaml` next to `builds.yaml`; `GET /api/flows`, `POST
 /api/flows/save`, `POST /api/flows/<name>/delete`, `POST
 /api/flows/<name>/run`; one Run button, in the flow's stage):

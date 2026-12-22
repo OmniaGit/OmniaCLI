@@ -379,7 +379,45 @@ async def cpu_load(vm: str) -> float | None:
     """The CPU of the VM (name or UUID) now, percent of the whole host;
     None when none is measured (it is not running). The answer names the
     VM by its name whatever it was asked by (*verified*)."""
-    return parse_cpu_load(await vbox("metrics", "query", vm, "CPU/Load/User,CPU/Load/Kernel"))
+    return (await load(vm))[0]
+
+
+_RAM = re.compile(r"^(?P<vm>.+?)\s+RAM/Usage/Used\s+(?P<values>\d[\d, ]*)\s*kB\s*$")
+
+
+def parse_memory_used(text: str, vm: str | None = None) -> int | None:
+    """metrics query <vm> RAM/Usage/Used: the memory the VM takes on the
+    host, in bytes (*verified* on a running Debian VM without the Guest
+    Additions, VirtualBox 7: "RAM/Usage/Used 1101532 kB" of its 2048 MB);
+    the last value. None: none (not running, or not collected)."""
+    for line in text.splitlines():
+        m = _RAM.match(line.strip())
+        if m and (m.group("vm") == vm if vm else m.group("vm") != "host"):
+            return int(m.group("values").split(",")[-1].strip()) * 1024
+    return None
+
+
+_EMPTY_CPU = re.compile(r"^(\S.*?)\s+CPU/Load/User\s*$")
+
+
+def not_collected(text: str) -> bool:
+    """Whether the answer lists the VM's CPU with no value: it runs, and
+    VirtualBox does not collect its metrics (*verified*, VirtualBox 7: a
+    stopped VM has no line; a running one has empty lines until "metrics
+    setup" is run for it, which the VirtualBox window does while it is
+    open)."""
+    return any(m.group(1) != "host" for m in map(_EMPTY_CPU.match, text.splitlines()) if m)
+
+
+async def load(vm: str) -> tuple[float | None, int | None]:
+    """(CPU percent of the whole host, memory used in bytes) of the VM now,
+    in one query; a running VM whose metrics are not collected has them
+    collected from now on, and gives None this time."""
+    text = await vbox("metrics", "query", vm, "CPU/Load/User,CPU/Load/Kernel,RAM/Usage/Used")
+    cpu = parse_cpu_load(text)
+    if cpu is None and not_collected(text):
+        await vbox("metrics", "setup", "--period", "5", "--samples", "1", vm)
+    return cpu, parse_memory_used(text)
 
 
 def parse_net_counters(text: str) -> tuple[int, int] | None:

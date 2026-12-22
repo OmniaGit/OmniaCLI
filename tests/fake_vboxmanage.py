@@ -299,12 +299,19 @@ elif command == "guestcontrol":
         vm["copied_to"] = target
     else:
         fail(f"fake: guestcontrol {sub}")
+elif command == "metrics" and args[1] == "setup":
+    find(args[-1])["collected"] = True
 elif command == "metrics" and args[1] == "query":
     vm = find(args[2])
     print("Object          Metric                                   Values\n" + "-" * 15 + " " + "-" * 40 + " " + "-" * 44)
-    if vm["state"] == "running":
+    if vm["state"] == "running" and vm.get("collected") is False:
+        # VirtualBox until "metrics setup": the lines, no value
+        print(f'{vm["name"]:<15} CPU/Load/User{" " * 28}\n{vm["name"]:<15} CPU/Load/Kernel{" " * 26}')
+    elif vm["state"] == "running":
         print(f'{vm["name"]:<15} CPU/Load/User{" " * 28}{vm.get("cpu_user", "1.50")}%')
         print(f'{vm["name"]:<15} CPU/Load/Kernel{" " * 26}{vm.get("cpu_kernel", "2.25")}%')
+        if "RAM" in args[3]:
+            print(f'{vm["name"]:<15} RAM/Usage/Used{" " * 27}{vm.get("ram_kb", 1101532)} kB')
 elif command == "debugvm" and args[2] == "statistics":
     vm = find(args[1])
     if vm["state"] != "running":

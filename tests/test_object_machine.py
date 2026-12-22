@@ -11,7 +11,8 @@ from .test_vbox import auth, client, fake_vbox, wait_job  # noqa: F401 (fixtures
 async def call(client, fake_vbox):  # noqa: F811
     data = fake_vbox()
     data["vms"][0].update(guest_user="builder", root_password="s3cret",
-                          scripts={"/b.sh": {"output": "compiling"}, "/bad.sh": {"output": "broke", "exit": 3}})
+                          scripts={"/b.sh": {"output": "compiling"}, "/bad.sh": {"output": "broke", "exit": 3},
+                                   "/slow.sh": {"output": "slow", "sleep": 2}})
     fake_vbox(vms=data["vms"])
     for body in ({"name": "build", "type": "vbox_linux", "label": "The build VM", "values": {"vm": "debian13"},
                   "guest_user": "builder", "guest_password": "s3cret", "backup_vm": "",
@@ -71,3 +72,27 @@ async def test_what_a_machine_is_used_by_and_a_copy_without_links(client, call):
     assert (await call("copy", "simulate"))["code"] == 404
     listed = (await client.get("/api/objects/machine", headers=auth("dev"))).json()["objects"]
     assert {o["name"]: o["label"] for o in listed} == {"build": "The build VM", "other": ""}
+
+
+async def test_the_list_and_the_page_show_the_load_and_the_job(client, call):  # noqa: F811
+    import asyncio
+    listed = (await client.get("/objects/machine", headers=auth())).text
+    # the load widget in each row, and the rows remembered for the page's previous and next
+    assert 'data-vm="build"' in listed and 'data-nav="build"' in listed and '<span class="machine-row"' in listed
+    assert "OmniaLoad.byName(" in listed and '"/api/virtual-machines/load"' in listed
+    page = (await client.get("/objects/machine/build", headers=auth())).text
+    assert 'id="object-load"' in page and "machine-row" in page
+    # a developer may not read the load: no widget for them
+    assert '<span class="machine-row"' not in (await client.get("/objects/machine", headers=auth("dev"))).text
+    # the job that works on it, in the load
+    started = await client.post("/api/objects/machine/build/script/run", headers=auth(),
+                                json={"values": {"script": "/slow.sh"}})
+    job = started.json()["job"]
+    for _ in range(100):
+        found = (await client.get("/api/virtual-machines/load", headers=auth())).json()["machines"]["build"]["job"]
+        if found:
+            break
+        await asyncio.sleep(0.05)
+    assert found and found["id"] == job, found
+    assert (await wait_job(client, job))["status"] == "success"
+    assert (await client.get("/api/virtual-machines/load", headers=auth())).json()["machines"]["build"]["job"] is None

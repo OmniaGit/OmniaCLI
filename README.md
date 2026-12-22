@@ -950,10 +950,10 @@ there; SSH encrypts it. The row shows the tunnel's state and why it is down;
 ### Virtual machines
 
 Where VirtualBox is installed (`VBoxManage` on the PATH of OmniaCLI's user),
-the admins get **Configure → Virtual machines**: the VirtualBox machines of
-that user, started, shut down or powered off from there. A VM you prepared,
-with OmniaCLI installed in it, is marked as a **template**; **New VM from a
-template** copies it with the disk, CPUs and memory asked, gives the copy its
+the admins get **Objects → Virtual machines**, and from its list *Add, change
+or remove one*: the VirtualBox machines of that user, started, shut down or
+powered off from there. A VM you prepared, with OmniaCLI installed in it, is
+marked as a **template**; **New VM from a template** copies it with the disk, CPUs and memory asked, gives the copy its
 own host name, machine-id, SSH keys and a random root password (kept in
 `vm_passwords.yaml` next to the servers file, readable by its owner only),
 grows its root partition, and adds a link through SSH to its OmniaCLI: its

@@ -181,7 +181,8 @@ async def test_page_lists_the_vms_for_admins_only(client, fake_vbox):
     page = await client.get("/vms", headers=auth())
     assert page.status_code == 200
     assert "debian13" in page.text and "old" in page.text and "Make template" in page.text
-    assert 'href="/vms"' in (await client.get("/", headers=auth())).text
+    # reached from the list of the Virtual machine objects, no longer from the menu
+    assert 'href="/vms"' in (await client.get("/objects/machine", headers=auth())).text
     assert (await client.get("/vms", headers=auth("dev"))).status_code == 403
 
 

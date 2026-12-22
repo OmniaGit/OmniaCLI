@@ -425,6 +425,10 @@ class LoadSampler:
             self._prev.pop(vm.name, None)
         else:
             point = {"t": int(time.time()), "cpu": usage.cpu, "rx": None, "tx": None}
+            if usage.memory is not None:
+                # as the machine's own: percent of its memory, and the bytes for the tooltip
+                point.update(mem_used=usage.memory, mem_total=usage.memory_total,
+                             mem=round(usage.memory / usage.memory_total * 100, 1) if usage.memory_total else None)
             previous = self._prev.get(vm.name)
             self._prev[vm.name] = (now, usage.rx_bytes, usage.tx_bytes)
             if previous is not None and now > previous[0]:

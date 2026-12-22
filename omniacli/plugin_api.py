@@ -714,6 +714,9 @@ class VmUsage:
     # counters, the core makes rates of them
     rx_bytes: int | None = None
     tx_bytes: int | None = None
+    # the memory it takes, and the memory it was given, in bytes
+    memory: int | None = None
+    memory_total: int | None = None
 
 
 @dataclass(frozen=True)

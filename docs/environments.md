@@ -77,7 +77,7 @@ server is a test there.
 
 Each new server holds one environment:
 
-- **Configure › New server** (and Edit, Clone) asks its **Stage** and, for a
+- **Objects › Servers › Add, change or remove one › New server** (and Edit, Clone) asks its **Stage** and, for a
   test or develop server, its **Production** (the productions of the file,
   or none). The form shows the one box of that stage's instance; changing
   the stage between production and test moves what is typed to the other

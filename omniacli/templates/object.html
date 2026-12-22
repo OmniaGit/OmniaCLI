@@ -14,6 +14,13 @@
 <h1>{{ record.name }}</h1>
 {% if record.label %}<p class="muted">{{ record.label }}</p>{% endif %}
 {% for j in running %}<p><a class="status running" href="{{ prefix }}/jobs/{{ j.id }}">{{ j.title }}: running</a></p>{% endfor %}
+{% if kind.load_url and is_admin and not record.error %}{% from "_load.html" import load_row %}
+<div class="panel" data-vm="{{ record.name }}" id="object-load">{{ load_row(record.name) }}</div>
+{% include "_charts.html" %}
+{% include "_disk.html" %}
+{% include "_load.html" %}
+<script>OmniaLoad.byName(document.getElementById("object-load"), {{ (prefix ~ kind.load_url) | tojson }}, {{ prefix | tojson }});</script>
+{% endif %}
 <div class="panel">
   {{ facts(view.facts) }}
   {{ notes(view.notes) }}

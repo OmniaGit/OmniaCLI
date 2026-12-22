@@ -285,6 +285,13 @@ def test_vbox_answers_of_the_load():
     assert vbox.parse_cpu_load(text, "OdooPLM 2.12 Compile") == 2.2
     assert vbox.parse_cpu_load("Object Metric Values\n---\n") is None
     assert vbox.parse_cpu_load("W11 CPU/Load/User                            \n") is None
+    # the memory the VM takes on the host, as VirtualBox 7 prints it
+    memory = text + ("host            RAM/Usage/Used                           30123456 kB\n"
+                     "OdooPLM 2.12 Compile RAM/Usage/Used                           1101532 kB\n")
+    assert vbox.parse_memory_used(memory) == 1101532 * 1024
+    assert vbox.parse_memory_used(memory, "OdooPLM 2.12 Compile") == 1101532 * 1024
+    assert vbox.parse_memory_used(text) is None and vbox.parse_cpu_load(memory) == 2.2
+    assert vbox.parse_memory_used("W11 RAM/Usage/Used                           \n") is None
     stats = ('<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<Statistics>\n'
              '<Counter c="1653706" unit="bytes" name="/Public/NetAdapter/0/BytesReceived"/>\n'
              '<Counter c="801081" unit="bytes" name="/Public/NetAdapter/0/BytesTransmitted"/>\n'
@@ -302,7 +309,16 @@ async def test_vbox_usage_and_disks(fake_vbox):
     running, stopped = _vm(vm="old"), _vm(vm="debian13")
     usage = await vbox_type.usage(running)
     assert (usage.cpu, usage.rx_bytes, usage.tx_bytes) == (3.8, 1000, 500)
+    given = next(v["memory"] for v in fake_vbox()["vms"] if v["name"] == "old")
+    assert (usage.memory, usage.memory_total) == (1101532 * 1024, given * 1048576)
     assert await vbox_type.usage(stopped) is None
+    # a running VM whose metrics VirtualBox does not collect: collected from now on
+    vms = fake_vbox()["vms"]
+    next(v for v in vms if v["name"] == "old")["collected"] = False
+    fake_vbox(vms=vms)
+    assert await vbox_type.usage(running) is None
+    assert next(v for v in fake_vbox()["vms"] if v["name"] == "old")["collected"] is True
+    assert (await vbox_type.usage(running)).cpu == 3.8
     assert await vbox_type.disks(running) == [{
         "label": "old.vmdk", "title": "/vms/old/old.vmdk (VMDK): its file on the host against its size",
         "used": 4096 * 1048576, "total": 10240 * 1048576}]
@@ -318,7 +334,7 @@ class _Counting(GoodType):
         if not self.on:
             return None
         self.rx += 10000
-        return virtualmachines_usage(cpu=12.5, rx_bytes=self.rx, tx_bytes=None)
+        return virtualmachines_usage(cpu=12.5, rx_bytes=self.rx, tx_bytes=None, memory=512 << 20, memory_total=2 << 30)
 
     async def disks(self, vm):
         return [{"label": "disk", "used": 1, "total": 2}]
@@ -341,6 +357,8 @@ async def test_the_sampler_makes_rates_and_gaps(monkeypatch):
     await sampler.sample()
     first, second = sampler.series("one")
     assert first["cpu"] == 12.5 and first["rx"] is None and first["tx"] is None
+    # memory as the machine's own: percent of what it was given, the bytes beside
+    assert (first["mem"], first["mem_used"], first["mem_total"]) == (25.0, 512 << 20, 2 << 30)
     assert second["rx"] == 5000 and second["tx"] is None  # 10000 bytes in 2 s
     assert sampler.running == {"one": True}  # a machine without its type is not sampled
     assert sampler.disks["one"] == [{"label": "disk", "used": 1, "total": 2}]
@@ -361,7 +379,8 @@ async def test_the_dashboard_shows_the_machines_load(client, fake_vbox):
         "name": "build", "type": "vbox_linux", "label": "The build VM", "values": {"vm": "old"}})
     assert resp.status_code == 200, resp.text
     data = (await client.get("/api/virtual-machines/load", headers=auth())).json()
-    assert data["machines"]["build"] == {"running": False, "points": [], "disks": []} and data["cores"] >= 1
+    assert data["machines"]["build"] == {"running": False, "points": [], "disks": [], "job": None} \
+        and data["cores"] >= 1
     assert (await client.get("/api/virtual-machines/load", headers=auth("dev"))).status_code == 403
     page = (await client.get("/", headers=auth())).text
     assert 'id="vm-rows"' in page and 'data-vm="build"' in page and "The build VM" in page

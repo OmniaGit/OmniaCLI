@@ -84,6 +84,7 @@ class MachineType(ListedType):
     name, label, plural, api_version = "machine", "Virtual machine", "Virtual machines", api.OBJECT_API
     about = "The virtual machines OmniaCLI starts and gives commands to: every action can be checked before it runs."
     needs = ("machines",)
+    load_url = "/api/virtual-machines/load"
 
     def listed(self, ctx: Context) -> dict[str, Listed]:
         return {vm.name: Listed(vm, vm.label, error=vm.error) for vm in ctx.services["machines"].all().values()}
