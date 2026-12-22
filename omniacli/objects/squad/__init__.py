@@ -1,7 +1,7 @@
 # Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The Pool: machines and balancers that all do what it is asked, together,
-each with a job of its own; the pool ends when all have ended, with one line
+"""The Squad: machines and balancers that all do what it is asked, together,
+each with a job of its own; the squad ends when all have ended, with one line
 for each. One that fails stops no other, and is not done again."""
 
 from __future__ import annotations
@@ -39,12 +39,12 @@ class Member:
 
 
 @dataclass
-class Pool:
+class Squad:
     name: str
     members: list[Member] = field(default_factory=list)
 
 
-async def _command_params(ctx: Context, obj: Pool) -> list[Field]:
+async def _command_params(ctx: Context, obj: Squad) -> list[Field]:
     """The commands of the members that name none of their own."""
     commands: dict[str, str] = {}
     asked = {m.ref: m for m in obj.members if not m.command}
@@ -67,7 +67,7 @@ def _action(id: str, label: str, role: str, **more) -> Action:
             for member in obj.members:
                 try:
                     one = await objects.start(member.type, member.name, id, ctx.caller, member.values(id, values),
-                                              f"pool {obj.name}: {job.id}")
+                                              f"squad {obj.name}: {job.id}")
                 except ActionRefused as exc:
                     results[member.title] = f"not started: {exc}"
                     job.log(f"--- {member.title}: not started: {exc}")
@@ -86,7 +86,7 @@ def _action(id: str, label: str, role: str, **more) -> Action:
                 results[member.title] = "ok" if one.status == SUCCESS else f"{one.status}: {one.error or 'no reason'}"
             rows.append({"member": member.title, "ended": results[member.title], "job": one.id if one else "",
                          "machine": ", ".join(one.on_machines) if one else ""})
-        # kept when some failed too: it is what the pool is for
+        # kept when some failed too: it is what the squad is for
         job.result = {**(job.result or {}), "report": rows}
         job.log("")
         for row in rows:
@@ -124,9 +124,9 @@ ACTIONS = (
 )
 
 
-class PoolType(ObjectType):
-    name, label, plural, api_version = "pool", "Pool", "Pools", api.OBJECT_API
-    about = ("Machines and balancers that all do what the pool is asked, together: the tests of a program on every "
+class SquadType(ObjectType):
+    name, label, plural, api_version = "squad", "Squad", "Squads", api.OBJECT_API
+    about = ("Machines and balancers that all do what the squad is asked, together: the tests of a program on every "
              "system, for one. It ends when all have, with how each ended.")
     needs = ("objects",)
 
@@ -135,7 +135,7 @@ class PoolType(ObjectType):
             Field("member", "Machine or balancer", kind="select", required=True),
             Field("title", "Title", placeholder="its name"),
             Field("command", "Its own command", placeholder="the one asked"),
-            Field("args", "Its own arguments", placeholder="none", help="Added when the pool runs a program")),
+            Field("args", "Its own arguments", placeholder="none", help="Added when the squad runs a program")),
             help="Every one does it. A machine may be there twice, with another title: it does one thing at a time.")]
 
     def choices(self, ctx: Context) -> dict[str, list]:
@@ -143,7 +143,7 @@ class PoolType(ObjectType):
         return {"members.member": [("", "choose…"), *(
             (f"{t}:{n}", f"{n} ({t})") for t in TYPES for n in sorted(objects.names(t), key=str.lower))]}
 
-    def parse(self, name: str, data: dict) -> Pool:
+    def parse(self, name: str, data: dict) -> Squad:
         rows = data.get("members") or []
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             raise ConfigError(f"{name}: members is a list of {{member, title, command, args}}")
@@ -163,34 +163,34 @@ class PoolType(ObjectType):
         twice = sorted({t for t in titles if titles.count(t) > 1})
         if twice:
             raise ConfigError(f"{name}: two members are {', '.join(twice)}: give each a title of its own")
-        return Pool(name, members)
+        return Squad(name, members)
 
-    def to_dict(self, obj: Pool) -> dict:
+    def to_dict(self, obj: Squad) -> dict:
         return {"members": [{"member": m.ref, **({"title": m.title} if m.title != m.name else {}),
                              **({"command": m.command} if m.command else {}), **({"args": m.args} if m.args else {})}
                             for m in obj.members]}
 
-    def summary(self, obj: Pool) -> str:
+    def summary(self, obj: Squad) -> str:
         return ", ".join(m.title for m in obj.members)
 
     def actions(self) -> list[Action]:
         return list(ACTIONS)
 
-    def uses(self, obj: Pool) -> list[tuple[str, str]]:
+    def uses(self, obj: Squad) -> list[tuple[str, str]]:
         return [(m.type, m.name) for m in obj.members]
 
-    def follow(self, obj: Pool, type: str, old: str, new: str) -> Pool:
+    def follow(self, obj: Squad, type: str, old: str, new: str) -> Squad:
         # a title that was its name follows it, unless another has that one
         taken = {m.title for m in obj.members}
-        return Pool(obj.name, [replace(m, name=new, title=new if m.title == old and new not in taken else m.title)
+        return Squad(obj.name, [replace(m, name=new, title=new if m.title == old and new not in taken else m.title)
                                if (m.type, m.name) == (type, old) else m for m in obj.members])
 
-    async def conflict(self, ctx: Context, obj: Pool, others: dict) -> str:
+    async def conflict(self, ctx: Context, obj: Squad, others: dict) -> str:
         for m in obj.members:
             if m.name not in ctx.services["objects"].names(m.type):
                 return f"There is no {m.type} {m.name}"
         return ""
 
-    async def describe(self, ctx: Context, obj: Pool) -> View:
+    async def describe(self, ctx: Context, obj: Squad) -> View:
         return View(tables=[("Members", ["Title", "Done by", "Its own command", "Its own arguments"], [
             [m.title, f"{m.type} {m.name}", m.command or "–", m.args or "–"] for m in obj.members])])

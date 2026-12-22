@@ -1416,7 +1416,7 @@ names.
 
 The menu **Objects** holds what OmniaCLI works with, each thing written once
 and used wherever it is needed: the **Repository**, the **Server**, the
-**Virtual machine**, the **Space**, the **Balancer**, the **Pool**, the
+**Virtual machine**, the **Space**, the **Balancer**, the **Squad**, the
 **Destination** and the **Recipe**. An object belongs to a workspace, `main`
 when only the machine's own is there. Its data are in `objects/<type>.yaml` beside the
 servers' file (mode 600); an object written wrong by hand is shown with its
@@ -1493,7 +1493,7 @@ is asked is done by **one** of them (`machinebalance.py`):
   synced with that link which the balancer's machines here see are synced before
   and after, as for a machine's backup.
 
-A **Pool** is a list of machines and balancers that **all** do what it is asked,
+A **Squad** is a list of machines and balancers that **all** do what it is asked,
 together, each as a job of its own. It ends when all have ended, one line each,
 and fails when one did. A member may have a command or arguments of its own
 (the same program, for one system each); a machine may be there twice, and does

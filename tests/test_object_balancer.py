@@ -1,7 +1,7 @@
 # Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The Balancer and the Pool as objects (machinebalance.py, objects/balancer,
-objects/pool): one of several machines, and all of them, here and on a link."""
+"""The Balancer and the Squad as objects (machinebalance.py, objects/balancer,
+objects/squad): one of several machines, and all of them, here and on a link."""
 import asyncio
 
 import pytest
@@ -202,36 +202,36 @@ async def test_a_machine_that_does_not_start_leaves_its_place(linked, monkeypatc
     assert not (await here.get("/api/virtual-machines", headers=auth())).json()["machines"][0]["busy"]
 
 
-async def test_a_pool_is_done_by_all(linked, monkeypatch):  # noqa: F811
+async def test_a_squad_is_done_by_all(linked, monkeypatch):  # noqa: F811
     here, there = linked
     here.load = there.load = 10
     loads(monkeypatch, here, there)
     await save(here, "balancer", "office", machines=rows("office:build2"))
     twice = [{"member": "machine:build"}, {"member": "machine:build"}]
-    assert "a title of its own" in (await save(here, "pool", "all", members=twice, expect=400))["error"]
-    assert "There is no balancer x" in (await save(here, "pool", "all", members=[{"member": "balancer:x"}],
+    assert "a title of its own" in (await save(here, "squad", "all", members=twice, expect=400))["error"]
+    assert "There is no balancer x" in (await save(here, "squad", "all", members=[{"member": "balancer:x"}],
                                                    expect=400))["error"]
-    await save(here, "pool", "all", members=[
+    await save(here, "squad", "all", members=[
         {"member": "machine:build", "title": "One", "args": "--one"},
         {"member": "machine:build", "title": "Two", "args": "--two"}, {"member": "balancer:office"}])
-    would = await ask(here, "pool", "all", "script", "simulate", script="/root/build.sh", args="-v")
+    would = await ask(here, "squad", "all", "script", "simulate", script="/root/build.sh", args="-v")
     assert would["possible"] and "One: It runs /root/build.sh -v --one" in texts(would)
     assert "office: Now office:build2 would take it" in texts(would)
-    data = await done(here, "pool", "all", "run", command="build")
+    data = await done(here, "squad", "all", "run", command="build")
     assert data["status"] == "success", data
     report = data["result"]["outputs"]["report"]
     assert [(r["member"], r["ended"], r["machine"]) for r in report] == [
         ("One", "ok", "build"), ("Two", "ok", "build"), ("office", "ok", "office:build2")]
-    assert (await _job(here, report[0]["job"]))["source"] == f"pool all: {data['id']}"
+    assert (await _job(here, report[0]["job"]))["source"] == f"squad all: {data['id']}"
     # one fails: the others go on, and the report says each
-    await save(here, "pool", "all", "all", members=[
+    await save(here, "squad", "all", "all", members=[
         {"member": "machine:build", "title": "One", "command": "none"}, {"member": "balancer:office"}])
-    data = await done(here, "pool", "all", "run", command="build")
+    data = await done(here, "squad", "all", "run", command="build")
     assert data["status"] == "failed" and data["error"] == "1 of 2 failed: One"
     assert [r["ended"] for r in data["result"]["report"]][1] == "ok"
     # stopped: stopped in all
-    await save(here, "pool", "all", "all", members=[{"member": "machine:build"}, {"member": "balancer:office"}])
-    job = (await ask(here, "pool", "all", "run", command="slow"))["job"]
+    await save(here, "squad", "all", "all", members=[{"member": "machine:build"}, {"member": "balancer:office"}])
+    job = (await ask(here, "squad", "all", "run", command="slow"))["job"]
     data = await until_line(here, job, "office: the job")
     ids = [line.split("the job ")[1] for line in data["lines"] if ": the job " in line]
     for one in ids:
@@ -243,20 +243,20 @@ async def test_a_pool_is_done_by_all(linked, monkeypatch):  # noqa: F811
 async def test_what_is_named_follows_and_stays(linked, monkeypatch):  # noqa: F811
     here, there = linked
     await save(here, "balancer", "builds", machines=rows("build"))
-    await save(here, "pool", "all", members=[{"member": "machine:build"}, {"member": "balancer:builds"}])
+    await save(here, "squad", "all", members=[{"member": "machine:build"}, {"member": "balancer:builds"}])
     page = (await here.get("/objects/machine/build", headers=auth())).text
-    assert "balancer builds" in page and "pool all" in page
+    assert "balancer builds" in page and "squad all" in page
     resp = await here.post("/api/virtual-machines/build/delete", headers=head(here))
-    assert resp.status_code == 400 and "balancer builds; pool all" in resp.json()["error"]
+    assert resp.status_code == 400 and "balancer builds; squad all" in resp.json()["error"]
     resp = await here.post("/api/objects/balancer/builds/delete", headers=head(here))
-    assert "is in use, it is not deleted: pool all" in resp.json()["error"]
+    assert "is in use, it is not deleted: squad all" in resp.json()["error"]
     resp = await here.post("/api/virtual-machines/save", headers=head(here), json={
         "original": "build", "name": "maker", "type": "vbox_linux", "values": {"vm": "debian13", "settle": 0}})
     assert resp.status_code == 200, resp.text
     await save(here, "balancer", "makers", "builds", machines=rows("maker"))
-    listed = {k: (await here.get(f"/api/objects/{k}", headers=auth())).json()["objects"] for k in ("balancer", "pool")}
+    listed = {k: (await here.get(f"/api/objects/{k}", headers=auth())).json()["objects"] for k in ("balancer", "squad")}
     assert [(o["name"], o["machines"]) for o in listed["balancer"]] == [("makers", [{"machine": "maker"}])]
-    assert [o["members"] for o in listed["pool"]] == [[{"member": "machine:maker"}, {"member": "balancer:makers"}]]
+    assert [o["members"] for o in listed["squad"]] == [[{"member": "machine:maker"}, {"member": "balancer:makers"}]]
 
 
 async def test_a_developer_runs_commands_only(client, fake_vbox):  # noqa: F811
@@ -267,7 +267,7 @@ async def test_a_developer_runs_commands_only(client, fake_vbox):  # noqa: F811
         "name": "build", "type": "vbox_linux", "values": {"vm": "debian13", "settle": 0}, "guest_user": "root",
         "guest_password": "s3cret", "commands": {"build": {"script": "/b.sh"}}})
     for kind, name, more in (("balancer", "b", {"machines": rows("build")}),
-                             ("pool", "p", {"members": [{"member": "balancer:b"}]})):
+                             ("squad", "p", {"members": [{"member": "balancer:b"}]})):
         resp = await client.post(f"/api/objects/{kind}/save", headers=auth(),
                                  json={"original": "", "name": name, "data": more})
         assert resp.status_code == 200, resp.text

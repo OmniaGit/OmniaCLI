@@ -13,7 +13,7 @@ from .services import NAMES
 
 BUILTIN = ("omniacli.objects.repository:RepositoryType", "omniacli.objects.server:ServerType",
            "omniacli.objects.machine:MachineType", "omniacli.objects.space:SpaceType",
-           "omniacli.objects.balancer:BalancerType", "omniacli.objects.pool:PoolType",
+           "omniacli.objects.balancer:BalancerType", "omniacli.objects.squad:SquadType",
            "omniacli.objects.destination:DestinationType", "omniacli.objects.recipe:RecipeType")
 
 
