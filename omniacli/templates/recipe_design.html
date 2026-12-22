@@ -1,0 +1,547 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The designer of a recipe (RecipeType.design_template, /design/recipe/<name>):
+   its blocks on a canvas, the toolbox on the right. What is dragged from
+   the toolbox becomes a block (a kind, a recipe it uses, a space it copies
+   to) or one of its ingredients (a repository, a machine). A block is moved
+   by dragging it, joined from the dot on its right side to the block that
+   comes after; a double click opens its form. Save sends the same data as
+   the recipe's form (objects/recipe): what it refuses is said here. -#}
+{% extends "base.html" %}
+{% block title %}{{ name or "New recipe" }} · Recipe designer · OmniaCLI{% endblock %}
+{% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
+{{ crumbs([("Dashboard", "/"), ("Recipes", "/objects/recipe"), (name or "New recipe", ("/objects/recipe/" ~ name) if name else None), ("Designer", None)]) }}
+{% endblock %}
+{% block content %}
+{% include "_flow_chart.html" %}
+{% include "_object_post.html" %}
+<style>
+.rd { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 12px; align-items: start; }
+.rd-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.rd-bar h1 { margin: 0 12px 0 0; }
+.rd-bar select { width: auto; }
+.rd-ingredients { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; min-height: 30px; }
+.rd-chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--border); border-radius: 999px;
+  padding: 2px 4px 2px 10px; font-size: 13px; cursor: pointer; background: var(--panel); }
+.rd-chip button { border: 0; background: none; padding: 0 6px; cursor: pointer; color: var(--muted); }
+.rd-canvas { border: 1px dashed var(--border); border-radius: var(--r-lg, 8px); height: max(420px, calc(100vh - 300px)); overflow: auto;
+  background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 20px 20px; }
+.rd-canvas.over { outline: 2px solid var(--accent); }
+.rd-canvas .flow-chart { margin: 0; }
+.rd-tools { position: sticky; top: 8px; max-height: calc(100vh - 100px); overflow: auto; }
+.rd-tools details { margin-bottom: 8px; }
+.rd-tools summary { font-weight: 600; cursor: pointer; padding: 4px 0; }
+.rd-tool { display: flex; justify-content: space-between; align-items: center; gap: 6px; border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 8px; margin: 4px 0; cursor: grab; background: var(--panel); font-size: 13px; }
+.rd-tool:active { cursor: grabbing; }
+.rd-tool .muted { font-size: 11px; }
+.rd-tool a { font-size: 12px; }
+.rd-new { font-size: 12px; margin: 2px 0 6px; display: inline-block; }
+.rd-dirty { color: var(--warn); }
+#rd-block-dialog, #rd-recipe-dialog, #rd-source-dialog { min-width: min(760px, 94vw); }
+#rd-block-dialog { width: min(1100px, 94vw); }
+#rd-steps input { width: 100%; box-sizing: border-box; }
+</style>
+
+<div class="rd-bar">
+  <h1 id="rd-title">{{ name or "New recipe" }}</h1>
+  <button type="button" id="rd-save">Save</button>
+  <button type="button" id="rd-settings" title="Name, product, Python, requirements, environment…">Recipe…</button>
+  <select id="rd-stage" title="The stage Check simulates"><option>develop</option><option>test</option><option>production</option></select>
+  <button type="button" id="rd-check" title="What a run would do: nothing is changed">Check</button>
+  {% if name %}<a class="button" href="{{ prefix }}/objects/recipe/{{ name | urlencode }}">Its page</a>{% endif %}
+  <span id="rd-state" class="muted"></span>
+  <span id="rd-error" class="error" hidden></span>
+</div>
+<div class="rd-ingredients" id="rd-ingredients"></div>
+<div class="rd">
+  <div>
+    <div class="rd-canvas" id="rd-canvas"></div>
+    <p class="muted" style="margin: 4px 0">Drag from the toolbox onto the canvas. Move a block by dragging it; drag from the dot
+      on its right to the block that comes after; click a line to change it; double click a block to open it; Delete removes
+      what is selected.</p>
+    <div id="rd-line" class="panel" style="padding: 8px 12px" hidden></div>
+    <div id="rd-lines" class="panel" style="padding: 8px 12px; margin-top: 8px" hidden></div>
+  </div>
+  <aside class="rd-tools panel" id="rd-tools" style="padding: 8px 10px"></aside>
+</div>
+
+<dialog id="rd-block-dialog"><form method="dialog">
+  <h2 style="margin-bottom: 6px"></h2>
+  <div class="form-grid" data-fields></div>
+  <div data-steps hidden>
+    <h3 style="margin-bottom: 4px">Steps</h3>
+    <p class="muted" style="margin-top: 0">In this order. Program: {cmd}, {python}, or {machine:&lt;name&gt;}, a variable of the machine.
+      Arguments: {repo:&lt;name&gt;}, {output}, {local}, {tools}, {python}, {inputs}\&lt;block or recipe&gt;.</p>
+    <table id="rd-steps"><thead><tr><th>Step</th><th>Program</th><th>Arguments</th><th>Seconds</th><th>Desktop</th><th></th></tr></thead><tbody></tbody></table>
+    <button type="button" data-add-step>Add a step</button>
+  </div>
+  <p class="error" data-error hidden></p>
+  <div class="actions">
+    <button type="submit" data-apply>Apply</button>
+    <button type="button" class="danger" data-remove>Remove the block</button>
+    <a class="button" data-open target="_blank" hidden>Open the recipe</a>
+    <button type="button" data-cancel>Cancel</button>
+  </div>
+</form></dialog>
+
+<dialog id="rd-recipe-dialog"><form method="dialog">
+  <h2 style="margin-bottom: 6px">The recipe</h2>
+  <div class="form-grid">
+    <label for="rd-name">Name</label><div><input type="text" id="rd-name" class="mono" required placeholder="my-product"></div>
+    <label for="rd-label">Description</label><div><input type="text" id="rd-label"></div>
+    <label for="rd-product">Product</label><div><input type="text" id="rd-product" class="mono" required placeholder="MyProduct">
+      <span class="muted">in the names of its files and tags: dev_&lt;product&gt;_&lt;version&gt;</span></div>
+    <label for="rd-python">Python in the machine</label><div><input type="text" id="rd-python" class="mono" placeholder="{machine:python312}"></div>
+    <label for="rd-requirements">Requirements</label><div><textarea id="rd-requirements" class="mono" rows="3" placeholder="{repo:api}/requirements.txt"></textarea></div>
+    <label for="rd-tools-list">Tools</label><div><textarea id="rd-tools-list" class="mono" rows="2" placeholder="of OmniaCLI's tools folder"></textarea></div>
+    <label for="rd-env">Environment</label><div><textarea id="rd-env" class="mono" rows="4" placeholder="NAME={repo:api}"></textarea></div>
+    <label for="rd-first">First number</label><div><input type="number" id="rd-first" min="1">
+      <span class="muted">the lowest &lt;n&gt; of its versions &lt;year&gt;.1.&lt;n&gt;</span></div>
+  </div>
+  <div class="actions"><button type="submit">Apply</button><button type="button" data-cancel>Cancel</button></div>
+</form></dialog>
+
+<dialog id="rd-source-dialog"><form method="dialog">
+  <h2 style="margin-bottom: 6px"></h2>
+  <div class="form-grid">
+    <label for="rd-source-line">Line</label><div><input type="text" id="rd-source-line" class="mono" required placeholder="2026">
+      <span class="muted">the stage of the run says the branch of the line</span></div>
+    <label for="rd-source-folder">Folder</label><div><input type="text" id="rd-source-folder" class="mono" placeholder="the repository's name">
+      <span class="muted">its folder in {sources}</span></div>
+  </div>
+  <div class="actions"><button type="submit">Apply</button><button type="button" class="danger" data-remove>Remove it</button>
+    <a class="button" data-open target="_blank">Open the repository</a><button type="button" data-cancel>Cancel</button></div>
+</form></dialog>
+
+<script id="rd-data" type="application/json">{{ data | tojson }}</script>
+<script id="rd-form" type="application/json">{{ form | tojson }}</script>
+<script id="rd-choices" type="application/json">{{ choices | tojson }}</script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const prefix = {{ prefix | tojson }};
+  const original = {{ name | tojson }};
+  const read = (id) => JSON.parse($(id).textContent);
+  const given = read("rd-data"), form = read("rd-form");
+  let choices = read("rd-choices");
+  const STAGES = ["develop", "test", "production"];
+  const make = (tag, props, ...inside) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...inside); return e; };
+  // the kinds of block, as the form names them
+  const kinds = form.find((f) => f.key === "blocks").columns.find((c) => c.key === "kind").choices.filter(([v]) => v);
+  const kindLabel = Object.fromEntries(kinds);
+
+  // --- the recipe as it is changed here: the data of its form ---------------
+  const recipe = {
+    name: original, label: given.label || "", product: given.product || "", python: given.python || "",
+    requirements: given.requirements || "", tools: given.tools || "", env: given.env || "",
+    first_number: given.first_number || 1,
+    sources: (given.sources || []).map((s) => ({...s})), machines: (given.machines || []).map((m) => m.machine),
+    blocks: (given.blocks || []).map((b) => ({after: "", stages: "", files: "", detail: "", ...b})),
+    steps: (given.steps || []).map((s) => ({...s})), layout: {...(given.layout || {})},
+  };
+  let dirty = false;
+  function changed() {
+    dirty = true;
+    $("rd-state").textContent = "not saved"; $("rd-state").className = "rd-dirty";
+    redraw();
+  }
+  window.addEventListener("beforeunload", (event) => { if (dirty) { event.preventDefault(); event.returnValue = ""; } });
+
+  const block = (name) => recipe.blocks.find((b) => b.name === name);
+  const parts = (b) => (b.after || "").split(",").map((p) => p.trim()).filter(Boolean);
+  const partName = (part) => part.split(/\s+/)[0];
+  const pulled = (b) => (b.detail || "").split(",").map((p) => p.trim()).filter(Boolean);
+  function unique(base) {
+    const clean = base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "") || "block";
+    if (!block(clean)) return clean;
+    let n = 2;
+    while (block(`${clean}${n}`)) n++;
+    return `${clean}${n}`;
+  }
+  // what a block does, in a few words, on its box
+  function said(b) {
+    const label = kindLabel[b.kind] || b.kind;
+    if (b.kind === "recipe") return `recipe ${b.detail || "?"}`;
+    if (b.kind === "pull") return `recipes ${b.detail || "?"}`;
+    if (b.kind === "run") {
+      const steps = recipe.steps.filter((s) => s.block === b.name).length;
+      return `run, ${steps} step${steps === 1 ? "" : "s"}` + (b.files ? `, makes ${b.files}` : "");
+    }
+    if (b.kind === "copy") return `copy to ${b.detail || "?"}`;
+    if (b.kind === "check") return `check ${b.detail || "?"}`;
+    if (b.kind === "approve") return `approval ${b.detail || "?"}`;
+    return label + (b.stages ? ` (${b.stages})` : "");
+  }
+  function model() {
+    const blocks = {}, links = [];
+    for (const b of recipe.blocks) blocks[b.name] = {said: said(b)};
+    for (const b of recipe.blocks) {
+      for (const part of parts(b)) {
+        const m = /^(\S+)(?:\s+(if failed|always))?$/.exec(part);
+        if (m && blocks[m[1]]) links.push(`${m[1]} -> ${b.name}${m[2] ? " " + m[2] : ""}`);
+      }
+    }
+    return {blocks, links, layout: recipe.layout};
+  }
+
+  // --- the canvas ------------------------------------------------------------
+  const canvas = $("rd-canvas");
+  const editor = OmniaFlowChart.editor(canvas, {
+    read: model,
+    size: {width: 900, height: Math.max(400, window.innerHeight - 310)},
+    join(from, to) { const b = block(to); b.after = [...parts(b), from].join(", "); changed(); },
+    move(name, x, y) { recipe.layout[name] = [Math.round(x / 10) * 10, Math.round(y / 10) * 10]; dirty = true;
+                       $("rd-state").textContent = "not saved"; $("rd-state").className = "rd-dirty"; },
+    open: (name) => openBlock(name),
+    shown(selected, m, problem) {
+      $("rd-error").hidden = !problem; $("rd-error").textContent = problem;
+      showLine(selected);
+    },
+  });
+  function redraw() { editor.redraw(); ingredients(); }
+  // a block not placed yet: under the others, or where it was dropped
+  function place(name, at) {
+    if (at) { recipe.layout[name] = [Math.max(0, at.x - 85), Math.max(0, at.y - 27)]; return; }
+    const ys = Object.values(editor.at).map((p) => p.y);
+    recipe.layout[name] = [20, (ys.length ? Math.max(...ys) + 80 : 20)];
+  }
+  // the blocks drawn in columns keep where they are when one is moved
+  function pin() { for (const [name, p] of Object.entries(editor.at)) if (!recipe.layout[name]) recipe.layout[name] = [p.x, p.y]; }
+
+  // the line selected: its condition, or away
+  function showLine(selected) {
+    const box = $("rd-line");
+    box.replaceChildren();
+    const line = selected && !block(selected) ? OmniaFlowChart.parseLine(selected) : null;
+    box.hidden = !line;
+    if (!line) return;
+    const to = block(line.to);
+    const when = make("select", {}, ...[["", "when it ended well"], [" if failed", "only when it failed"],
+                                        [" always", "when it ended either way"]].map(([v, t]) => new Option(t, v)));
+    when.value = line.when === "failed" ? " if failed" : line.when === "always" ? " always" : "";
+    const set = (part) => {
+      to.after = parts(to).map((p) => partName(p) === line.from ? part : p).filter(Boolean).join(", ");
+      editor.selected = part ? `${line.from} -> ${line.to}${when.value}` : null;
+      changed();
+    };
+    when.onchange = () => set(line.from + when.value);
+    box.append(make("strong", {textContent: `${line.from} → ${line.to}`}), " ",
+      make("label", {}, `${line.to} starts after ${line.from} `, when), " ",
+      make("button", {type: "button", className: "danger", textContent: "Remove the line", onclick: () => set("")}));
+  }
+  function removeBlock(name) {
+    for (const b of recipe.blocks) b.after = parts(b).filter((p) => partName(p) !== name).join(", ");
+    recipe.blocks = recipe.blocks.filter((b) => b.name !== name);
+    recipe.steps = recipe.steps.filter((s) => s.block !== name);
+    delete recipe.layout[name];
+    editor.selected = null;
+    changed();
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Delete" || document.querySelector("dialog[open]") || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
+    const selected = editor.selected;
+    if (!selected) return;
+    if (block(selected)) { if (confirm(`Remove the block ${selected}?`)) removeBlock(selected); return; }
+    const line = OmniaFlowChart.parseLine(selected), to = line && block(line.to);
+    if (to) { to.after = parts(to).filter((p) => partName(p) !== line.from).join(", "); editor.selected = null; changed(); }
+  });
+
+  // --- the ingredients: its repositories and machines ------------------------
+  function ingredients() {
+    const box = $("rd-ingredients");
+    box.replaceChildren(make("strong", {textContent: "Repositories"}));
+    if (!recipe.sources.length) box.append(make("span", {className: "muted", textContent: "drag one here from the toolbox"}));
+    for (const s of recipe.sources) {
+      const chip = make("span", {className: "rd-chip", title: "Click to change its line or folder"},
+        `${s.repository} ${s.line || "?"}` + (s.folder && s.folder !== s.repository ? ` → ${s.folder}` : ""));
+      chip.onclick = () => openSource(s);
+      box.append(chip);
+    }
+    box.append(make("strong", {textContent: "Machines", style: "margin-left: 14px"}));
+    if (!recipe.machines.length) box.append(make("span", {className: "muted", textContent: "drag one here from the toolbox"}));
+    for (const m of recipe.machines) {
+      const label = (choices["machines.machine"] || []).find(([v]) => v === m);
+      box.append(make("span", {className: "rd-chip"}, label ? label[1] : m,
+        make("button", {type: "button", textContent: "×", title: "Take it away", onclick: () => {
+          recipe.machines = recipe.machines.filter((x) => x !== m); changed(); }})));
+    }
+  }
+  for (const target of [$("rd-ingredients")]) {
+    target.addEventListener("dragover", (event) => event.preventDefault());
+    target.addEventListener("drop", (event) => { event.preventDefault(); dropped(event, null); });
+  }
+  function addSource(name) {
+    if (recipe.sources.some((s) => s.repository === name)) return;
+    const line = recipe.sources.length ? recipe.sources[0].line : "";
+    const s = {repository: name, line, folder: name};
+    recipe.sources.push(s);
+    changed();
+    if (!line) openSource(s);
+  }
+  function openSource(s) {
+    const dialog = $("rd-source-dialog");
+    dialog.querySelector("h2").textContent = `Repository ${s.repository}`;
+    $("rd-source-line").value = s.line || ""; $("rd-source-folder").value = s.folder || "";
+    dialog.querySelector("[data-open]").href = `${prefix}/objects/repository/${encodeURIComponent(s.repository)}`;
+    dialog.querySelector("form").onsubmit = (event) => {
+      event.preventDefault();
+      s.line = $("rd-source-line").value.trim(); s.folder = $("rd-source-folder").value.trim() || s.repository;
+      dialog.close(); changed();
+    };
+    dialog.querySelector("[data-remove]").onclick = () => {
+      recipe.sources = recipe.sources.filter((x) => x !== s); dialog.close(); changed(); };
+    dialog.querySelector("[data-cancel]").onclick = () => dialog.close();
+    dialog.showModal();
+  }
+
+  // --- the toolbox -------------------------------------------------------------
+  function tool(text, note, data, open) {
+    const item = make("div", {className: "rd-tool", draggable: true, title: open ? "Drag it; double click to open it" : "Drag it onto the canvas"},
+      make("span", {}, text, note ? make("div", {className: "muted", textContent: note}) : ""));
+    item.addEventListener("dragstart", (event) => event.dataTransfer.setData("text/omnia-tool", JSON.stringify(data)));
+    if (open) item.addEventListener("dblclick", () => window.open(open, "_blank"));
+    return item;
+  }
+  function section(title, open, items, newText, newUrl) {
+    const box = make("details", {open}, make("summary", {textContent: title}));
+    if (newUrl) box.append(make("a", {className: "rd-new", href: newUrl, target: "_blank", textContent: newText}));
+    box.append(...items);
+    if (!items.length) box.append(make("div", {className: "muted", textContent: "none yet"}));
+    return box;
+  }
+  function toolbox() {
+    const t = choices.toolbox || {};
+    const others = (t.recipe || []).filter(([n]) => n !== recipe.name);
+    $("rd-tools").replaceChildren(
+      make("div", {className: "actions", style: "margin: 0 0 6px"}, make("strong", {textContent: "Toolbox"}),
+        make("button", {type: "button", textContent: "Refresh", title: "The lists again, with what was made meanwhile", onclick: refresh})),
+      section("Blocks", true, kinds.map(([v, label]) => tool(label, "", {kind: v}))),
+      section("Recipes", true, others.map(([n, label]) => tool(n, label === n ? "" : label, {recipe: n},
+        `${prefix}/design/recipe/${encodeURIComponent(n)}`)), "+ New recipe", `${prefix}/design/recipe`),
+      section("Spaces", false, (t.space || []).map(([n, label]) => tool(n, label === n ? "" : label, {space: n},
+        `${prefix}/objects/space/${encodeURIComponent(n)}?change=1`)), "+ New space", `${prefix}/objects/space?new=1`),
+      section("Repositories", false, (t.repository || []).map(([n, label]) => tool(n, label === n ? "" : label, {repository: n},
+        `${prefix}/objects/repository/${encodeURIComponent(n)}?change=1`)), "+ New repository", `${prefix}/objects/repository?new=1`),
+      section("Machines and balancers", false, (choices["machines.machine"] || []).filter(([v]) => v)
+        .map(([v, label]) => tool(label, "", {machine: v}))));
+  }
+  async function refresh() {
+    const resp = await fetch(`${prefix}/api/objects/recipe/choices`).catch(() => null);
+    if (resp && resp.ok) { choices = await resp.json(); toolbox(); ingredients(); }
+  }
+
+  // what is dropped: on a block (a recipe into a pull, a space into a copy) or on the canvas
+  canvas.addEventListener("dragover", (event) => { event.preventDefault(); canvas.classList.add("over"); });
+  canvas.addEventListener("dragleave", () => canvas.classList.remove("over"));
+  canvas.addEventListener("drop", (event) => {
+    event.preventDefault(); canvas.classList.remove("over");
+    dropped(event, editor.point(event));
+  });
+  function dropped(event, at) {
+    let data;
+    try { data = JSON.parse(event.dataTransfer.getData("text/omnia-tool")); } catch (e) { return; }
+    const on = at ? block(editor.blockAt(event)) : null;
+    if (data.repository) return addSource(data.repository);
+    if (data.machine) { if (!recipe.machines.includes(data.machine)) recipe.machines.push(data.machine); return changed(); }
+    if (!at) return;
+    pin();
+    if (data.recipe && on && on.kind === "pull") {
+      if (!pulled(on).includes(data.recipe)) on.detail = [...pulled(on), data.recipe].join(", ");
+      return changed();
+    }
+    if (data.space && on && on.kind === "copy") { on.detail = `{space:${data.space}}/`; changed(); return openBlock(on.name); }
+    const b = data.recipe ? {name: unique(data.recipe), kind: "recipe", detail: data.recipe}
+      : data.space ? {name: unique("copy"), kind: "copy", detail: `{space:${data.space}}/`}
+      : {name: unique(data.kind), kind: data.kind, detail: data.kind === "check" ? "" : data.kind === "approve" ? "24h Go on?" : ""};
+    b.after = ""; b.stages = ""; b.files = "";
+    recipe.blocks.push(b);
+    place(b.name, at);
+    editor.selected = b.name;
+    changed();
+    if (!["merge", "push", "tag", "recipe"].includes(b.kind)) openBlock(b.name);
+  }
+
+  // --- a block's form ------------------------------------------------------------
+  function field(grid, label, input, help) {
+    input.id = input.id || "rd-f-" + label.replace(/\W+/g, "-").toLowerCase();
+    grid.append(make("label", {htmlFor: input.id, textContent: label}),
+                make("div", {}, input, help ? make("span", {className: "muted", textContent: " " + help}) : ""));
+    return input;
+  }
+  const text = (value, props) => make("input", {type: "text", value: value || "", className: "mono", ...(props || {})});
+  function select(options, value) {
+    const e = make("select", {}, ...options.map(([v, t]) => new Option(t, v)));
+    if (value && !options.some(([v]) => v === value)) e.append(new Option(value, value));
+    e.value = value || (options[0] || [""])[0];
+    return e;
+  }
+  function stepRow(body, s) {
+    const cell = (key, props) => {
+      const input = make("input", {className: "mono", ...props});
+      input.value = s[key] ?? props.value ?? "";
+      input.dataset.s = key;
+      return make("td", {}, input);
+    };
+    const desktop = make("input", {type: "checkbox", checked: !!s.desktop}); desktop.dataset.s = "desktop";
+    const tr = make("tr", {}, cell("label", {type: "text"}), cell("script", {type: "text", placeholder: "{cmd}"}),
+      cell("args", {type: "text"}), cell("timeout", {type: "number", value: 3600, style: "width: 7em"}), make("td", {}, desktop),
+      make("td", {}, make("button", {type: "button", textContent: "↑", title: "Before the one above",
+        onclick: () => { if (tr.previousElementSibling) tr.parentNode.insertBefore(tr, tr.previousElementSibling); }}),
+        make("button", {type: "button", textContent: "Remove", onclick: () => tr.remove()})));
+    body.append(tr);
+  }
+  function openBlock(name) {
+    const b = block(name);
+    if (!b) return;
+    const dialog = $("rd-block-dialog"), grid = dialog.querySelector("[data-fields]");
+    const error = dialog.querySelector("[data-error]");
+    error.hidden = true;
+    dialog.querySelector("h2").textContent = `${kindLabel[b.kind] || b.kind}: ${b.name}`;
+    grid.replaceChildren();
+    const nameInput = field(grid, "Name", text(b.name, {required: true}), "letters, digits and . _ -");
+    const stageBoxes = STAGES.map((s) => make("input", {type: "checkbox", checked: !b.stages || b.stages.split(",").map((x) => x.trim()).includes(s)}));
+    const stageWrap = make("span", {}, ...STAGES.map((s, i) => make("label", {style: "margin-right: 12px"}, stageBoxes[i], " " + s)));
+    grid.append(make("label", {textContent: "Runs in"}), stageWrap);
+    let files = null, read = () => b.detail;
+    const runs = recipe.blocks.filter((x) => x.kind === "run" && x.name !== b.name).map((x) => [x.name, x.name]);
+    const recipes = ((choices.toolbox || {}).recipe || []).filter(([n]) => n !== recipe.name).map(([n]) => [n, n]);
+    if (b.kind === "run" || b.kind === "copy") {
+      files = field(grid, "Files", text(b.files, {placeholder: "*.exe"}), b.kind === "run" ? "what it makes" : "which of them");
+    }
+    if (b.kind === "recipe") {
+      const one = field(grid, "Recipe", select([["", "choose…"], ...recipes], b.detail));
+      read = () => one.value;
+    } else if (b.kind === "pull") {
+      const chosen = new Set(pulled(b));
+      const boxes = recipes.map(([n]) => [n, make("input", {type: "checkbox", checked: chosen.has(n)})]);
+      grid.append(make("label", {textContent: "Recipes"}),
+        make("div", {}, ...boxes.map(([n, box]) => make("label", {style: "display: block"}, box, " " + n))));
+      read = () => boxes.filter(([, box]) => box.checked).map(([n]) => n).join(", ");
+    } else if (b.kind === "check") {
+      const [which, ...rest] = (b.detail || "").split(/\s+/);
+      const one = field(grid, "Checks the run block", select([["", "choose…"], ...runs], which));
+      const rule = field(grid, "Passes when", text(rest.join(" ") || "failures <= 0"), "failures <= 0, passed >= 95%");
+      read = () => `${one.value} ${rule.value.trim()}`.trim();
+    } else if (b.kind === "approve") {
+      const [first, ...rest] = (b.detail || "").split(" ");
+      const timed = /^\d+[mhd]$/.test(first);
+      const within = field(grid, "Waits at most", text(timed ? first : "24h", {style: "width: 6em"}), "m, h or d");
+      const question = field(grid, "Question", text(timed ? rest.join(" ") : b.detail, {style: "width: 30em"}));
+      read = () => `${within.value.trim()} ${question.value.trim()}`.trim();
+    } else if (b.kind === "copy") {
+      const m = /^\{space:([^}]+)\}(\/.*)?$/.exec(b.detail || "");
+      const spaces = ((choices.toolbox || {}).space || []).map(([n]) => [n, "space " + n]);
+      const where = field(grid, "To", select([...spaces, ["", "a folder of this machine"]], m ? m[1] : ""));
+      const folder = field(grid, "Folder", text(m ? (m[2] || "/").replace(/^\//, "") : b.detail, {style: "width: 24em"}),
+        "in the space; or the full path of a folder of this machine");
+      read = () => where.value ? `{space:${where.value}}/${folder.value.trim().replace(/^\//, "")}` : folder.value.trim();
+    }
+    const stepsBox = dialog.querySelector("[data-steps]"), body = $("rd-steps").querySelector("tbody");
+    stepsBox.hidden = b.kind !== "run";
+    body.replaceChildren();
+    if (b.kind === "run") {
+      for (const s of recipe.steps.filter((s) => s.block === b.name)) stepRow(body, s);
+      dialog.querySelector("[data-add-step]").onclick = () => stepRow(body, {});
+    }
+    const open = dialog.querySelector("[data-open]");
+    open.hidden = b.kind !== "recipe" || !b.detail;
+    if (!open.hidden) open.href = `${prefix}/design/recipe/${encodeURIComponent(b.detail)}`;
+    dialog.querySelector("[data-cancel]").onclick = () => dialog.close();
+    dialog.querySelector("[data-remove]").onclick = () => { dialog.close(); removeBlock(b.name); };
+    dialog.querySelector("form").onsubmit = (event) => {
+      event.preventDefault();
+      const now = nameInput.value.trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(now)) { error.textContent = "The name is letters, digits and . _ -"; error.hidden = false; return; }
+      if (now !== b.name && block(now)) { error.textContent = `There is a block ${now} already`; error.hidden = false; return; }
+      const stages = STAGES.filter((s, i) => stageBoxes[i].checked);
+      if (!stages.length) { error.textContent = "It runs in one stage at least"; error.hidden = false; return; }
+      const old = b.name;
+      b.detail = read(); b.stages = stages.length === STAGES.length ? "" : stages.join(", ");
+      if (files) b.files = files.value.trim();
+      if (b.kind === "run") {
+        const steps = [...body.rows].map((tr) => {
+          const s = {block: now};
+          for (const input of tr.querySelectorAll("[data-s]")) {
+            const k = input.dataset.s;
+            s[k] = input.type === "checkbox" ? input.checked : k === "timeout" ? Number(input.value) || 3600 : input.value.trim();
+          }
+          return s;
+        }).filter((s) => s.script || s.args || s.label);
+        // its steps where they were in the list
+        const at = recipe.steps.findIndex((s) => s.block === old);
+        recipe.steps = recipe.steps.filter((s) => s.block !== old);
+        recipe.steps.splice(at < 0 ? recipe.steps.length : at, 0, ...steps);
+      }
+      if (now !== old) {
+        // the lines, the steps, the checks and the place follow the new name
+        for (const x of recipe.blocks) {
+          x.after = parts(x).map((p) => partName(p) === old ? now + p.slice(old.length) : p).join(", ");
+          if (x.kind === "check" && partName(x.detail || "") === old) x.detail = now + x.detail.slice(old.length);
+        }
+        for (const s of recipe.steps) if (s.block === old) s.block = now;
+        if (recipe.layout[old]) { recipe.layout[now] = recipe.layout[old]; delete recipe.layout[old]; }
+        b.name = now;
+        editor.selected = now;
+      }
+      dialog.close();
+      changed();
+    };
+    dialog.showModal();
+  }
+
+  // --- the recipe's own fields ----------------------------------------------------
+  $("rd-settings").onclick = () => {
+    const dialog = $("rd-recipe-dialog");
+    $("rd-name").value = recipe.name; $("rd-label").value = recipe.label; $("rd-product").value = recipe.product;
+    $("rd-python").value = recipe.python; $("rd-requirements").value = recipe.requirements;
+    $("rd-tools-list").value = recipe.tools; $("rd-env").value = recipe.env; $("rd-first").value = recipe.first_number;
+    dialog.querySelector("form").onsubmit = (event) => {
+      event.preventDefault();
+      Object.assign(recipe, {name: $("rd-name").value.trim(), label: $("rd-label").value.trim(), product: $("rd-product").value.trim(),
+        python: $("rd-python").value.trim(), requirements: $("rd-requirements").value, tools: $("rd-tools-list").value,
+        env: $("rd-env").value, first_number: Number($("rd-first").value) || 1});
+      $("rd-title").textContent = recipe.name || "New recipe";
+      dialog.close(); changed();
+    };
+    dialog.querySelector("[data-cancel]").onclick = () => dialog.close();
+    dialog.showModal();
+  };
+
+  // --- Save and Check -----------------------------------------------------------
+  function failed(text) { $("rd-error").textContent = text || ""; $("rd-error").hidden = !text; }
+  $("rd-save").onclick = async () => {
+    if (!recipe.name || !recipe.product) { $("rd-settings").click(); return failed("A name and a product are needed: Recipe…"); }
+    pin();
+    const data = {label: recipe.label, product: recipe.product, python: recipe.python, requirements: recipe.requirements,
+      tools: recipe.tools, env: recipe.env, first_number: recipe.first_number, sources: recipe.sources,
+      machines: recipe.machines.map((m) => ({machine: m})), blocks: recipe.blocks, steps: recipe.steps, layout: recipe.layout};
+    $("rd-save").disabled = true;
+    const done = await omniaPost(`${prefix}/api/objects/recipe/save`, {original, name: recipe.name, data});
+    $("rd-save").disabled = false;
+    if (done.error) return failed(done.error);
+    failed("");
+    dirty = false;
+    if (recipe.name !== original) { location.href = `${prefix}/design/recipe/${encodeURIComponent(recipe.name)}`; return; }
+    $("rd-state").textContent = "saved"; $("rd-state").className = "muted";
+  };
+  $("rd-check").onclick = async () => {
+    const box = $("rd-lines");
+    if (!original) return failed("Save it first: Check reads the recipe saved");
+    if (dirty) return failed("Save it first: Check reads the recipe saved");
+    failed("");
+    box.hidden = false; box.textContent = "Checking…";
+    const done = await omniaPost(`${prefix}/api/objects/recipe/${encodeURIComponent(original)}/run/simulate`,
+                                 {values: {stage: $("rd-stage").value}});
+    if (done.error) { box.textContent = done.error; box.className = "panel error"; return; }
+    box.className = "panel";
+    const marks = {ok: "✓", warn: "⚠", stop: "✗", later: "…"};
+    box.replaceChildren(make("strong", {textContent: `Check, ${$("rd-stage").value}: ` + (done.possible ? "it can run" : "it would not run")}),
+      ...done.lines.map(({level, text}) => make("div", {className: level === "stop" ? "error" : level === "ok" ? "" : "muted",
+        textContent: `${marks[level] || ""} ${text}`, style: "white-space: pre-wrap"})));
+  };
+
+  toolbox();
+  redraw();
+})();
+</script>
+{% endblock %}

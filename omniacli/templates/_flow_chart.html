@@ -15,8 +15,13 @@
    table of blocks): a click selects a block or a line, a drag from a block
    to another joins them. opts: read() -> {blocks, links}, the model now;
    join(from, to), a drag ended on another block; shown(selected, model,
-   problem), after each drawing (problem: why it is not drawn). It returns
-   {redraw(), select(block or line), selected}. #}
+   problem), after each drawing (problem: why it is not drawn); with
+   move(block, x, y) a block is moved by dragging it and joined from the dot
+   on its right side; open(block), two clicks on it; size {width,
+   height}, the least the drawing takes. It returns {redraw(), select(block
+   or line), selected, point(event) (where it is in the drawing), blockAt(event)}.
+   flow.layout {block: [x, y]}: where blocks are drawn, the others in their
+   columns. #}
 <style>
 .flow-chart { overflow-x: auto; margin: 6px 0 2px; }
 .flow-chart svg { display: block; font: 12px var(--font, sans-serif); }
@@ -40,6 +45,8 @@
 .flow-chart .selected .fc-box, .flow-chart .fc-line.selected { stroke: var(--accent); stroke-width: 3; }
 .flow-chart .fc-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; }
 .flow-chart .fc-drag { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 4 3; }
+.flow-chart .fc-port { fill: var(--panel); stroke: var(--accent); stroke-width: 2; cursor: crosshair; }
+.flow-chart.moving .fc-block { cursor: move; }
 @keyframes fc-run { to { stroke-dashoffset: -16; } }
 </style>
 <script>
@@ -131,11 +138,24 @@ window.OmniaFlowChart = window.OmniaFlowChart || (function () {
     columns.forEach((column, c) => column.forEach((block) => { col[block] = c; }));
     const lines = (flow.links || []).map(parseLine).filter((l) => l && l.from in col && l.to in col);
     // a line that skips a column runs in a lane under the blocks, one lane each
-    const long = lines.filter((l) => col[l.to] - col[l.from] > 1);
+    const placed = flow.layout || {};
+    const free = Object.keys(placed).length > 0;
+    // drawn where they were put: no lanes for the lines
+    const long = free ? [] : lines.filter((l) => col[l.to] - col[l.from] > 1);
     const LANE = 14;
-    const width = PAD * 2 + columns.length * W + (columns.length - 1) * GAP_X;
-    const boxes = PAD + rows * H + (rows - 1) * GAP_Y;
-    const height = boxes + PAD + long.length * LANE + (long.length ? 6 : 0);
+    const at = {};
+    columns.forEach((column, c) => column.forEach((block, r) => {
+      // a shorter column centred against the tallest
+      const offset = (rows - column.length) * (H + GAP_Y) / 2;
+      at[block] = {x: PAD + c * (W + GAP_X), y: PAD + offset + r * (H + GAP_Y)};
+    }));
+    for (const [block, xy] of Object.entries(placed)) if (block in at) at[block] = {x: xy[0], y: xy[1]};
+    const size = (opts || {}).size || {};
+    const right = Math.max(0, ...Object.values(at).map((p) => p.x + W + PAD));
+    const bottom = Math.max(0, ...Object.values(at).map((p) => p.y + H + PAD));
+    const width = Math.max(size.width || 0, free ? right + 40 : PAD * 2 + columns.length * W + (columns.length - 1) * GAP_X);
+    const boxes = free ? bottom : PAD + rows * H + (rows - 1) * GAP_Y;
+    const height = Math.max(size.height || 0, boxes + PAD + long.length * LANE + (long.length ? 6 : 0) + (free ? 40 : 0));
     const svg = el("svg", {width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
                            "aria-label": "Flow " + (flow.name || "")});
     const defs = el("defs");
@@ -144,12 +164,6 @@ window.OmniaFlowChart = window.OmniaFlowChart || (function () {
     marker.append(el("path", {d: "M0 0L10 5L0 10z", class: "fc-head"}));
     defs.append(marker);
     svg.append(defs);
-    const at = {};
-    columns.forEach((column, c) => column.forEach((block, r) => {
-      // a shorter column centred against the tallest
-      const offset = (rows - column.length) * (H + GAP_Y) / 2;
-      at[block] = {x: PAD + c * (W + GAP_X), y: PAD + offset + r * (H + GAP_Y)};
-    }));
     for (const line of lines) {
       const a = at[line.from], b = at[line.to];
       const x1 = a.x + W, y1 = a.y + H / 2, x2 = b.x - 2, y2 = b.y + H / 2, mid = (x1 + x2) / 2;
@@ -183,7 +197,7 @@ window.OmniaFlowChart = window.OmniaFlowChart || (function () {
       const g = el("g", {class: "fc-block " + (state.status || "") + (state.asking ? " asking" : "")
                               + (edit && edit.selected === block ? " selected" : ""), "data-block": block});
       if (edit) {
-        g.addEventListener("mousedown", (event) => edit.down(block, event));
+        g.addEventListener("mousedown", (event) => edit.down(block, event, "body"));
         g.addEventListener("mouseup", (event) => edit.up(block, event));
       }
       g.append(el("rect", {x: p.x, y: p.y, width: W, height: H, rx: 6, class: "fc-box"}));
@@ -192,6 +206,12 @@ window.OmniaFlowChart = window.OmniaFlowChart || (function () {
       const label = status === "asking" ? "waiting for approval" :
         [status, state.version, time(state)].filter(Boolean).join(" ");
       if (label) g.append(el("text", {x: p.x + 10, y: p.y + 47, class: "fc-state"}, label));
+      if (edit && edit.port) {
+        const dot = el("circle", {cx: p.x + W, cy: p.y + H / 2, r: 6, class: "fc-port"});
+        dot.append(el("title", {}, "Drag to the block that comes after"));
+        dot.addEventListener("mousedown", (event) => { event.stopPropagation(); edit.down(block, event, "port"); });
+        g.append(dot);
+      }
       g.append(el("title", {}, [block, what(def), label, state.error].filter(Boolean).join("\n")));
       if (!edit && state.job && state.job !== (flow.job || "")) {
         const link = el("a", {href: "{{ prefix }}/jobs/" + state.job});
@@ -204,23 +224,50 @@ window.OmniaFlowChart = window.OmniaFlowChart || (function () {
     return {svg, at, W, H};
   }
   function editor(host, opts) {
-    let selected = null, from = null, moved = false, drawn = null;
+    // from: the block a drag started on; how: "port" joins, "body" moves (with opts.move) or joins
+    let selected = null, from = null, how = "", moved = false, drawn = null, grab = null, last = {block: null, at: 0};
+    const moves = !!opts.move;
+    host.classList.toggle("moving", moves);
     function redraw() {
       const model = opts.read(), cols = columns(model.blocks, model.links);
       if (selected && !(selected in model.blocks) && !model.links.includes(selected)) selected = null;
       if (!cols) { opts.shown(selected, model, "The lines make a loop: remove one."); return; }
-      drawn = draw(host, {columns: cols, blocks: model.blocks, links: model.links}, {},
-        {edit: {selected, down, up, line: (text) => select(text)}});
+      drawn = draw(host, {columns: cols, blocks: model.blocks, links: model.links, layout: model.layout}, {},
+        {edit: {selected, down, up, line: (text) => select(text), port: moves},
+         size: opts.size});
       opts.shown(selected, model, "");
     }
     function select(what) { selected = what; redraw(); }
-    function down(block, event) { event.preventDefault(); from = block; moved = false; }
+    function point(event) {
+      const svg = host.querySelector("svg");
+      if (!svg) return {x: 0, y: 0};
+      const box = svg.getBoundingClientRect();
+      return {x: Math.round(event.clientX - box.left), y: Math.round(event.clientY - box.top)};
+    }
+    function down(block, event, part) {
+      event.preventDefault();
+      from = block; moved = false;
+      how = moves && part === "body" ? "move" : "join";
+      if (how === "move") {
+        const p = point(event), a = drawn.at[block];
+        grab = {dx: p.x - a.x, dy: p.y - a.y};
+      }
+    }
     function up(block) {
-      const start = from;
-      from = null;
+      const start = from, was = how;
+      from = null; how = "";
       clearLine();
       if (start === null) return;
-      if (block === start) { if (!moved) select(block); return; }
+      if (block === start) {
+        if (moved) return;
+        // a click redraws it: the browser's dblclick would land on a box gone, so two clicks are counted here
+        const now = Date.now(), twice = last.block === block && now - last.at < 450;
+        last = {block: twice ? null : block, at: now};
+        select(block);
+        if (twice && opts.open) opts.open(block);
+        return;
+      }
+      if (was === "move") return;
       const model = opts.read();
       if (!model.links.some((l) => { const p = parseLine(l); return p && p.from === start && p.to === block; })) {
         selected = `${start} -> ${block}`;
@@ -231,14 +278,22 @@ window.OmniaFlowChart = window.OmniaFlowChart || (function () {
     host.addEventListener("mousemove", (event) => {
       if (from === null || !drawn || !drawn.svg) return;
       moved = true;
-      const box = drawn.svg.getBoundingClientRect(), a = drawn.at[from];
+      const p = point(event);
+      if (how === "move") {
+        opts.move(from, Math.max(0, p.x - grab.dx), Math.max(0, p.y - grab.dy));
+        redraw();
+        return;
+      }
+      const a = drawn.at[from];
       let line = drawn.svg.querySelector(".fc-drag");
       if (!line) { line = el("line", {class: "fc-drag"}); drawn.svg.append(line); }
       line.setAttribute("x1", a.x + W); line.setAttribute("y1", a.y + H / 2);
-      line.setAttribute("x2", event.clientX - box.left); line.setAttribute("y2", event.clientY - box.top);
+      line.setAttribute("x2", p.x); line.setAttribute("y2", p.y);
     });
-    window.addEventListener("mouseup", () => { if (from !== null) { from = null; clearLine(); } });
-    return {redraw, select, get selected() { return selected; }, set selected(v) { selected = v; }};
+    window.addEventListener("mouseup", () => { if (from !== null) { from = null; how = ""; clearLine(); } });
+    const blockAt = (event) => (event.target.closest && event.target.closest(".fc-block") || {dataset: {}}).dataset.block || null;
+    return {redraw, select, point, blockAt, get selected() { return selected; }, set selected(v) { selected = v; },
+            get at() { return drawn ? drawn.at : {}; }};
   }
   return {draw, parseLine, columns, left, clock, editor};
 })();

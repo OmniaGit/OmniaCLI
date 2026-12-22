@@ -80,11 +80,6 @@ class Table:
     label: str
     columns: tuple
     help: str = ""
-    # its rows are blocks, drawn above it and joined with the mouse
-    # (OmniaFlowChart.editor): {"name": the column of a block's name, "after":
-    # the column of those it comes after ("a, b if failed, c always"),
-    # "what": the columns that say what it does}; empty: a table only
-    drawn: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -245,6 +240,10 @@ class ObjectType(ABC):
     # with open(name, data) and remove(name) -> {error}; choices(ctx) is what
     # it is drawn with, form_data(ctx, obj) the object as it shows it
     form_template: str = ""
+    # a page of its own where its objects are made and changed by drawing
+    # them (/design/<type>/<name>), in place of the form; choices(ctx) gives
+    # it what it offers
+    design_template: str = ""
 
     @abstractmethod
     def fields(self) -> list:

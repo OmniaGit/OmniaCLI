@@ -55,7 +55,8 @@
 <div class="panel">{% for user in users %}<div>{{ user }}</div>{% else %}<span class="muted">Nothing uses it.</span>{% endfor %}</div>
 {% if page %}<div class="actions"><a class="button" href="{{ prefix }}{{ page }}">Its page</a></div>{% endif %}
 {% if is_admin and own %}<div class="actions">
-  <button type="button" id="object-change">Change…</button>
+  {% if kind.design_template %}<a class="button" id="object-change" href="{{ prefix }}/design/{{ kind.name }}/{{ record.name | urlencode }}">Change…</a>
+  {% else %}<button type="button" id="object-change">Change…</button>{% endif %}
   <button type="button" class="danger" id="object-delete" {% if users %}disabled title="It is in use: it is not deleted"{% endif %}>Delete</button>
 </div>{% endif %}
 
@@ -142,7 +143,8 @@
     location.href = {{ (prefix ~ "/jobs/") | tojson }} + done.job;
   });
   for (const button of document.querySelectorAll("[data-object-action]")) button.addEventListener("click", () => open(button));
-  document.getElementById("object-change")?.addEventListener("click", () =>
+  // a type drawn on a page of its own: Change… is a link to it
+  document.querySelector("button#object-change")?.addEventListener("click", () =>
     omniaObjectForm.open({{ record.name | tojson }}, {{ data | tojson }}));
   document.getElementById("object-delete")?.addEventListener("click", async () => {
     if (!confirm({{ ("Delete " ~ record.name ~ "? " ~ delete_note) | tojson }})) return;

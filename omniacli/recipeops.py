@@ -140,6 +140,8 @@ class Recipe:
     graph: "flows.Flow | None" = None
     # of what it is made of, for the history: whether it changed since a build
     fingerprint: str = ""
+    # {block: (x, y)}: where its designer draws it; not what it is made of
+    layout: dict = field(default_factory=dict)
 
     def block(self, name: str) -> Block:
         return next(b for b in self.blocks if b.name == name)
@@ -731,7 +733,7 @@ class Recipes:
         """The drawing (_flow_chart.html)."""
         suffix = {"failed": " if failed", "always": " always"}
         graph = recipe.graph
-        return {"name": recipe.name, "columns": graph.columns(),
+        return {"name": recipe.name, "columns": graph.columns(), "layout": dict(recipe.layout),
                 "blocks": {b.name: {"said": b.said()} for b in recipe.blocks},
                 "links": [f"{a} -> {b}{suffix.get(graph.when.get((a, b)), '')}" for a, b in graph.links]}
 

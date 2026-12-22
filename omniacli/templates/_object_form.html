@@ -2,14 +2,7 @@
 {# The dialog that makes or changes an object, for any type: its fields and
    its tables (objects/routes._form), drawn here. The page sets kind and form,
    includes this once and calls omniaObjectForm.open(name, data): no name, a
-   new object. A table whose rows are blocks (drawn) is drawn above its rows
-   with OmniaFlowChart.editor: a button adds a block of each kind, a drag
-   from a block to another fills the second's "after", a click on a line
-   changes its condition or takes it away; the rows stay what is saved. -#}
-{% include "_flow_chart.html" %}
-<style>
-#object-form tr.drawn-selected td { background: var(--accent-soft, rgba(80, 140, 255, .15)); }
-</style>
+   new object. -#}
 <dialog id="object-form" style="min-width: min(920px, 92vw)">
   <form>
     <h2 style="margin-bottom: 8px"></h2>
@@ -83,125 +76,18 @@ const omniaObjectForm = (function () {
   }
   function table(f, rows) {
     const body = make("tbody", {});
-    let redraw = () => {};
     const add = (row) => {
       const tr = make("tr", {}, ...f.columns.map((c) => make("td", {}, input(c, (row || {})[c.key]))),
-        make("td", {}, make("button", {type: "button", textContent: "Remove", onclick: () => { tr.remove(); redraw(); }})));
+        make("td", {}, make("button", {type: "button", textContent: "Remove", onclick: () => tr.remove()})));
       body.append(tr);
-      return tr;
     };
     const head = make("tr", {}, ...f.columns.map((c) => make("th", {textContent: c.label})), make("th", {}));
-    const box = make("div", {}, make("h3", {textContent: f.label}), make("p", {className: "muted", textContent: f.help}));
-    (rows || []).forEach(add);
-    if (f.drawn && f.drawn.name) redraw = drawing(f, body, box, add);
-    box.append(make("div", {className: "scroll"}, make("table", {}, make("thead", {}, head), body)),
-      make("button", {type: "button", textContent: "Add a row", onclick: () => { add(); redraw(); }}));
+    const box = make("div", {}, make("h3", {textContent: f.label}), make("p", {className: "muted", textContent: f.help}),
+      make("div", {className: "scroll"}, make("table", {}, make("thead", {}, head), body)),
+      make("button", {type: "button", textContent: "Add a row", onclick: () => add()}));
     box.dataset.table = f.key;
+    (rows || []).forEach(add);
     tables.append(box);
-    redraw();
-  }
-  // the rows of a table as blocks, drawn and joined with the mouse
-  function drawing(f, body, box, add) {
-    const d = f.drawn, what = d.what || [];
-    const cell = (tr, key) => tr.querySelector(`[data-key="${key}"]`);
-    const nameOf = (tr) => value(cell(tr, d.name));
-    const rowOf = (name) => [...body.rows].find((tr) => nameOf(tr) === name);
-    const parts = (tr) => value(cell(tr, d.after)).split(",").map((p) => p.trim()).filter(Boolean);
-    const setParts = (tr, list) => { cell(tr, d.after).value = list.join(", "); };
-    const partName = (part) => part.split(/\s+/)[0];
-    const columnOf = (key) => f.columns.find((c) => c.key === key) || {choices: []};
-    // what a block does, in the words of its select and its other columns
-    const said = (tr) => what.map((key) => {
-      const v = value(cell(tr, key)), choice = (columnOf(key).choices || []).find(([c]) => c === v);
-      return choice ? choice[1] : v;
-    }).filter(Boolean).join(": ");
-    function read() {
-      const blocks = {}, links = [];
-      for (const tr of body.rows) if (nameOf(tr)) blocks[nameOf(tr)] = {said: said(tr)};
-      for (const tr of body.rows) {
-        for (const part of parts(tr)) {
-          const m = /^(\S+)(?:\s+(if failed|always))?$/.exec(part);
-          if (m && nameOf(tr)) links.push(`${m[1]} -> ${nameOf(tr)}${m[2] ? " " + m[2] : ""}`);
-        }
-      }
-      return {blocks, links};
-    }
-    const chart = make("div", {}), panel = make("div", {className: "panel"});
-    const problem = make("p", {className: "error"});
-    panel.style.cssText = "padding: 8px 12px; margin: 6px 0";
-    const kind = columnOf(what[0]);
-    const buttons = make("div", {className: "actions"}, make("strong", {textContent: "Drawing"}));
-    const editor = OmniaFlowChart.editor(chart, {
-      read,
-      join(from, to) { const tr = rowOf(to); setParts(tr, [...parts(tr), from]); redraw(); },
-      shown(selected, model, why) {
-        problem.textContent = why; problem.hidden = !why;
-        for (const tr of body.rows) tr.classList.toggle("drawn-selected", !!selected && nameOf(tr) === selected);
-        show(selected);
-      },
-    });
-    function redraw() { editor.redraw(); }
-    for (const [v, label] of (kind.choices || []).filter(([c]) => c)) {
-      buttons.append(make("button", {type: "button", textContent: "+ " + label, onclick: () => {
-        const names = [...body.rows].map(nameOf);
-        let n = 1;
-        while (names.includes(`${v}${n}`)) n++;
-        const before = editor.selected && rowOf(editor.selected) ? editor.selected : "";
-        add({[d.name]: `${v}${n}`, [what[0]]: v, [d.after]: before});
-        editor.selected = `${v}${n}`;
-        redraw();
-      }}));
-    }
-    buttons.append(make("span", {className: "muted",
-      textContent: "drag from one box to another to join them; click a box or a line to change it; a new box comes after the one selected"}));
-    function show(selected) {
-      panel.replaceChildren();
-      panel.hidden = !selected;
-      if (!selected) return;
-      const actions = make("div", {className: "actions"});
-      actions.style.margin = "6px 0 0";
-      const line = OmniaFlowChart.parseLine(selected);
-      if (line && !rowOf(selected)) {
-        const tr = rowOf(line.to);
-        const when = make("select", {}, ...[["", "when it ended well"], [" if failed", "only when it failed"],
-                                             [" always", "when it ended either way"]].map(([v, t]) => new Option(t, v)));
-        when.value = line.when === "failed" ? " if failed" : line.when === "always" ? " always" : "";
-        const change = (part) => {
-          setParts(tr, parts(tr).map((p) => partName(p) === line.from ? part : p).filter(Boolean));
-          editor.selected = part ? `${line.from} -> ${line.to}${when.value}` : null;
-          redraw();
-        };
-        when.onchange = () => change(line.from + when.value);
-        actions.append(make("button", {type: "button", className: "danger", textContent: "Remove the line", onclick: () => change("")}));
-        panel.append(make("strong", {textContent: `Line ${line.from} → ${line.to}`}), make("br", {}),
-          make("label", {}, `${line.to} starts after ${line.from} `, when), actions);
-        return;
-      }
-      const tr = rowOf(selected);
-      actions.append(make("button", {type: "button", className: "danger", textContent: "Remove the block", onclick: () => {
-        for (const other of body.rows) setParts(other, parts(other).filter((p) => partName(p) !== selected));
-        tr.remove();
-        editor.selected = null;
-        redraw();
-      }}));
-      panel.append(make("strong", {textContent: `Block ${selected}`}),
-        make("span", {className: "muted", textContent: " · its row is marked in the table below: change it there"}), actions);
-    }
-    // a block renamed in its row: the lines to it follow
-    let before = null;
-    body.addEventListener("focusin", (event) => { if (event.target.dataset.key === d.name) before = event.target.value.trim(); });
-    body.addEventListener("change", (event) => {
-      const now = event.target.dataset.key === d.name ? event.target.value.trim() : null;
-      if (before && now && now !== before) {
-        for (const tr of body.rows) setParts(tr, parts(tr).map((p) => partName(p) === before ? now + p.slice(before.length) : p));
-        if (editor.selected === before) editor.selected = now;
-        before = now;
-      }
-      redraw();
-    });
-    body.addEventListener("input", redraw);
-    box.append(buttons, chart, problem, panel);
-    return redraw;
   }
   dialog.querySelector("[data-cancel]").addEventListener("click", () => dialog.close());
   dialog.querySelector("form").addEventListener("submit", async (event) => {

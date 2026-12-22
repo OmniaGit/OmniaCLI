@@ -179,9 +179,6 @@ async def test_the_three_stages_of_one_recipe(client, fake_vbox, tmp_path, monke
     assert taken[0]["version"] == version and taken[0]["commits"] == {"api": dev}
     # the pages: the drawing, the runs, the run's own page
     page = (await client.get("/objects/recipe/app", headers=auth())).text
-    # its blocks are drawn in its form, joined with the mouse
-    assert '"drawn": {"after": "after", "name": "name", "what": ["kind", "detail"]}' in page
-    assert "OmniaFlowChart.editor" in page
     assert "Times" in page and "Forecast" in page and "Compile" in page and "A run takes" in page
     assert blocks["build"].get("expected") is None and "expected" in ran["result"]["blocks"]["build"]
     assert 'id="object-chart"' in page and version2 in page and f"dev_App_{version}.exe" in page
@@ -598,3 +595,31 @@ async def test_a_recipe_made_meanwhile_by_another_run_is_taken(client, fake_vbox
     assert [e["status"] for e in buildhistory.load(client.settings.builds_dir, "lib")] == ["success"]
     said = ["\n".join(r["lines"]) for r in ran]
     assert sum("made meanwhile by another run" in t for t in said) == 1, said
+
+
+async def test_a_recipe_is_drawn_on_its_designer(client, fake_vbox, tmp_path, monkeypatch):
+    """Its designer page, its toolbox, and where its blocks are drawn: kept,
+    and not a change of what it is made of."""
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    await save(client, "recipe", "lib", **LIB)
+    page = (await client.get("/design/recipe/app", headers=auth())).text
+    assert 'id="rd-canvas"' in page and "OmniaFlowChart.editor" in page and '"toolbox"' in page
+    assert (await client.get("/design/recipe", headers=auth())).status_code == 200
+    assert (await client.get("/design/recipe/app", headers=auth("dev"))).status_code == 403
+    assert (await client.get("/design/repository", headers=auth())).status_code == 404
+    found = (await client.get("/api/objects/recipe/choices", headers=auth())).json()
+    assert ["lib", ""] in [list(x) for x in found["toolbox"]["recipe"]] or ["lib", "lib"] in found["toolbox"]["recipe"]
+    assert any(x[0] == "api" for x in found["toolbox"]["repository"])
+    # Change… and New… open it
+    assert 'href="/design/recipe/app"' in (await client.get("/objects/recipe/app", headers=auth())).text
+    assert 'href="/design/recipe"' in (await client.get("/objects/recipe", headers=auth())).text
+    kind = RecipeType()
+    before = kind.parse("app", data())
+    moved = kind.parse("app", data(layout={"merge": [40, 60], "gone": [1, 1], "tests": "x"}))
+    assert moved.layout == {"merge": (40, 60)} and moved.fingerprint == before.fingerprint
+    assert kind.to_dict(moved)["layout"] == {"merge": [40, 60]}
+    resp = await client.post("/api/objects/recipe/save", headers=head(client), json={
+        "original": "app", "name": "app", "data": data(layout={"merge": [40, 60]})})
+    assert resp.status_code == 200, resp.text
+    page = (await client.get("/objects/recipe/app", headers=auth())).text
+    assert '"layout": {"merge": [40, 60]}' in page

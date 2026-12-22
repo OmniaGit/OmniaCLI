@@ -1525,6 +1525,18 @@ space. *After* says which blocks it waits for (`build`,
 `tests if failed`, `tests always`); a block may be of some stages only, and is
 passed in the others.
 
+A recipe is made and changed in its **designer** (*New…* and *Change…* open
+it): its blocks on a canvas and a toolbox on the right. What is dragged from
+the toolbox becomes a block (a kind, another recipe, a copy to a space) or an
+ingredient (a repository, a machine); a recipe dropped on a block that uses
+several adds itself to it. A block is moved by dragging it and joined from the
+dot on its right side to the block that comes after; a click on a line
+changes when that block starts, two clicks on a block open its form (a run
+block with its steps), and Delete removes what is selected. Where the blocks
+are drawn is kept in the recipe (`layout`) and is not a change of what it is
+made of. Nothing is written before **Save**, which refuses what the recipe's
+form refuses.
+
 - A recipe names no path of one computer, so that it is the same on every
   OmniaCLI and in the product's repository; one with a path is not saved:
 

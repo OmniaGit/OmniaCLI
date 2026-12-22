@@ -33,8 +33,7 @@ def _form(kind, known: dict | None = None) -> list[dict]:
                 "placeholder": f.placeholder, "help": f.help, "default": f.default, "shown_with": f.shown_with,
                 "buttons": [{"label": b.label, "id": b.route} for b in f.buttons],
                 "choices": [list(c) for c in known.get(where + f.key, f.choices)]}
-    return [{"key": f.key, "label": f.label, "help": f.help, "drawn": f.drawn,
-             "columns": [one(c, f"{f.key}.") for c in f.columns]}
+    return [{"key": f.key, "label": f.label, "help": f.help, "columns": [one(c, f"{f.key}.") for c in f.columns]}
             if isinstance(f, Table) else one(f) for f in kind.fields()]
 
 
@@ -121,6 +120,33 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
 
     def config_text(record) -> str:
         return " ".join(str(x) for x in (record.name, record.label, record.data))
+
+    async def design_page(request: Request, kind, name: str, me):
+        if not kind.design_template:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"A {kind.label.lower()} is not drawn")
+        record = record_of(kind, name, me) if name else None
+        return templates.TemplateResponse(request, kind.design_template, {
+            "kind": kind, "name": name, "data": form_data(record) if record else {},
+            "form": _form(kind, await choices_of(kind, me)), "choices": await choices_of(kind, me)})
+
+    async def choices_of(kind, me) -> dict:
+        known = kind.choices(engine.context(kind, me))
+        return await known if inspect.isawaitable(known) else known
+
+    @app.get("/design/{type}")
+    async def design_new(request: Request, type: str, me=Depends(admin)):
+        """A new object of a type drawn (ObjectType.design_template)."""
+        return await design_page(request, type_of(type), "", me)
+
+    @app.get("/design/{type}/{name}")
+    async def design_one(request: Request, type: str, name: str, me=Depends(admin)):
+        """An object of a type drawn, to change it."""
+        return await design_page(request, type_of(type), name, me)
+
+    @app.get("/api/objects/{type}/choices")
+    async def object_choices(type: str, me=Depends(admin)):
+        """What its form and its designer offer now (a list refreshed)."""
+        return await choices_of(type_of(type), me)
 
     @app.get("/objects/{type}/{name}")
     async def object_page(request: Request, type: str, name: str, me=Depends(anyone)):

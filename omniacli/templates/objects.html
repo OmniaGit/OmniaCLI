@@ -11,7 +11,8 @@
 {% if page and is_admin %}<div class="actions" style="margin-bottom: 12px"><a class="button" href="{{ prefix }}{{ page }}">{{ kind.page_label }}</a></div>{% endif %}
 {% if is_admin and not error and own %}
 <div class="actions" style="margin-bottom: 12px">
-  <button type="button" id="object-new">New…</button>
+  {% if kind.design_template %}<a class="button" id="object-new" href="{{ prefix }}/design/{{ kind.name }}">New…</a>
+  {% else %}<button type="button" id="object-new">New…</button>{% endif %}
   {% if kind.offers_found and not looked %}<a class="button" href="?found=1" title="What OmniaCLI already knows, to confirm: nothing is saved before">Propose from what is there</a>{% endif %}
 </div>
 {% endif %}
@@ -66,7 +67,9 @@
 {% include "_object_post.html" %}
 {% if own and is_admin %}{% include kind.form_template or "_object_form.html" %}{% endif %}
 <script>
-document.getElementById("object-new")?.addEventListener("click", () => omniaObjectForm.open());
+if (!document.querySelector("a#object-new")) document.getElementById("object-new")?.addEventListener("click", () => omniaObjectForm.open());
+// ?new=1: its form at once (a page that sends here to make one)
+if (new URLSearchParams(location.search).get("new")) document.getElementById("object-new")?.click();
 for (const button of document.querySelectorAll("[data-object-delete]")) {
   button.addEventListener("click", async () => {
     if (!confirm(`Delete ${button.dataset.objectDelete}?`)) return;

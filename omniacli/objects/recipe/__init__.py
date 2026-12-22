@@ -85,6 +85,19 @@ def _blocks(name: str, data: dict) -> tuple[list[Block], "flows.Flow"]:
     return blocks, graph
 
 
+def _layout(name: str, data: dict, blocks: set) -> dict:
+    """{block: (x, y)} of its designer; a block gone is forgotten."""
+    given = data.get("layout") or {}
+    if not isinstance(given, dict):
+        raise ConfigError(f"{name}: layout is a mapping of blocks to [x, y]")
+    out = {}
+    for block, xy in given.items():
+        if block in blocks and isinstance(xy, (list, tuple)) and len(xy) == 2 \
+                and all(isinstance(v, (int, float)) for v in xy):
+            out[block] = (max(0, min(int(xy[0]), 20000)), max(0, min(int(xy[1]), 20000)))
+    return out
+
+
 def _check_blocks(recipe: Recipe) -> None:
     """What each block needs of the others."""
     for block in recipe.blocks:
@@ -231,6 +244,7 @@ class RecipeType(ObjectType):
     about = ("What a product is made of and the blocks that make it: one recipe for develop, test and production, the "
              "stage chosen when it is run. Check says what a run would do, and changes nothing.")
     needs = ("recipes", "objects", "balance", "git")
+    design_template = "recipe_design.html"
 
     def fields(self) -> list:
         return [
@@ -253,7 +267,7 @@ class RecipeType(ObjectType):
                                                "Check: tests failures <= 0. Approval: 24h The question. "
                                                "Copy: {space:<name>}/<folder>"),
             ), "Each starts when those it comes after have ended well; with none, at once. In a stage that is not its "
-               "own a block is passed.", drawn={"name": "name", "after": "after", "what": ["kind", "detail"]}),
+               "own a block is passed."),
             Table("steps", "Steps of the run blocks", (
                 Field("block", "Block", required=True),
                 Field("label", "Step"),
@@ -279,10 +293,13 @@ class RecipeType(ObjectType):
         objects, balance = ctx.services["objects"], ctx.services["balance"]
         machines = [*sorted(balance.machines(), key=str.lower),
                     *await balance.names_there(ctx.caller.name if ctx.caller is not None else "")]
-        return {f"sources.{REPOSITORY}": [("", "choose…"), *((n, n) for n in objects.names(REPOSITORY))],
+        names = {kind: objects.names(kind) for kind in (REPOSITORY, SPACES, self.name)}
+        return {f"sources.{REPOSITORY}": [("", "choose…"), *((n, n) for n in names[REPOSITORY])],
                 f"machines.{MACHINE}": [("", "choose…"),
                                         *((f"{BALANCER}:{n}", f"balancer {n}") for n in objects.names(BALANCER)),
-                                        *((n, n) for n in machines)]}
+                                        *((n, n) for n in machines)],
+                # the toolbox of its designer: {type: [(name, label)]}
+                "toolbox": {kind: sorted(found.items(), key=lambda x: x[0].lower()) for kind, found in names.items()}}
 
     def parse(self, name: str, data: dict) -> Recipe:
         product = _text(data, "product")
@@ -311,14 +328,16 @@ class RecipeType(ObjectType):
                       int(r.get("timeout") or 3600), bool(r.get("desktop"))) for r in _rows(data, "steps", name)]
         blocks, graph = _blocks(name, data)
         recipe = Recipe(name, product, sources, machines, _text(data, "python"), _lines(data, "requirements"),
-                        _lines(data, "tools"), env, int(data.get("first_number") or 1), blocks, steps, graph)
+                        _lines(data, "tools"), env, int(data.get("first_number") or 1), blocks, steps, graph,
+                        layout=_layout(name, data, {b.name for b in blocks}))
         _check_blocks(recipe)
         # a run block is a recipe of builds.py: what that refuses is refused now
         stand_in = [builds.Repository(s.folder, "https://example.com/x.git", "x") for s in sources]
         for block in blocks:
             if block.kind == RUN:
                 recipeops.build_of(recipe, block, stand_in, [parse_machine_ref("machine", name)])
-        recipe.fingerprint = recipeops.fingerprint(self.to_dict(recipe))
+        # where its blocks are drawn is not what it is made of
+        recipe.fingerprint = recipeops.fingerprint({k: v for k, v in self.to_dict(recipe).items() if k != "layout"})
         return recipe
 
     def to_dict(self, r: Recipe) -> dict:
@@ -333,7 +352,8 @@ class RecipeType(ObjectType):
                                          ("args", s.args), ("timeout", s.timeout), ("desktop", s.desktop)) if v}
                       for s in r.steps],
             "python": r.python, "requirements": "\n".join(r.requirements), "tools": "\n".join(r.tools),
-            "env": "\n".join(f"{k}={v}" for k, v in r.env.items()), "first_number": r.first_number}
+            "env": "\n".join(f"{k}={v}" for k, v in r.env.items()), "first_number": r.first_number,
+            "layout": {b: list(xy) for b, xy in r.layout.items()}}
         return {k: v for k, v in out.items() if v}
 
     def summary(self, recipe: Recipe) -> str:
