@@ -212,6 +212,11 @@ class Plan:
     making: "dict[str, Job]" = field(default_factory=dict)
     # the recipes Check has said
     said: set = field(default_factory=set)
+    # {(clone, into, the branches merged, made from): (commit, merged, before,
+    # the recipe that merged)}: a repository merged once for the whole run,
+    # so every recipe of it builds and pushes the same commit
+    merges: dict = field(default_factory=dict)
+    merging: dict = field(default_factory=dict)
 
     def lines(self) -> list[str]:
         return [f"{name} is made now, {why}" if why else f"{name} {version} is taken, its last build"
@@ -382,18 +387,29 @@ class Recipes:
         return found
 
     async def _merge(self, job: Job, repositories: list, stage: str, author: tuple[str, str], run: str,
-                     only: "Callable[[str], bool]" = lambda name: True) -> dict[str, dict]:
-        """The stage's merge of each repository, here only."""
+                     only: "Callable[[str], bool]" = lambda name: True, plan: "Plan | None" = None
+                     ) -> dict[str, dict]:
+        """The stage's merge of each repository, here only; plan: the run's,
+        where a repository another recipe of it merged already is taken as it
+        was merged."""
         options, found = self._options(), {}
+        plan = plan if plan is not None else Plan()
         for repo in repositories:
             if not only(repo.name):
                 continue
             path = buildsources.mirror_path(self.builds_dir, repo.url)
             into, merging, start = self._merge_plan(repo, stage)
-            async with buildsources.clone_lock(path):
-                before = await buildsources.tip(path, into)
-                commit, merged = await buildsources.merge_into(job, self.builds_dir, run, repo, path, options, into,
-                                                               merging, start, author, push=False)
+            key = (str(path), into, tuple(merging), start)
+            async with plan.merging.setdefault(key, asyncio.Lock()):
+                if key in plan.merges:
+                    commit, merged, before, by = plan.merges[key]
+                    job.log(f"{repo.name}: {into} {commit}, merged once for the whole run (by {by})")
+                else:
+                    async with buildsources.clone_lock(path):
+                        before = await buildsources.tip(path, into)
+                        commit, merged = await buildsources.merge_into(job, self.builds_dir, run, repo, path, options,
+                                                                       into, merging, start, author, push=False)
+                    plan.merges[key] = (commit, merged, before, run)
             found[repo.name] = {"branch": into, "commit": commit, **({"merged": merged} if merged else {}),
                                 **({"to_push": True} if commit != before else {})}
         return found
@@ -408,6 +424,11 @@ class Recipes:
                 continue
             path = await buildsources.update_mirror(job, self.builds_dir, repo.url, options)
             there = await buildsources.tip(path, made["branch"])
+            if there == made["commit"]:
+                # another recipe of the same run sent the same merge
+                made.pop("to_push")
+                job.log(f"{repo.name}: {made['branch']} is {there} already")
+                continue
             if there is not None:
                 code, _ = await capture(["git", "-C", str(path), "merge-base", "--is-ancestor", there,
                                          made["commit"]])
@@ -654,7 +675,7 @@ class Recipes:
                 entry["job"] = job.id
                 job.log(f"--- {name}: {block.said()}")
                 if block.kind == MERGE:
-                    sources.update(await self._merge(job, repositories, stage, author, recipe.name))
+                    sources.update(await self._merge(job, repositories, stage, author, recipe.name, plan=plan))
                     return {}
                 if block.kind in USES:
                     return await self._use(job, block, sub, stage, entry, author, who, plan)

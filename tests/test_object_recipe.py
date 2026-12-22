@@ -555,6 +555,35 @@ async def test_a_pull_uses_several_recipes_each_made_once(client, fake_vbox, tmp
             kind.parse("suite", {**suite, "blocks": [{"name": "all", "kind": "pull", "detail": detail}]})
 
 
+async def test_recipes_of_one_run_merge_a_repository_once(client, fake_vbox, tmp_path, monkeypatch):
+    """Two recipes on the same repository, pulled together in test: one merge
+    of it into its candidate for the whole run, built and pushed by both;
+    the second finds it pushed already (before, its own merge was refused)."""
+    base = await setup(client, fake_vbox, tmp_path, monkeypatch)
+    for name in ("one", "two"):
+        await save(client, "recipe", name, **{**LIB, "product": name.title(), "blocks": [
+            *LIB["blocks"][:4], {**LIB["blocks"][4], "detail": f"{{space:published}}/{name}"}]})
+    await save(client, "recipe", "suite", product="Suite",
+               blocks=[{"name": "all", "kind": "pull", "detail": "one, two"}])
+    ran = await long(client, "recipe", "suite", "run", stage="test")
+    assert ran["status"] == "success", "\n".join(ran["lines"])
+    builds_dir = client.settings.builds_dir
+    commits = {buildhistory.load(builds_dir, n)[-1]["sources"]["api"]["commit"] for n in ("one", "two")}
+    assert commits == {head_of(base, "2026_candidate")}
+    lines = []
+    for name in ("one", "two"):
+        job = ran["result"]["blocks"]["all"]["jobs"][name] if "jobs" in ran["result"]["blocks"]["all"] else None
+        lines += (await client.get(f"/api/jobs/{job}", headers=auth())).json()["lines"] if job else []
+    if not lines:
+        for entry in (await client.get("/api/jobs", headers=auth())).json()["jobs"]:
+            if entry["title"] in ("one (test)", "two (test)"):
+                lines += (await client.get(f"/api/jobs/{entry['id']}", headers=auth())).json()["lines"]
+    said = "\n".join(lines)
+    assert said.count("merged once for the whole run") == 1, said
+    assert [e["status"] for e in buildhistory.load(builds_dir, "one")] == ["success"]
+    assert [e["status"] for e in buildhistory.load(builds_dir, "two")] == ["success"]
+
+
 async def test_a_recipe_made_meanwhile_by_another_run_is_taken(client, fake_vbox, tmp_path, monkeypatch):
     from .test_object_balancer import _job
     await setup(client, fake_vbox, tmp_path, monkeypatch)
