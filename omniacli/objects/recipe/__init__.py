@@ -253,7 +253,7 @@ class RecipeType(ObjectType):
                                                "Check: tests failures <= 0. Approval: 24h The question. "
                                                "Copy: {space:<name>}/<folder>"),
             ), "Each starts when those it comes after have ended well; with none, at once. In a stage that is not its "
-               "own a block is passed."),
+               "own a block is passed.", drawn={"name": "name", "after": "after", "what": ["kind", "detail"]}),
             Table("steps", "Steps of the run blocks", (
                 Field("block", "Block", required=True),
                 Field("label", "Step"),

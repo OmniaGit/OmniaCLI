@@ -33,7 +33,8 @@ def _form(kind, known: dict | None = None) -> list[dict]:
                 "placeholder": f.placeholder, "help": f.help, "default": f.default, "shown_with": f.shown_with,
                 "buttons": [{"label": b.label, "id": b.route} for b in f.buttons],
                 "choices": [list(c) for c in known.get(where + f.key, f.choices)]}
-    return [{"key": f.key, "label": f.label, "help": f.help, "columns": [one(c, f"{f.key}.") for c in f.columns]}
+    return [{"key": f.key, "label": f.label, "help": f.help, "drawn": f.drawn,
+             "columns": [one(c, f"{f.key}.") for c in f.columns]}
             if isinstance(f, Table) else one(f) for f in kind.fields()]
 
 

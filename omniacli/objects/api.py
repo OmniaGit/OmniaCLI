@@ -80,6 +80,11 @@ class Table:
     label: str
     columns: tuple
     help: str = ""
+    # its rows are blocks, drawn above it and joined with the mouse
+    # (OmniaFlowChart.editor): {"name": the column of a block's name, "after":
+    # the column of those it comes after ("a, b if failed, c always"),
+    # "what": the columns that say what it does}; empty: a table only
+    drawn: dict = field(default_factory=dict)
 
 
 @dataclass

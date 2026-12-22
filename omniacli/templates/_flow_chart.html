@@ -9,7 +9,14 @@
    (_flows.html): {selected (a block, or a line's text), down(block, event),
    up(block, event), line(text, event)}; draw returns {svg, at}: the svg and
    each block's top left corner. columns(blocks, links): the columns in time
-   as Flow.columns gives them, null when the lines make a loop. #}
+   as Flow.columns gives them, null when the lines make a loop.
+   OmniaFlowChart.editor(host, opts): the drawing changed with the mouse, the
+   one editor wherever blocks are drawn by hand (a flow's page, a form's
+   table of blocks): a click selects a block or a line, a drag from a block
+   to another joins them. opts: read() -> {blocks, links}, the model now;
+   join(from, to), a drag ended on another block; shown(selected, model,
+   problem), after each drawing (problem: why it is not drawn). It returns
+   {redraw(), select(block or line), selected}. #}
 <style>
 .flow-chart { overflow-x: auto; margin: 6px 0 2px; }
 .flow-chart svg { display: block; font: 12px var(--font, sans-serif); }
@@ -36,7 +43,8 @@
 @keyframes fc-run { to { stroke-dashoffset: -16; } }
 </style>
 <script>
-const OmniaFlowChart = (function () {
+// once, also when a page includes it with a form that draws blocks too
+window.OmniaFlowChart = window.OmniaFlowChart || (function () {
   const NS = "http://www.w3.org/2000/svg";
   const W = 170, H = 54, GAP_X = 70, GAP_Y = 22, PAD = 8;
   const el = (name, attrs, text) => {
@@ -195,6 +203,43 @@ const OmniaFlowChart = (function () {
     fit(svg);
     return {svg, at, W, H};
   }
-  return {draw, parseLine, columns, left, clock};
+  function editor(host, opts) {
+    let selected = null, from = null, moved = false, drawn = null;
+    function redraw() {
+      const model = opts.read(), cols = columns(model.blocks, model.links);
+      if (selected && !(selected in model.blocks) && !model.links.includes(selected)) selected = null;
+      if (!cols) { opts.shown(selected, model, "The lines make a loop: remove one."); return; }
+      drawn = draw(host, {columns: cols, blocks: model.blocks, links: model.links}, {},
+        {edit: {selected, down, up, line: (text) => select(text)}});
+      opts.shown(selected, model, "");
+    }
+    function select(what) { selected = what; redraw(); }
+    function down(block, event) { event.preventDefault(); from = block; moved = false; }
+    function up(block) {
+      const start = from;
+      from = null;
+      clearLine();
+      if (start === null) return;
+      if (block === start) { if (!moved) select(block); return; }
+      const model = opts.read();
+      if (!model.links.some((l) => { const p = parseLine(l); return p && p.from === start && p.to === block; })) {
+        selected = `${start} -> ${block}`;
+        opts.join(start, block);
+      }
+    }
+    function clearLine() { const line = host.querySelector(".fc-drag"); if (line) line.remove(); }
+    host.addEventListener("mousemove", (event) => {
+      if (from === null || !drawn || !drawn.svg) return;
+      moved = true;
+      const box = drawn.svg.getBoundingClientRect(), a = drawn.at[from];
+      let line = drawn.svg.querySelector(".fc-drag");
+      if (!line) { line = el("line", {class: "fc-drag"}); drawn.svg.append(line); }
+      line.setAttribute("x1", a.x + W); line.setAttribute("y1", a.y + H / 2);
+      line.setAttribute("x2", event.clientX - box.left); line.setAttribute("y2", event.clientY - box.top);
+    });
+    window.addEventListener("mouseup", () => { if (from !== null) { from = null; clearLine(); } });
+    return {redraw, select, get selected() { return selected; }, set selected(v) { selected = v; }};
+  }
+  return {draw, parseLine, columns, left, clock, editor};
 })();
 </script>

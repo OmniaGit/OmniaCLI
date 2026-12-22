@@ -179,11 +179,14 @@ async def test_the_three_stages_of_one_recipe(client, fake_vbox, tmp_path, monke
     assert taken[0]["version"] == version and taken[0]["commits"] == {"api": dev}
     # the pages: the drawing, the runs, the run's own page
     page = (await client.get("/objects/recipe/app", headers=auth())).text
+    # its blocks are drawn in its form, joined with the mouse
+    assert '"drawn": {"after": "after", "name": "name", "what": ["kind", "detail"]}' in page
+    assert "OmniaFlowChart.editor" in page
     assert "Times" in page and "Forecast" in page and "Compile" in page and "A run takes" in page
     assert blocks["build"].get("expected") is None and "expected" in ran["result"]["blocks"]["build"]
     assert 'id="object-chart"' in page and version2 in page and f"dev_App_{version}.exe" in page
     page = (await client.get(f"/jobs/{ran['id']}", headers=auth())).text
-    assert 'id="flow-chart"' in page and "const OmniaFlowChart" in page
+    assert 'id="flow-chart"' in page and "window.OmniaFlowChart = " in page
     assert "app" in (await client.get("/objects/repository/api", headers=auth())).text
 
 

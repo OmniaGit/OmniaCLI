@@ -97,17 +97,23 @@
     redraw();
   }
 
-  // --- the editor --------------------------------------------------------
-  let selected = null, dragFrom = null, moved = false, drawn = null;
-  function redraw() {
-    const model = readForm(), cols = OmniaFlowChart.columns(model.blocks, model.links);
-    $("fe-error").hidden = !!cols;
-    if (!cols) { $("fe-error").textContent = "The lines make a loop: remove one."; return; }
-    if (selected && !(selected in model.blocks) && !model.links.includes(selected)) selected = null;
-    drawn = OmniaFlowChart.draw($("fe-chart"), {columns: cols, blocks: model.blocks, links: model.links}, {},
-      {edit: {selected, down: startDrag, up: endDrag, line: (text) => { selected = text; redraw(); }}});
-    showPanel(model);
-  }
+  // --- the editor (OmniaFlowChart.editor) ----------------------------------
+  let selected = null;
+  const editor = OmniaFlowChart.editor($("fe-chart"), {
+    read: readForm,
+    join(from, to) {
+      const model = readForm();
+      model.links.push(`${from} -> ${to}`);
+      selected = `${from} -> ${to}`;
+      writeForm(model);
+    },
+    shown(chosen, model, problem) {
+      $("fe-error").hidden = !problem; $("fe-error").textContent = problem;
+      selected = chosen;
+      if (!problem) showPanel(model);
+    },
+  });
+  function redraw() { editor.selected = selected; editor.redraw(); }
   function unique(base, blocks) {
     let n = 1;
     while (`${base}${n}` in blocks) n++;
@@ -127,39 +133,6 @@
     selected = name;
     writeForm(model);
   };
-  function startDrag(block, event) {
-    event.preventDefault();
-    dragFrom = block; moved = false;
-  }
-  function endDrag(block) {
-    const from = dragFrom;
-    dragFrom = null;
-    clearDragLine();
-    if (from === null) return;
-    if (block === from) { if (!moved) { selected = block; redraw(); } return; }
-    const model = readForm();
-    if (!model.links.some((l) => { const p = OmniaFlowChart.parseLine(l); return p && p.from === from && p.to === block; })) {
-      model.links.push(`${from} -> ${block}`);
-      selected = `${from} -> ${block}`;
-      writeForm(model);
-    }
-  }
-  function clearDragLine() { const line = $("fe-chart").querySelector(".fc-drag"); if (line) line.remove(); }
-  $("fe-chart").addEventListener("mousemove", (event) => {
-    if (dragFrom === null || !drawn || !drawn.svg) return;
-    moved = true;
-    const box = drawn.svg.getBoundingClientRect(), a = drawn.at[dragFrom];
-    const x = event.clientX - box.left, y = event.clientY - box.top;
-    let line = drawn.svg.querySelector(".fc-drag");
-    if (!line) {
-      line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-      line.setAttribute("class", "fc-drag");
-      drawn.svg.append(line);
-    }
-    line.setAttribute("x1", a.x + drawn.W); line.setAttribute("y1", a.y + drawn.H / 2);
-    line.setAttribute("x2", x); line.setAttribute("y2", y);
-  });
-  window.addEventListener("mouseup", () => { if (dragFrom !== null) { dragFrom = null; clearDragLine(); } });
   $("fl-blocks").addEventListener("input", redraw);
   $("fl-links").addEventListener("input", redraw);
 
