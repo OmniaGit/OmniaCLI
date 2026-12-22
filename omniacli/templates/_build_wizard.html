@@ -214,7 +214,7 @@
 
   function machineList(box, chosen, role) {
     box.replaceChildren();
-    if (!machines.length) { box.innerHTML = '<p class="muted">No virtual machine yet: add them on the <a href="' + prefix + '/vms">Virtual machines</a> page.</p>'; return; }
+    if (!machines.length) { box.innerHTML = '<p class="muted">No virtual machine yet: add them under <a href="' + prefix + '/objects/machine">Objects › Virtual machines</a>.</p>'; return; }
     const order = [...chosen.filter((n) => machines.some((m) => m.name === n)),
                    ...machines.map((m) => m.name).filter((n) => !chosen.includes(n))];
     for (const name of order) {
@@ -231,7 +231,7 @@
         line.append(" ", Object.assign(document.createElement("span"), {className: "error", textContent: m.why}));
         if (m.why.startsWith("no account")) {
           const a = Object.assign(document.createElement("a"), {textContent: "set its account", target: "_blank",
-            href: prefix + "/vms?change=" + encodeURIComponent(m.name)});
+            href: prefix + "/objects/machine/" + encodeURIComponent(m.name) + "?change=1"});
           line.append(" (", a, ", then Back and Next to see it)");
         }
       } else if (m.account) {

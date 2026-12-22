@@ -85,17 +85,31 @@ class MachineType(ListedType):
     about = "The virtual machines OmniaCLI starts and gives commands to: every action can be checked before it runs."
     needs = ("machines",)
     load_url = "/api/virtual-machines/load"
+    form_template = "_machine_form.html"
 
     def listed(self, ctx: Context) -> dict[str, Listed]:
         return {vm.name: Listed(vm, vm.label, error=vm.error) for vm in ctx.services["machines"].all().values()}
 
+    page_label = "VirtualBox: its VMs, templates and disks"
+
     def page(self, name: str = "") -> str:
-        return "/vms"
+        # each is changed on its own page, with its form
+        return "" if name else "/vms"
+
+    def choices(self, ctx: Context) -> dict:
+        return ctx.services["machines"].form()
+
+    async def form_data(self, ctx: Context, vm) -> dict:
+        row = await ctx.services["machines"].row(vm)
+        return {"name": vm.name, "label": row["label"], "role": row["role"], "type": row["type"],
+                "backup": row["backup"], "values": row["settings"], "commands": row["commands"],
+                "variables": row["variables"], "account": row["account"]}
 
     def pages(self, ctx: Context, vm) -> list[tuple[str, str]]:
-        shows = not vm.error and ctx.caller is not None and ctx.caller.can("admin") \
-            and ctx.services["machines"].can_show(vm)
-        return [("Screen", f"/vms/{quote(vm.name)}/screen")] if shows else []
+        admin = ctx.caller is not None and ctx.caller.can("admin")
+        shows = not vm.error and admin and ctx.services["machines"].can_show(vm)
+        return ([("Screen", f"/vms/{quote(vm.name)}/screen")] if shows else []) + \
+            [("Jobs", f"/jobs?machine={quote(vm.name)}")]
 
     def summary(self, vm) -> str:
         return vm.type + (f", {vm.role}" if vm.role else "")
@@ -109,10 +123,14 @@ class MachineType(ListedType):
                            ("Machine", row["describe"])])
         if vm.role:
             view.facts.append(("Role", vm.role))
+        if row["uses_credentials"]:
+            view.facts.append(("Commands as", row["account"] or "no account saved: its commands cannot run"))
         if vm.backup is not None:
             view.facts.append(("Its backup", str(vm.backup)))
         if row["shares"]:
-            view.facts.append(("Shared spaces", ", ".join(s["name"] for s in row["shares"])))
+            view.facts.append(("Shared spaces", ", ".join(
+                s["name"] + (f" ({s['letter']}:)" if s["letter"] else "") + ("" if s["write"] else ", read only")
+                for s in row["shares"])))
         if row["busy"]:
             view.notes.append(("warn", "A job is running on it, or a build holds it"))
         if row["idle_until"]:

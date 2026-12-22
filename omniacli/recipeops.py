@@ -894,7 +894,7 @@ class Recipes:
             lacks = sorted(wants - (one.variables if one.variables is not None else wants))
             if lacks:
                 out.append(("stop" if one is chosen or chosen is None else "warn",
-                            f"{one.name} has no variable {', '.join(lacks)} (Virtual machines page, there)"))
+                            f"{one.name} has no variable {', '.join(lacks)} (its page, Objects › Virtual machines, there)"))
             elif wants and one.variables is None and one.state != "out":
                 out.append(("later", f"whether {one.name} has the variables {', '.join(sorted(wants))}"))
         if changed and any(r.link for r in refs):

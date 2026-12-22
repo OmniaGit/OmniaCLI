@@ -214,3 +214,6 @@ class MachineService:
     used_by: Callable[[str], list[str]]
     # whether its type shows its screen (screens.py)
     can_show: Callable[[Any], bool]
+    # what the dialog that adds and changes them is drawn with (_machine_form.html):
+    # {"types", "links", "names"}
+    form: Callable[[], dict] = dict

@@ -7,51 +7,16 @@
 {% block content %}
 {% from "_list.html" import list_search, item %}
 {% from "_power.html" import power_buttons %}
-{% from "_field.html" import field_input %}
 {% include "_list.html" %}
 <h1>Virtual machines</h1>
 <p class="muted">The machines OmniaCLI starts, shuts down and restarts, each time as a job: a VirtualBox VM of this computer
 (more types come with plugins). Each may name a <strong>backup</strong> machine, here or on a linked OmniaCLI, for the
 jobs this one cannot take. They are kept in <span class="mono">{{ machines_file }}</span>; taking one off the list
-leaves the VM as it is.</p>
+leaves the VM as it is. Their list, and the page of each with its actions, are under
+<a href="{{ prefix }}/objects/machine">Objects › Virtual machines</a>.</p>
 <div id="vm-error" class="banner" {% if not vm_error and not vm_problems %}hidden{% endif %}>{{ vm_error }}{% for p in vm_problems %}{{ p }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
 
-<div class="panel">
-  <div class="scroll">
-  {{ list_search("machines", "Search machine, type, state, backup…", "") }}
-  <table data-list="machines">
-    <thead><tr><th>Machine</th><th>State</th><th>Type</th><th>Backup</th><th></th></tr></thead>
-    {% for m in machines %}
-    <tr {{ item(m.name ~ " " ~ m.label ~ " " ~ m.type_label ~ " " ~ m.state ~ " " ~ m.describe ~ " " ~ m.backup_text) }}
-        data-machine="{{ m.name }}" data-values='{{ {"name": m.name, "label": m.label, "role": m.role, "type": m.type, "backup": m.backup, "values": m.settings, "commands": m.commands, "variables": m.variables, "account": m.account} | tojson }}'>
-      <td><strong>{{ m.name }}</strong>{% if m.role %} <span class="badge" title="{{ 'It builds programs' if m.role == 'build' else 'It installs and tests what is built' }}">{{ m.role }}</span>{% endif %}{% if m.label %}<br><span class="muted">{{ m.label }}</span>{% endif %}</td>
-      <td>{% if m.error %}<span class="error">{{ m.error }}</span>
-        {% else %}<span class="status {{ 'success' if m.ready else ('running' if m.state in ('running', 'starting', 'stopping', 'paused') else '') }}">{{ m.state }}</span>
-        {% if m.detail %}<br><span class="muted">{{ m.detail }}</span>{% endif %}{% if m.busy %}<br><span class="muted">a job is running on it</span>{% endif %}
-        {% if m.idle_until %}<br><span class="muted" title="OmniaCLI started it for a command: it shuts it down when no other command came for 10 minutes">shut down at {{ m.idle_until[11:16] }} if no command comes</span>{% endif %}{% endif %}</td>
-      <td>{{ m.type_label }}{% if m.describe %}<br><span class="muted">{{ m.describe }}</span>{% endif %}
-        {% if m.uses_credentials and not m.error %}<br><span class="muted">{% if m.account %}commands as {{ m.account }}{% else %}no account saved: its commands cannot run{% endif %}</span>{% endif %}
-        {% if m.can_share and m.shares %}<br><span class="muted" title="Its shared spaces, attached at its start: read and write, unless said">{% for sh in m.shares %}{{ sh.name }}{% if sh.letter %} ({{ sh.letter }}:){% endif %}{% if not sh.write %}, read only{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}</td>
-      <td>{% if m.backup %}{{ m.backup.vm }}{% if m.backup.link %}<br><span class="muted">on <a href="/links/{{ m.backup.link | urlencode }}/">{{ m.backup.link }}</a></span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
-      <td><div class="actions" style="margin: 0">
-        {% if not m.error %}{{ power_buttons(m.state, m.can_poweroff) }}{% endif %}
-        {% if not m.error and m.can_run %}{% for c in m.commands %}<button type="button" data-run="{{ c.name }}" title="{{ c.script }} {{ c.args }}">{{ c.label or c.name }}</button>{% endfor %}
-        <button type="button" data-script title="Run a program or script of the machine once, by its path">Run script…</button>{% endif %}
-        {% if m.can_show and not m.error %}<a class="button" href="{{ prefix }}/vms/{{ m.name | urlencode }}/screen" title="Its screen, with the mouse and the keyboard">Screen</a>{% endif %}
-        <a class="button" href="{{ prefix }}/jobs?machine={{ m.name | urlencode }}" title="The jobs of this machine: its commands, the builds that used it, the installs on it">Jobs</a>
-        {% if links and not m.error and m.type in ("vbox_linux", "vbox_windows") %}{% set v = (vms | selectattr("name", "equalto", m.settings.vm) | list + vms | selectattr("uuid", "equalto", m.settings.vm) | list) | first %}
-        <button type="button" data-copy data-memory="{{ v.memory_mb if v else '' }}" data-cpus="{{ v.cpus if v else '' }}" title="Copy the VM to a linked OmniaCLI: it must be stopped, and it stays here too">Copy to…</button>{% endif %}
-        <button type="button" data-edit>Change</button>
-        <button type="button" class="danger" data-delete title="Take it off OmniaCLI's list: the VM itself is not touched">Remove</button>
-      </div><span class="result muted"></span></td>
-    </tr>
-    {% else %}
-    <tr><td colspan="5" class="muted">No virtual machine yet{% if vbox %}: <strong>Add as machine</strong> on a VirtualBox VM below, or <strong>Add a machine</strong>{% endif %}.</td></tr>
-    {% endfor %}
-  </table>
-  </div>
-  <div class="actions"><button type="button" id="machine-add">Add a machine</button></div>
-</div>
+<div class="actions" style="margin-bottom: 12px"><button type="button" id="machine-add">Add a machine</button></div>
 
 {% if vbox %}
 <h2 style="margin-top: 24px">Disks for virtual machines</h2>
@@ -136,108 +101,7 @@ document.getElementById("shares-folder-save")?.addEventListener("click", async (
 });
 </script>
 
-<dialog id="machine-dialog">
-  <form method="dialog" id="machine-form">
-    <h2 id="machine-title">Virtual machine</h2>
-    <div class="form-grid">
-      <label for="machine-name">Name</label>
-      <div><input type="text" id="machine-name" class="mono" maxlength="63" required placeholder="build-windows">
-        <span class="muted">letters, digits and . _ -</span></div>
-      <label for="machine-label">Description</label>
-      <div><input type="text" id="machine-label" maxlength="200"></div>
-      <label for="machine-role">Role</label>
-      <div><select id="machine-role"><option value="">any</option><option value="build">build: it builds programs</option><option value="test">test: it installs and tests what is built</option></select></div>
-      <label for="machine-type">Type</label>
-      <div><select id="machine-type">{% for t in vm_types %}<option value="{{ t.name }}" data-account="{{ t.default_user if t.uses_credentials else '' }}" data-uses-account="{{ 1 if t.uses_credentials else '' }}" {% if t.why %}disabled{% endif %}>{{ t.label }}{% if t.why %} ({{ t.why }}){% endif %}</option>{% endfor %}</select></div>
-    </div>
-    {% for t in vm_types %}
-    <div class="form-grid" data-type-fields="{{ t.name }}" hidden>
-      {% for f in t.fields %}
-      <label for="mf-{{ t.name }}-{{ f.key }}">{{ f.label }}</label>
-      <div>{{ field_input(f, "mf-" ~ t.name ~ "-" ~ f.key) }}{% if f.help %} <span class="muted">{{ f.help }}</span>{% endif %}</div>
-      {% endfor %}
-    </div>
-    {% endfor %}
-    <div class="form-grid" id="machine-account" hidden>
-      <label for="machine-guest-user">Account in it</label>
-      <div><input type="text" id="machine-guest-user" class="mono" autocomplete="off">
-        <span class="muted">the user its commands run as</span></div>
-      <label for="machine-guest-password">Its password</label>
-      <div><input type="password" id="machine-guest-password" autocomplete="new-password" placeholder="blank: the saved one stays">
-        <span class="muted">kept by OmniaCLI, readable by its owner only</span></div>
-    </div>
-    <h3 style="margin-bottom: 4px">Commands</h3>
-    <p class="muted" style="margin-top: 0">Called by their name from its row and by <span class="mono">omniacli machine run</span>; a backup machine
-      declares the same names. Script: its full path in the machine. Arguments: one line, split as a shell does.</p>
-    <table id="machine-commands">
-      <thead><tr><th>Name</th><th>Label</th><th>Script</th><th>Arguments</th><th>Timeout (s)</th><th></th></tr></thead>
-      <tbody></tbody>
-    </table>
-    <div class="actions"><button type="button" id="machine-command-add">Add command</button></div>
-    <h3 style="margin-bottom: 4px">Variables</h3>
-    <p class="muted" style="margin-top: 0">What is where on this machine, one for each line: a recipe names it
-      <span class="mono">{machine:python312}</span>, and each machine says its own.</p>
-    <textarea id="machine-variables" class="mono" rows="4" spellcheck="false" style="width: 100%; box-sizing: border-box"
-      placeholder="python312=C:\Python312\python.exe"></textarea>
-    <div class="form-grid">
-      <label for="machine-backup-link">Backup on</label>
-      <div><select id="machine-backup-link"><option value="">this OmniaCLI</option>{% for l in links %}<option value="{{ l }}">link {{ l }}</option>{% endfor %}</select></div>
-      <label for="machine-backup-vm">Backup machine</label>
-      <div><input type="text" id="machine-backup-vm" class="mono" list="machine-names" placeholder="none">
-        <span class="muted">the machine a job goes to when this one is busy or does not answer (later step)</span>
-        <datalist id="machine-names">{% for m in machines %}<option value="{{ m.name }}">{% endfor %}</datalist></div>
-    </div>
-    <p class="error" id="machine-error"></p>
-    <div class="actions">
-      <button type="submit" value="save">Save</button>
-      <button type="button" id="machine-cancel">Cancel</button>
-    </div>
-  </form>
-</dialog>
-
-<dialog id="copy-dialog">
-  <form method="dialog" id="copy-form">
-    <h2 id="copy-title">Copy to…</h2>
-    <p class="muted">The VM, stopped, is copied as it is with its machine, commands and account. If the network drops, the copy waits and goes on; if it stops, the same copy started again goes on from where it was.</p>
-    <div class="form-grid">
-      <label for="copy-link">To</label>
-      <div><select id="copy-link">{% for l in links %}<option value="{{ l }}">{{ l }}</option>{% endfor %}</select></div>
-      <label for="copy-storage">Disk there</label>
-      <div><select id="copy-storage" required></select></div>
-      <label for="copy-name">Name there</label>
-      <div><input type="text" id="copy-name" class="mono" maxlength="63" required></div>
-      <label for="copy-memory">Memory (MB)</label>
-      <div><input type="number" id="copy-memory" min="256" max="1048576" required> <span class="muted" id="copy-host"></span></div>
-      <label for="copy-cpus">CPUs</label>
-      <div><input type="number" id="copy-cpus" min="1" max="256" required></div>
-    </div>
-    <p class="error" id="copy-error"></p>
-    <div class="actions">
-      <button type="submit" value="copy" id="copy-start">Copy</button>
-      <button type="button" id="copy-cancel">Cancel</button>
-    </div>
-  </form>
-</dialog>
-
-<dialog id="script-dialog">
-  <form method="dialog" id="script-form">
-    <h2 id="script-title">Run a script</h2>
-    <p class="muted">Once, as a job of the machine: started first if it is stopped, and then shut down after 10 minutes with no command.</p>
-    <div class="form-grid">
-      <label for="script-path">Script</label>
-      <div><input type="text" id="script-path" class="mono" required placeholder="/root/build.sh"></div>
-      <label for="script-args">Arguments</label>
-      <div><input type="text" id="script-args" class="mono"></div>
-      <label for="script-timeout">Timeout (s)</label>
-      <div><input type="number" id="script-timeout" class="mono" min="1" value="3600"></div>
-    </div>
-    <p class="error" id="script-error"></p>
-    <div class="actions">
-      <button type="submit" value="run">Run</button>
-      <button type="button" id="script-cancel">Cancel</button>
-    </div>
-  </form>
-</dialog>
+{% include "_machine_form.html" %}
 
 {% if vbox %}
 <h2 style="margin-top: 24px">VirtualBox VMs of this computer</h2>
@@ -285,7 +149,7 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
       <td>{% if vm.template is not none %}<strong>template</strong>{% if vm.template.label %}<br><span class="muted">{{ vm.template.label }}</span>{% endif %}
         {% elif vm.managed is not none %}made from {{ vm.managed.template }}{% if vm.link %}<br>link <a href="/links/{{ vm.link }}/">{{ vm.link }}</a>{% else %}<br><span class="muted">its link is gone</span>{% endif %}
         {% else %}<span class="muted">—</span>{% endif %}</td>
-      <td>{% if vm.machines %}{{ vm.machines | join(", ") }}{% else %}<button type="button" data-add-machine>Add as machine</button>{% endif %}</td>
+      <td>{% if vm.machines %}{% for n in vm.machines %}<a href="{{ prefix }}/objects/machine/{{ n | urlencode }}">{{ n }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% else %}<button type="button" data-add-machine>Add as machine</button>{% endif %}</td>
       <td><div class="actions" style="margin: 0">
         {{ power_buttons("stopped" if vm.state in ("poweroff", "aborted", "saved") else vm.state, can_restart=false) }}
         {% if vm.template is none and vm.managed is none %}<button type="button" data-template-set {% if vm.state not in ("poweroff", "aborted") %}disabled title="Shut it down first"{% endif %}>Make template</button>{% endif %}
@@ -321,198 +185,15 @@ Root's passwords are kept in <span class="mono">{{ passwords_file }}</span>, rea
 {% endif %}
 
 <script>
-// the virtual machines: their power buttons start a job; the form adds or changes one
-(function () {
-  const errorBox = document.getElementById("vm-error");
-  async function post(url, body, box) {
-    box = box || errorBox;
-    box.hidden = true;
-    const resp = await fetch("{{ prefix }}/api/virtual-machines/" + url, {method: "POST",
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) { box.textContent = data.error || data.detail || ("Error " + resp.status); box.hidden = false; return null; }
-    return data;
-  }
-  const dialog = document.getElementById("machine-dialog"), dialogError = document.getElementById("machine-error");
-  const typeSelect = document.getElementById("machine-type");
-  const groups = () => document.querySelectorAll("[data-type-fields]");
-  const accountBox = document.getElementById("machine-account");
-  const showType = () => {
-    for (const g of groups()) g.hidden = g.dataset.typeFields !== typeSelect.value;
-    const option = typeSelect.selectedOptions[0];
-    accountBox.hidden = !(option && option.dataset.usesAccount);
+document.getElementById("machine-add").onclick = () => omniaObjectForm.open();
+for (const button of document.querySelectorAll("[data-add-machine]")) {
+  button.onclick = () => {
+    const row = button.closest("tr"), name = row.dataset.name;
+    // VirtualBox's OS type: a Windows guest is shut down from inside
+    const type = /^Windows/.test(row.dataset.ostype || "") ? "vbox_windows" : "vbox_linux";
+    omniaObjectForm.open("", {name: name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, ""), type, values: {vm: name}});
   };
-  const commandRows = document.querySelector("#machine-commands tbody");
-  function addCommand(c) {
-    const tr = commandRows.insertRow();
-    for (const [key, size, cls] of [["name", 12, "mono"], ["label", 14, ""], ["script", 26, "mono"], ["args", 18, "mono"], ["timeout", 6, "mono"]]) {
-      const input = document.createElement("input");
-      input.type = key === "timeout" ? "number" : "text"; input.dataset.c = key; input.size = size;
-      if (cls) input.className = cls;
-      input.value = c[key] === undefined || c[key] === null ? (key === "timeout" ? 3600 : "") : c[key];
-      tr.insertCell().appendChild(input);
-    }
-    const remove = document.createElement("button");
-    remove.type = "button"; remove.textContent = "Remove"; remove.onclick = () => tr.remove();
-    tr.insertCell().appendChild(remove);
-  }
-  document.getElementById("machine-command-add").onclick = () => addCommand({});
-  typeSelect.onchange = showType;
-  let original = "";
-  // model: {name, label, type, backup, values}; values: the type's keys
-  function open(model) {
-    original = model.original || "";
-    document.getElementById("machine-title").textContent = original ? `Machine ${original}` : "New virtual machine";
-    document.getElementById("machine-name").value = model.name || "";
-    document.getElementById("machine-label").value = model.label || "";
-    document.getElementById("machine-role").value = model.role || "";
-    if (model.type) typeSelect.value = model.type;
-    if (!typeSelect.value || typeSelect.selectedOptions[0].disabled) {
-      const usable = [...typeSelect.options].find((o) => !o.disabled);
-      if (usable) typeSelect.value = usable.value;
-    }
-    showType();
-    for (const g of groups()) {
-      for (const input of g.querySelectorAll("[data-k]")) {
-        const value = (model.values || {})[input.dataset.k];
-        if (value === undefined) { input.type === "checkbox" ? (input.checked = input.defaultChecked) : (input.value = input.defaultValue || (input.tagName === "SELECT" ? input.options[0].value : "")); continue; }
-        if (input.type === "checkbox") input.checked = !!value; else input.value = value;
-      }
-    }
-    commandRows.replaceChildren();
-    for (const c of model.commands || []) addCommand(c);
-    document.getElementById("machine-variables").value =
-      Object.entries(model.variables || {}).map(([name, value]) => `${name}=${value}`).join("\n");
-    document.getElementById("machine-guest-user").value = model.account || (typeSelect.selectedOptions[0] || {dataset: {}}).dataset.account || "";
-    document.getElementById("machine-guest-password").value = "";
-    document.getElementById("machine-backup-link").value = (model.backup || {}).link || "";
-    document.getElementById("machine-backup-vm").value = (model.backup || {}).vm || "";
-    dialogError.textContent = "";
-    dialog.showModal();
-  }
-  document.getElementById("machine-cancel").onclick = () => dialog.close();
-  let scriptOf = "";
-  document.getElementById("script-cancel").onclick = () => document.getElementById("script-dialog").close();
-  document.getElementById("script-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const data = await post(`${encodeURIComponent(scriptOf)}/script`, {
-      script: document.getElementById("script-path").value.trim(), args: document.getElementById("script-args").value,
-      timeout: Number(document.getElementById("script-timeout").value) || 3600}, document.getElementById("script-error"));
-    if (data) location.href = "{{ prefix }}/jobs/" + data.job;
-  });
-  // Copy to...: the disks of the link chosen are asked to it
-  const copyDialog = document.getElementById("copy-dialog"), copyError = document.getElementById("copy-error");
-  const copyLink = document.getElementById("copy-link"), copyStorage = document.getElementById("copy-storage");
-  const copyHost = document.getElementById("copy-host"), copyStart = document.getElementById("copy-start");
-  let copyOf = "";
-  async function copyTargets() {
-    const link = copyLink.value;
-    copyError.textContent = copyHost.textContent = "";
-    copyStart.disabled = true;
-    copyStorage.replaceChildren(new Option("asking " + link + "…", ""));
-    const resp = await fetch("{{ prefix }}/api/vm-copies/targets?link=" + encodeURIComponent(link)).catch(() => null);
-    const data = resp ? await resp.json().catch(() => ({})) : {};
-    if (link !== copyLink.value) return;
-    copyStorage.replaceChildren();
-    if (!resp || !resp.ok) { copyError.textContent = data.error || data.detail || "No answer"; return; }
-    for (const s of data.storages) {
-      const option = new Option(`${s.name} · ${s.problem || Math.floor(s.free / 2 ** 30) + " GB free"}`, s.name);
-      option.disabled = Boolean(s.problem);
-      copyStorage.add(option);
-    }
-    copyHost.textContent = `${link} has ${data.memory_mb} MB and ${data.cpus} CPUs`;
-    const usable = data.storages.some((s) => !s.problem);
-    if (!data.vbox) copyError.textContent = "VirtualBox is not installed on " + link;
-    else if (!usable) copyError.textContent = `${link} has no disk for virtual machines: add one on its Virtual machines page`;
-    copyStart.disabled = !data.vbox || !usable;
-  }
-  copyLink.onchange = copyTargets;
-  document.getElementById("copy-cancel").onclick = () => copyDialog.close();
-  document.getElementById("copy-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const data = await post(`${encodeURIComponent(copyOf)}/copy`, {link: copyLink.value, storage: copyStorage.value,
-      name: document.getElementById("copy-name").value.trim(),
-      memory_mb: Number(document.getElementById("copy-memory").value),
-      cpus: Number(document.getElementById("copy-cpus").value)}, copyError);
-    if (data) location.href = "{{ prefix }}/jobs/" + data.job;
-  });
-  document.getElementById("machine-add").onclick = () => open({});
-  for (const button of document.querySelectorAll("[data-add-machine]")) {
-    button.onclick = () => {
-      const row = button.closest("tr"), name = row.dataset.name;
-      // VirtualBox's OS type: a Windows guest is shut down from inside
-      const type = /^Windows/.test(row.dataset.ostype || "") ? "vbox_windows" : "vbox_linux";
-      open({name: name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, ""), type, values: {vm: name}});
-    };
-  }
-  document.getElementById("machine-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const values = {};
-    const group = document.querySelector(`[data-type-fields="${CSS.escape(typeSelect.value)}"]`);
-    for (const input of group ? group.querySelectorAll("[data-k]") : []) {
-      values[input.dataset.k] = input.type === "checkbox" ? input.checked : input.value.trim();
-    }
-    const commands = {};
-    for (const tr of commandRows.rows) {
-      const get = (key) => tr.querySelector(`[data-c="${key}"]`).value.trim();
-      if (!get("name") && !get("script")) continue;
-      commands[get("name")] = {script: get("script"), args: get("args"), label: get("label"), timeout: Number(get("timeout")) || 3600};
-    }
-    const data = await post("save", {original, name: document.getElementById("machine-name").value.trim(),
-      commands, variables: document.getElementById("machine-variables").value, guest_user: document.getElementById("machine-guest-user").value.trim(),
-      guest_password: document.getElementById("machine-guest-password").value,
-      label: document.getElementById("machine-label").value, role: document.getElementById("machine-role").value, type: typeSelect.value, values,
-      backup_vm: document.getElementById("machine-backup-vm").value.trim(),
-      backup_link: document.getElementById("machine-backup-link").value},
-      dialogError);
-    if (data) location.reload();
-  });
-  for (const row of document.querySelectorAll("tr[data-machine]")) {
-    const name = row.dataset.machine, url = encodeURIComponent(name);
-    for (const button of row.querySelectorAll("[data-do]")) {
-      button.onclick = async () => {
-        const how = button.dataset.do;
-        if (how === "poweroff" && !confirm(`Power off ${name}? As pulling the plug: what it did not save is lost.`)) return;
-        button.disabled = true;
-        const data = await post(`${url}/${how}`);
-        if (data) location.href = "{{ prefix }}/jobs/" + data.job; else button.disabled = false;
-      };
-    }
-    row.querySelector("[data-edit]").onclick = () => open({...JSON.parse(row.dataset.values), original: name});
-    for (const button of row.querySelectorAll("[data-run]")) {
-      button.onclick = async () => {
-        button.disabled = true;
-        const data = await post(`${url}/run/${encodeURIComponent(button.dataset.run)}`);
-        if (data) location.href = "{{ prefix }}/jobs/" + data.job; else button.disabled = false;
-      };
-    }
-    const copyButton = row.querySelector("[data-copy]");
-    if (copyButton) copyButton.onclick = () => {
-      copyOf = name;
-      document.getElementById("copy-title").textContent = `Copy ${name} to…`;
-      document.getElementById("copy-name").value = name;
-      document.getElementById("copy-memory").value = copyButton.dataset.memory;
-      document.getElementById("copy-cpus").value = copyButton.dataset.cpus;
-      copyDialog.showModal();
-      copyTargets();
-    };
-    const scriptButton = row.querySelector("[data-script]");
-    if (scriptButton) scriptButton.onclick = () => {
-      scriptOf = name;
-      document.getElementById("script-title").textContent = `Run a script on ${name}`;
-      document.getElementById("script-error").textContent = "";
-      document.getElementById("script-dialog").showModal();
-    };
-    row.querySelector("[data-delete]").onclick = async () => {
-      if (!confirm(`Take ${name} off OmniaCLI's list? The VM itself is not touched.`)) return;
-      if (await post(`${url}/delete`)) location.reload();
-    };
-  }
-  // ?change=<machine>: its form at once (the build wizard's "set its account")
-  const change = new URLSearchParams(location.search).get("change");
-  const changed = change && document.querySelector(`tr[data-machine="${CSS.escape(change)}"] [data-edit]`);
-  if (changed) changed.click();
-})();
+}
 </script>
 {% if vbox %}
 <script>

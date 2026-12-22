@@ -237,11 +237,17 @@ async def test_machines_through_the_routes(client, fake_vbox):
     assert (await client.post("/api/virtual-machines/build/explode", headers=auth())).status_code == 404
 
     page = await client.get("/vms", headers=auth())
-    assert page.status_code == 200
-    assert 'data-machine="build"' in page.text and "The build VM" in page.text
-    assert '<span class="badge" title="It builds programs">build</span>' in page.text
+    assert page.status_code == 200 and 'id="machine-dialog"' in page.text
+    # its machines are listed under Objects, each with its page
+    assert 'data-machine="build"' not in page.text and 'href="/objects/machine/build">build</a>' in page.text
     # both VirtualBox VMs are machines already: no "Add as machine" on their rows
     assert "<button type=\"button\" data-add-machine>" not in page.text
+    listed = (await client.get("/objects/machine", headers=auth())).text
+    assert "The build VM" in listed and 'id="object-new"' in listed and 'id="machine-dialog"' in listed
+    assert 'href="/vms">VirtualBox: its VMs, templates and disks</a>' in listed
+    page = (await client.get("/objects/machine/build", headers=auth())).text
+    assert 'id="object-change"' in page and 'id="object-delete"' in page and 'id="machine-dialog"' in page
+    assert '"role": "build"' in page and '"vm": "debian13"' in page and 'href="/vms"' not in page
 
     # the backup of another: not removed; renamed, the other follows
     resp = await client.post("/api/virtual-machines/build/delete", headers=auth())
@@ -263,7 +269,7 @@ async def test_machines_kept_when_virtualbox_is_gone(client, monkeypatch):
     monkeypatch.setattr(vbox, "VBOXMANAGE", "/nowhere/VBoxManage")
     page = await client.get("/vms", headers=auth())
     assert page.status_code == 200
-    assert 'data-machine="build"' in page.text and "not on the PATH" in page.text
+    assert "not on the PATH" in (await client.get("/objects/machine/build", headers=auth())).text
     assert "template-dialog" not in page.text and "New VM from a template" not in page.text
     resp = await client.post("/api/virtual-machines/build/start", headers=auth())
     assert resp.status_code == 400 and "not on the PATH" in resp.json()["error"]
@@ -500,8 +506,8 @@ async def test_commands_through_the_routes(client, fake_vbox, short_idle):
     resp = await client.post("/api/virtual-machines/build/script", headers=auth(), json={"script": ""})
     assert resp.status_code == 400 and "no script" in resp.json()["error"]
     assert (await client.post("/api/virtual-machines/build/run/build", headers=auth("dev"))).status_code == 403
-    page = (await client.get("/vms", headers=auth())).text
-    assert 'data-run="build"' in page and "commands as builder" in page
+    page = (await client.get("/objects/machine/build", headers=auth())).text
+    assert 'data-object-action="run"' in page and "<label>Commands as</label><span>builder</span>" in page
 
 
 async def test_shutdown_waits_until_it_ran_long_enough(client, fake_vbox):
@@ -1065,8 +1071,9 @@ async def test_shared_spaces_reach_the_machines(client, fake_vbox, tmp_path):
     assert "Shared space scripts on build: S: and \\\\vboxsvr\\omniacli-scripts" in log
     assert "WARNING: X: is taken on build by its shared folder work:" in log
     assert "WARNING: Z: is taken on build by the guest's letters for its shared folders share" in log
-    page = (await client.get("/vms", headers=auth())).text
-    assert "logs, out (Z:), scripts (S:), xs (X:)" in page and "logs, scripts (T:), read only" in page
+    page = (await client.get("/objects/machine/build", headers=auth())).text
+    assert "logs, out (Z:), scripts (S:), xs (X:)" in page
+    assert "logs, scripts (T:), read only" in (await client.get("/objects/machine/other", headers=auth())).text
 
     # renamed, a letter changed, one removed: at the next start
     await client.post("/api/virtual-machines/build/poweroff", headers=auth())

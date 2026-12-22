@@ -40,9 +40,10 @@ async def test_a_developer_uses_a_machine_an_admin_defined(client, call, fake_vb
     page = (await client.get("/objects/machine/build", headers=auth("dev"))).text
     assert "The build VM" in page and "/b.sh" in page and "--release" not in page and "Used in" in page
     assert 'data-object-action="run"' in page and 'data-object-action="script"' not in page
-    # its page is an admin's, as before
-    assert 'href="/vms"' not in page and 'href="/vms"' in (await client.get("/objects/machine/build",
-                                                                           headers=auth())).text
+    # changed by an admin, on its page
+    assert 'id="object-change"' not in page and 'id="machine-dialog"' not in page
+    assert 'id="object-change"' in (await client.get("/objects/machine/build", headers=auth())).text
+    assert 'href="/jobs?machine=build"' in page
     done = await call("run", "simulate", user="dev", command="build")
     assert done["possible"] and "is stopped: it is started" in texts(done) and "It runs /b.sh --release" in texts(done)
     assert fake_vbox()["vms"][0]["state"] == "poweroff"

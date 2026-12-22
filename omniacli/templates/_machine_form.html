@@ -1,0 +1,173 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# The dialog that adds, changes and removes a virtual machine (MachineType's
+   form_template): the object pages and the VirtualBox page include it once.
+   form: {"types": the types of machine, "links": the linked OmniaCLIs,
+   "names": the machines there are}. omniaObjectForm.open(name, data): no
+   name, a new machine (data: what is known of it already);
+   omniaObjectForm.remove(name) takes it off the list, the VM itself untouched. -#}
+{% from "_field.html" import field_input %}
+<dialog id="machine-dialog">
+  <form method="dialog" id="machine-form">
+    <h2 id="machine-title">Virtual machine</h2>
+    <div class="form-grid">
+      <label for="machine-name">Name</label>
+      <div><input type="text" id="machine-name" class="mono" maxlength="63" required placeholder="build-windows">
+        <span class="muted">letters, digits and . _ -</span></div>
+      <label for="machine-label">Description</label>
+      <div><input type="text" id="machine-label" maxlength="200"></div>
+      <label for="machine-role">Role</label>
+      <div><select id="machine-role"><option value="">any</option><option value="build">build: it builds programs</option><option value="test">test: it installs and tests what is built</option></select></div>
+      <label for="machine-type">Type</label>
+      <div><select id="machine-type">{% for t in form.types %}<option value="{{ t.name }}" data-account="{{ t.default_user if t.uses_credentials else '' }}" data-uses-account="{{ 1 if t.uses_credentials else '' }}" {% if t.why %}disabled{% endif %}>{{ t.label }}{% if t.why %} ({{ t.why }}){% endif %}</option>{% endfor %}</select></div>
+    </div>
+    {% for t in form.types %}
+    <div class="form-grid" data-type-fields="{{ t.name }}" hidden>
+      {% for f in t.fields %}
+      <label for="mf-{{ t.name }}-{{ f.key }}">{{ f.label }}</label>
+      <div>{{ field_input(f, "mf-" ~ t.name ~ "-" ~ f.key) }}{% if f.help %} <span class="muted">{{ f.help }}</span>{% endif %}</div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+    <div class="form-grid" id="machine-account" hidden>
+      <label for="machine-guest-user">Account in it</label>
+      <div><input type="text" id="machine-guest-user" class="mono" autocomplete="off">
+        <span class="muted">the user its commands run as</span></div>
+      <label for="machine-guest-password">Its password</label>
+      <div><input type="password" id="machine-guest-password" autocomplete="new-password" placeholder="blank: the saved one stays">
+        <span class="muted">kept by OmniaCLI, readable by its owner only</span></div>
+    </div>
+    <h3 style="margin-bottom: 4px">Commands</h3>
+    <p class="muted" style="margin-top: 0">Called by their name from its page and by <span class="mono">omniacli machine run</span>; a backup machine
+      declares the same names. Script: its full path in the machine. Arguments: one line, split as a shell does.</p>
+    <table id="machine-commands">
+      <thead><tr><th>Name</th><th>Label</th><th>Script</th><th>Arguments</th><th>Timeout (s)</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="actions"><button type="button" id="machine-command-add">Add command</button></div>
+    <h3 style="margin-bottom: 4px">Variables</h3>
+    <p class="muted" style="margin-top: 0">What is where on this machine, one for each line: a recipe names it
+      <span class="mono">{machine:python312}</span>, and each machine says its own.</p>
+    <textarea id="machine-variables" class="mono" rows="4" spellcheck="false" style="width: 100%; box-sizing: border-box"
+      placeholder="python312=C:\Python312\python.exe"></textarea>
+    <div class="form-grid">
+      <label for="machine-backup-link">Backup on</label>
+      <div><select id="machine-backup-link"><option value="">this OmniaCLI</option>{% for l in form.links %}<option value="{{ l }}">link {{ l }}</option>{% endfor %}</select></div>
+      <label for="machine-backup-vm">Backup machine</label>
+      <div><input type="text" id="machine-backup-vm" class="mono" list="machine-names" placeholder="none">
+        <span class="muted">the machine a job goes to when this one is busy or does not answer</span>
+        <datalist id="machine-names">{% for n in form.names %}<option value="{{ n }}">{% endfor %}</datalist></div>
+    </div>
+    <p class="error" id="machine-error"></p>
+    <div class="actions">
+      <button type="submit" value="save">Save</button>
+      <button type="button" id="machine-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<script>
+const omniaObjectForm = (function () {
+  const api = {{ (prefix ~ "/api/virtual-machines/") | tojson }}, pages = {{ (prefix ~ "/objects/machine/") | tojson }};
+  async function post(url, body, box) {
+    box.textContent = "";
+    const resp = await fetch(api + url, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})}).catch(() => null);
+    const data = resp ? await resp.json().catch(() => ({})) : {};
+    if (!resp || !resp.ok) { box.textContent = data.error || data.detail || (resp ? "Error " + resp.status : "OmniaCLI cannot be reached"); return null; }
+    return data;
+  }
+  const dialog = document.getElementById("machine-dialog"), dialogError = document.getElementById("machine-error");
+  const typeSelect = document.getElementById("machine-type");
+  const groups = () => dialog.querySelectorAll("[data-type-fields]");
+  const accountBox = document.getElementById("machine-account");
+  const showType = () => {
+    for (const g of groups()) {
+      g.hidden = g.dataset.typeFields !== typeSelect.value;
+      // the fields of the other types are not asked: a required one would stop the save
+      for (const input of g.querySelectorAll("[data-k]")) input.disabled = g.hidden;
+    }
+    const option = typeSelect.selectedOptions[0];
+    accountBox.hidden = !(option && option.dataset.usesAccount);
+  };
+  const commandRows = document.querySelector("#machine-commands tbody");
+  function addCommand(c) {
+    const tr = commandRows.insertRow();
+    for (const [key, size, cls] of [["name", 12, "mono"], ["label", 14, ""], ["script", 26, "mono"], ["args", 18, "mono"], ["timeout", 6, "mono"]]) {
+      const input = document.createElement("input");
+      input.type = key === "timeout" ? "number" : "text"; input.dataset.c = key; input.size = size;
+      if (cls) input.className = cls;
+      input.value = c[key] === undefined || c[key] === null ? (key === "timeout" ? 3600 : "") : c[key];
+      tr.insertCell().appendChild(input);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.textContent = "Remove"; remove.onclick = () => tr.remove();
+    tr.insertCell().appendChild(remove);
+  }
+  document.getElementById("machine-command-add").onclick = () => addCommand({});
+  typeSelect.onchange = showType;
+  let original = "";
+  // data: {name, label, role, type, backup, values, commands, variables, account}; values: the type's keys
+  function open(name, data) {
+    const model = data || {};
+    original = name || "";
+    document.getElementById("machine-title").textContent = original ? `Machine ${original}` : "New virtual machine";
+    document.getElementById("machine-name").value = model.name || original;
+    document.getElementById("machine-label").value = model.label || "";
+    document.getElementById("machine-role").value = model.role || "";
+    if (model.type) typeSelect.value = model.type;
+    if (!typeSelect.value || typeSelect.selectedOptions[0].disabled) {
+      const usable = [...typeSelect.options].find((o) => !o.disabled);
+      if (usable) typeSelect.value = usable.value;
+    }
+    showType();
+    for (const g of groups()) {
+      for (const input of g.querySelectorAll("[data-k]")) {
+        const value = (model.values || {})[input.dataset.k];
+        if (value === undefined) { input.type === "checkbox" ? (input.checked = input.defaultChecked) : (input.value = input.defaultValue || (input.tagName === "SELECT" ? input.options[0].value : "")); continue; }
+        if (input.type === "checkbox") input.checked = !!value; else input.value = value;
+      }
+    }
+    commandRows.replaceChildren();
+    for (const c of model.commands || []) addCommand(c);
+    document.getElementById("machine-variables").value =
+      Object.entries(model.variables || {}).map(([key, value]) => `${key}=${value}`).join("\n");
+    document.getElementById("machine-guest-user").value = model.account || (typeSelect.selectedOptions[0] || {dataset: {}}).dataset.account || "";
+    document.getElementById("machine-guest-password").value = "";
+    document.getElementById("machine-backup-link").value = (model.backup || {}).link || "";
+    document.getElementById("machine-backup-vm").value = (model.backup || {}).vm || "";
+    dialogError.textContent = "";
+    dialog.showModal();
+  }
+  document.getElementById("machine-cancel").onclick = () => dialog.close();
+  document.getElementById("machine-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = {};
+    const group = dialog.querySelector(`[data-type-fields="${CSS.escape(typeSelect.value)}"]`);
+    for (const input of group ? group.querySelectorAll("[data-k]") : []) {
+      values[input.dataset.k] = input.type === "checkbox" ? input.checked : input.value.trim();
+    }
+    const commands = {};
+    for (const tr of commandRows.rows) {
+      const get = (key) => tr.querySelector(`[data-c="${key}"]`).value.trim();
+      if (!get("name") && !get("script")) continue;
+      commands[get("name")] = {script: get("script"), args: get("args"), label: get("label"), timeout: Number(get("timeout")) || 3600};
+    }
+    const name = document.getElementById("machine-name").value.trim();
+    const data = await post("save", {original, name,
+      commands, variables: document.getElementById("machine-variables").value, guest_user: document.getElementById("machine-guest-user").value.trim(),
+      guest_password: document.getElementById("machine-guest-password").value,
+      label: document.getElementById("machine-label").value, role: document.getElementById("machine-role").value, type: typeSelect.value, values,
+      backup_vm: document.getElementById("machine-backup-vm").value.trim(),
+      backup_link: document.getElementById("machine-backup-link").value},
+      dialogError);
+    // its page, under the name it has now
+    if (data) location.href = pages + encodeURIComponent(name);
+  });
+  // {error} as omniaPost answers
+  async function remove(name) {
+    const box = {textContent: ""};
+    const data = await post(`${encodeURIComponent(name)}/delete`, {}, box);
+    return data || {error: box.textContent};
+  }
+  return {open, remove};
+})();
+</script>

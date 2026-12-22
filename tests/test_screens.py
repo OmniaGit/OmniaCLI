@@ -116,7 +116,6 @@ def test_the_screen_of_a_machine(env, tmp_path, monkeypatch, fake_vbox):  # noqa
     with TestClient(app) as c:
         page = c.get("/vms/builder/screen", headers=browser(app, "admin"))
         assert page.status_code == 200 and URL in page.text
-        assert "/vms/builder/screen" in c.get("/vms", headers=browser(app, "admin")).text
         assert "/vms/builder/screen" in c.get("/objects/machine/builder", headers=browser(app, "admin")).text
         assert c.get("/vms/none/screen", headers=browser(app, "admin")).status_code == 404
         assert c.get("/vms/builder/screen", headers=browser(app, "dev")).status_code == 403

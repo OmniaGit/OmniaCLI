@@ -140,8 +140,8 @@ async def test_a_build_takes_its_machine_and_lets_it_go(client, fake_vbox, tmp_p
     page = (await client.get("/jobs?machine=builder&kind=machine", headers=auth())).text
     assert f'data-job="{step["id"]}"' in page and f'data-job="{job}"' not in page
     assert '<a href="/jobs?machine=builder" title="Jobs of the virtual machine builder">builder</a>' in page
-    vms_page = (await client.get("/vms", headers=auth())).text
-    assert 'href="/jobs?machine=builder"' in vms_page
+    machine_page = (await client.get("/objects/machine/builder", headers=auth())).text
+    assert 'href="/jobs?machine=builder"' in machine_page
     saved = json.loads((client.settings.jobs_dir / f"{job}.json").read_text())
     assert saved["kind"] == "build" and saved["machines"] == ["builder", "tester"]
     # its token is no more

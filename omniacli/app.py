@@ -3864,6 +3864,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         row.update(state=now.state, detail=now.detail, ready=now.ready)
         return row
 
+    def machine_form(vms: "dict | None" = None) -> dict:
+        """What the dialog that adds and changes a machine is drawn with (_machine_form.html)."""
+        if vms is None:
+            try:
+                vms = virtualmachines.load(settings.virtual_machines_file, vm_types())
+            except ConfigError:
+                vms = {}
+        types = [{"name": n, "label": t.label, "why": t.available(), "fields": t.fields(),
+                  "uses_credentials": t.uses_credentials, "default_user": t.default_user}
+                 for n, t in sorted(vm_types().items())]
+        return {"types": types, "links": sorted(settings.link_targets), "names": sorted(vms)}
+
     @app.get("/vms", dependencies=[Depends(admin)])
     async def vms_page(request: Request):
         if not _vm_page_offered() and not settings.virtual_machines_file.exists():
@@ -3873,15 +3885,11 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             vms = virtualmachines.load(settings.virtual_machines_file, vm_types())
         except ConfigError as exc:
             vms, vm_error = {}, str(exc)
-        with vbox.read_once():
-            # every VM of VirtualBox read once, all together; the rows of the
-            # machines then use what was read
-            if vbox.available():
-                try:
-                    found = await vbox.machines()
-                except vbox.VBoxError as exc:
-                    error = str(exc)
-            machines = list(await asyncio.gather(*(vm_row(vm) for vm in vms.values())))
+        if vbox.available():
+            try:
+                found = await vbox.machines()
+            except vbox.VBoxError as exc:
+                error = str(exc)
         problems = virtualmachines.check_backups(vms, set(settings.link_targets))
         try:
             config = spaces.load()
@@ -3909,13 +3917,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 row["link"] = link if link in settings.link_targets else ""
                 row["machines"] = by_vbox.get(m.name, []) + by_vbox.get(m.uuid, [])
                 rows.append(row)
-        types = [{"name": n, "label": t.label, "why": t.available(), "fields": t.fields(),
-                  "uses_credentials": t.uses_credentials, "default_user": t.default_user}
-                 for n, t in sorted(vm_types().items())]
         return _TEMPLATES.TemplateResponse(request, "vms.html", {
             "vms": rows, "error": error, "templates": [r for r in rows if r["template"] is not None],
             "passwords_file": settings.vm_passwords_file, "vbox": vbox.available(),
-            "machines": machines, "vm_error": vm_error, "vm_problems": problems, "vm_types": types,
+            "vm_error": vm_error, "vm_problems": problems, "form": machine_form(vms),
             "links": sorted(settings.link_targets), "machines_file": settings.virtual_machines_file,
             "shares": shares, "shares_folder": shares_folder, "shares_file": settings.vm_shares_file,
             "storages": storages, "storages_file": settings.vm_storages_file,
@@ -5142,7 +5147,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                  **{f"{builds.MACHINE_PLACE}{name}": value for name, value in vm.variables.items()}}
         missing = sorted(builds.machine_variables(recipe) - set(vm.variables))
         if missing:
-            raise JobFailed(f"{vm.name} has no variable {', '.join(missing)}: give it on the Virtual machines page "
+            raise JobFailed(f"{vm.name} has no variable {', '.join(missing)}: give it in its form (its page, Objects › Virtual machines) "
                             "of its OmniaCLI")
         cmd = where["cmd"]
         # the folder of the builds must be there: a machine that was
@@ -7628,7 +7633,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         "servers": ServerService(settings, jobs, link_clients, consumers, run_state),
         "machines": MachineService(virtual_machines, vm_row, machine_job, machine_would, copy_machine, copy_would,
                                    lambda: sorted(settings.link_targets), machine_users,
-                                   lambda vm: bool(vm.type in vm_types() and vm_types()[vm.type].can_show)),
+                                   lambda vm: bool(vm.type in vm_types() and vm_types()[vm.type].can_show),
+                                   machine_form),
         "spaces": spaces,
         "balance": balance,
         "uploads": UploadService(settings),

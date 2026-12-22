@@ -94,11 +94,13 @@ name ends with `/`.
 
 ## Virtual machines as objects
 
-Above the VirtualBox list, the page lists the **virtual machines** of
-OmniaCLI: machines it starts, shuts down, restarts and powers off, each time
+**Objects › Virtual machines** lists the **virtual machines** of
+OmniaCLI, each with its page: its actions, its load and the job running on
+it, **Change…** and **Delete**; **New…** on the list adds one, and so does
+**Add as machine** on a VM of the VirtualBox page. Machines it starts, shuts down, restarts and powers off, each time
 as a job (its log on the Jobs page, its Stop), and on which it runs
 commands (install a program, run a script that is in the machine), each a
-job too, from the page, a build script (`omniacli machine run … --wait`)
+job too, from its page, a build script (`omniacli machine run … --wait`)
 or MCP; a command goes to the machine's backup on a linked OmniaCLI when
 the machine is busy or cannot take it.
 
@@ -162,9 +164,9 @@ build-windows:
   list's jobs (a VM made from a template), so the two never run at once on
   the same VM.
 - **Commands**: each machine has its own, given a name (lower case, digits,
-  `-`, `_`) in its form on the page: a button per command on its row, and
+  `-`, `_`) in its form: the action **Run a command** of its page, and
   the name a build script will call (`omniacli machine run`, a later step);
-  a backup machine declares the same names. **Run script…** on the row runs
+  a backup machine declares the same names. **Run a program** on its page runs
   a program or script of the machine once, by its path. Either is a job of
   the machine: a stopped machine is started first, and the job ends with
   its command (a build's result is there at once, a command sent to a
@@ -173,7 +175,7 @@ build-windows:
   one (also when the start or the command failed): every command for it
   starts the wait again, and none is cut short by it (a job running on the
   machine or its VM, or waiting for it, makes the shutdown wait again).
-  The job's log and the machine's row say when it shuts down. A machine
+  The job's log and the machine's page say when it shuts down. A machine
   that was running, or that a person started, stopped or restarted by
   hand, is left as it is. OmniaCLI keeps this while it runs: restarted, it
   forgets the machines it started, which then stay running. The job fails when the program exits with a code other than 0.
@@ -196,7 +198,7 @@ build-windows:
   default) and its password in the form, and keeps them in
   `vm_passwords.yaml` (readable by OmniaCLI's user only), under the VM's
   UUID, where the VMs made from a template keep theirs. A blank password in
-  the form keeps the saved one. With no account saved the row says so and
+  the form keeps the saved one. With no account saved its page says so and
   its commands fail saying so. `guestcontrol run` exits 0 when the program
   succeeded, 32 plus the program's exit code when it failed, and 1 when it
   could not run it (a missing program, a refused login): *verified* on the
@@ -250,7 +252,7 @@ build-windows:
   the backup started the VM and ran it; Ctrl-C on `omniacli machine run`
   stopped the job here and there, and the job there powered the VM off
   after its 180 s.
-- **Remove** takes the machine off the list only: the VM is not touched.
+- **Delete** on its page takes the machine off the list only: the VM is not touched.
 - **On the Dashboard** (admins), a row per machine with the same CPU,
   network and disk widgets as this machine's and the linked ones': every
   5 s OmniaCLI asks each type what a running machine uses
@@ -279,7 +281,7 @@ build-windows:
       build-windows 'C:\Windows\System32\cmd.exe' /c 'Z:\_build\api\client.bat'
   ```
 
-  `script` is the page's **Run script** (no backup machine: a named
+  `script` is **Run a program** of its page (no backup machine: a named
   command goes there, a program given by its path does not); its arguments
   after `--` when one starts with `-`, the options before it. The build
   scripts of the OmniaSolutions projects write each step as a `.bat` on the
@@ -308,7 +310,7 @@ build-windows:
 
 ### A VM copied to a linked OmniaCLI
 
-**Copy to…** on the row of a VirtualBox machine copies its VM to the
+**Copy to a link** on the page of a VirtualBox machine copies its VM to the
 OmniaCLI of a link (admins only; the link's token an admin's there), as a
 job of the machine. The VM stays here as it was.
 
@@ -601,7 +603,7 @@ side; the build script and the sources stay on this host.
   the build (`POST /api/virtual-machines/<machine>/hold`, the link's
   token with the admin role there). Held, only the build's steps run on
   it there (another job is refused, its backups and other builds do not
-  take it, its row shows it busy) until this OmniaCLI lets it go at the
+  take it, its page shows it busy) until this OmniaCLI lets it go at the
   end (`.../release`). If this OmniaCLI stops or loses the link first,
   the hold ends there by itself 30 minutes after the last step. Busy
   there, or the link down, counts as busy: the build waits, or takes the
@@ -920,8 +922,8 @@ machines, the installers and how they install, the actions, a summary;
 Save, or Save and run. A machine with no role gets the role it has in
 the build; one whose account is not saved is said so, with a link to
 its form. The runs below can be filtered by machine and by kind (build,
-install, virtual machine, shared space); each machine's row on the
-Virtual machines page links to its jobs. Every job keeps its kind and
+install, virtual machine, shared space); each machine's page
+links to its jobs. Every job keeps its kind and
 the machines it ran on.
 
 ### Flows

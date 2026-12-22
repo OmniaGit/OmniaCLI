@@ -2,7 +2,7 @@
 {% extends "base.html" %}
 {% block title %}Screen of {{ vm.name }} · OmniaCLI{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
-{{ crumbs([("Dashboard", "/"), ("Virtual machines", "/vms"), (vm.name, "/objects/machine/" ~ vm.name), ("Screen", None)]) }}
+{{ crumbs([("Dashboard", "/"), ("Virtual machines", "/objects/machine"), (vm.name, "/objects/machine/" ~ vm.name), ("Screen", None)]) }}
 {% endblock %}
 {% block content %}
 <style>
@@ -71,7 +71,7 @@
       if (typeof event.data !== "string") { try { await draw(event.data); } finally { next(); } return; }
       const said = JSON.parse(event.data);
       if (said.state === "off") {
-        stateText.textContent = "it is off: its screen comes when it starts (Virtual machines page)";
+        stateText.textContent = "it is off: its screen comes when it starts (Start on its page)";
         pen.fillRect(0, 0, canvas.width, canvas.height);
       } else if (said.state === "on") {
         stateText.textContent = said.absolute ? "" : "without its Guest Additions the pointer may drift from yours";

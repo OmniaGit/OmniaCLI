@@ -950,8 +950,8 @@ there; SSH encrypts it. The row shows the tunnel's state and why it is down;
 ### Virtual machines
 
 Where VirtualBox is installed (`VBoxManage` on the PATH of OmniaCLI's user),
-the admins get **Objects → Virtual machines**, and from its list *Add, change
-or remove one*: the VirtualBox machines of that user, started, shut down or
+the admins get **Objects → Virtual machines**, and from its list the
+**VirtualBox** page: the VirtualBox machines of that user, started, shut down or
 powered off from there. A VM you prepared, with OmniaCLI installed in it, is
 marked as a **template**; **New VM from a template** copies it with the disk, CPUs and memory asked, gives the copy its
 own host name, machine-id, SSH keys and a random root password (kept in
@@ -960,12 +960,13 @@ grows its root partition, and adds a link through SSH to its OmniaCLI: its
 servers then show on the Dashboard under Linked. What a template needs and
 every step: [docs/vms.md](docs/vms.md).
 
-Above them, the page lists the **virtual machines** (`virtual_machines.yaml`
-next to the servers file): machines of a type given by a plugin (built in: a
+**Objects → Virtual machines** lists the **virtual machines** (`virtual_machines.yaml`
+next to the servers file), each with its page, where it is changed or removed
+(**New…** on the list, or **Add as machine** on a VM of the VirtualBox page, adds one): machines of a type given by a plugin (built in: a
 VirtualBox VM), each with an optional backup machine here or on a linked
 OmniaCLI, started, shut down, restarted or powered off as jobs, and each
 with its own named commands (a script of the machine), run as jobs too from
-the page, from a build script (`omniacli machine run <machine> <command>
+its page, from a build script (`omniacli machine run <machine> <command>
 --wait`, or `omniacli machine script <machine> <program> [args] --wait` for
 a program by its path, with a link token of role admin) or through MCP
 ([docs/vms.md](docs/vms.md), "Virtual machines as objects").
@@ -1530,7 +1531,7 @@ passed in the others.
   | In the recipe | What it is | Who says where |
   |---|---|---|
   | `{repo:<name>}` | the sources of one of its repositories, at the run's commit | OmniaCLI |
-  | `{machine:<name>}` | a program or a folder of the machine that does it | the **Variables** of that machine (Virtual machines page) |
+  | `{machine:<name>}` | a program or a folder of the machine that does it | the **Variables** of that machine (its form, Objects → Virtual machines) |
   | `{space:<name>}` | where a copy goes | the space of the OmniaCLI that runs it |
   | `{output}`, `{work}`, `{tools}` | the folders of the block, and OmniaCLI's tools | OmniaCLI |
   | `{local}` | a folder of the block's own on the machine's disk, faster than those (`builds_local`) | OmniaCLI |
@@ -2111,7 +2112,7 @@ provides: OmniaCLI installed by hand on Python 3.9 runs without it.
 | `list_backups` | (admin token) an instance's backups, each with its download path |
 | `read_server` | (admin token) a server's whole configuration, active or draft |
 | `add_draft_server` | (admin token) a new server, always a **draft**: it goes live only with Test & activate on the web |
-| `list_machines` | (admin token) the virtual machines of the Virtual machines page: state, whether it takes commands, its commands, the account they run as |
+| `list_machines` | (admin token) the virtual machines of Objects → Virtual machines: state, whether it takes commands, its commands, the account they run as |
 | `machine_action` | (admin token) start, shutdown, restart or poweroff a virtual machine, as a job of it |
 | `run_machine_command` | (admin token) one of a virtual machine's named commands, as a job of it (a stopped machine is started first, and shut down after 10 minutes with no command); fails when the program exits with a code other than 0 |
 | `run_machine_script` | (admin token) a program or script of a virtual machine, by its path, once; `args` one line, `timeout` in seconds |

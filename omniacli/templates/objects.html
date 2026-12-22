@@ -8,7 +8,7 @@
 <h1>{{ kind.plural }}</h1>
 <p class="muted">{{ kind.about }}{% if file %} Kept in <span class="mono">{{ file }}</span>.{% endif %}</p>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
-{% if page and is_admin %}<div class="actions" style="margin-bottom: 12px"><a class="button" href="{{ prefix }}{{ page }}">Add, change or remove one</a></div>{% endif %}
+{% if page and is_admin %}<div class="actions" style="margin-bottom: 12px"><a class="button" href="{{ prefix }}{{ page }}">{{ kind.page_label }}</a></div>{% endif %}
 {% if is_admin and not error and own %}
 <div class="actions" style="margin-bottom: 12px">
   <button type="button" id="object-new">New…</button>
@@ -49,7 +49,7 @@
       {% if r.label %}<br><span class="muted">{{ r.label }}</span>{% endif %}</td>
     <td>{{ r.summary }}{% if r.error %}<span class="error">{{ r.error }}</span>{% endif %}</td>
     {% if loads %}<td>{% if not r.error %}{{ load_row(r.name) }}{% endif %}</td>{% endif %}
-    <td>{% if r.error and is_admin and file %}<button type="button" class="danger" data-object-delete="{{ r.name }}">Delete</button>{% endif %}</td>
+    <td>{% if r.error and is_admin and (file or kind.form_template) %}<button type="button" class="danger" data-object-delete="{{ r.name }}">Delete</button>{% endif %}</td>
   </tr>
   {% else %}
   <tr><td colspan="{{ 4 if loads else 3 }}" class="muted">None yet.</td></tr>
@@ -64,13 +64,15 @@
 <script>OmniaLoad.byName(document.querySelector('[data-list="objects"]'), {{ (prefix ~ kind.load_url) | tojson }}, {{ prefix | tojson }});</script>
 {% endif %}
 {% include "_object_post.html" %}
-{% if own and is_admin %}{% include "_object_form.html" %}{% endif %}
+{% if own and is_admin %}{% include kind.form_template or "_object_form.html" %}{% endif %}
 <script>
 document.getElementById("object-new")?.addEventListener("click", () => omniaObjectForm.open());
 for (const button of document.querySelectorAll("[data-object-delete]")) {
   button.addEventListener("click", async () => {
     if (!confirm(`Delete ${button.dataset.objectDelete}?`)) return;
-    const done = await omniaPost({{ (prefix ~ "/api/objects/" ~ kind.name ~ "/") | tojson }} + encodeURIComponent(button.dataset.objectDelete) + "/delete");
+    // a dialog of the type's own deletes its objects itself
+    const done = typeof omniaObjectForm !== "undefined" && omniaObjectForm.remove ? await omniaObjectForm.remove(button.dataset.objectDelete)
+      : await omniaPost({{ (prefix ~ "/api/objects/" ~ kind.name ~ "/") | tojson }} + encodeURIComponent(button.dataset.objectDelete) + "/delete");
     done.error ? alert(done.error) : location.reload();
   });
 }

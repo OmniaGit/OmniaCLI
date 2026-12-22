@@ -311,7 +311,7 @@ class VBoxLinux(VmType):
         account = host.credentials(m.uuid)
         if not account or not account.get("password"):
             raise JobFailed(f"{vm.name}: no account of the VM is saved: give its user and password in the "
-                            "machine's form (Virtual machines page)")
+                            "machine's form (Change on its page, Objects › Virtual machines)")
         folder = Path(tempfile.mkdtemp(prefix="cmd-", dir=host.private_dir))
         try:
             guest = vbox.Guest(m.uuid, account["password"], folder, user=account.get("user") or vbox.GUEST_USER)
@@ -384,7 +384,7 @@ class VBoxWindows(VBoxLinux):
         account = host.credentials(m.uuid)
         if not account or not account.get("password"):
             raise JobFailed(f"{vm.name}: no account of the VM is saved: give its user and password in the "
-                            "machine's form (Virtual machines page)")
+                            "machine's form (Change on its page, Objects › Virtual machines)")
         folder = Path(tempfile.mkdtemp(prefix="login-", dir=host.private_dir))
         try:
             secret = folder / "keys"

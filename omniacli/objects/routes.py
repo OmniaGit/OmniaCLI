@@ -100,14 +100,23 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
 
     def kept_here(kind) -> bool:
         """Whether its objects are made and changed with the form."""
-        return not isinstance(kind, ListedType) or kind.editable
+        return not isinstance(kind, ListedType) or kind.editable or bool(kind.form_template)
 
-    async def form_of(kind, me) -> list[dict]:
-        """The form, for who may use it."""
+    async def form_of(kind, me) -> list[dict] | dict:
+        """The form, for who may use it; a dialog of the type's own: what it is drawn with."""
         if not me.can("admin"):
             return []
         known = kind.choices(engine.context(kind, me))
-        return _form(kind, await known if inspect.isawaitable(known) else known)
+        known = await known if inspect.isawaitable(known) else known
+        return known if kind.form_template else _form(kind, known)
+
+    async def data_of(kind, record, me) -> dict:
+        """The object as its form shows it, for who may change it."""
+        if not me.can("admin"):
+            return {}
+        if kind.form_template:
+            return await kind.form_data(engine.context(kind, me), record.value)
+        return form_data(record)
 
     def config_text(record) -> str:
         return " ".join(str(x) for x in (record.name, record.label, record.data))
@@ -126,7 +135,7 @@ def install(app: FastAPI, engine: Engine, templates, anyone, admin) -> None:
         return templates.TemplateResponse(request, "object.html", {
             "kind": kind, "record": record, "view": view, "users": users, "running": running,
             "form": await form_of(kind, me),
-            "data": form_data(record) if me.can("admin") else {},
+            "data": await data_of(kind, record, me),
             "pages": kind.pages(engine.context(kind, me), record.value),
             "delete_note": kind.delete_note(record.value), "own_buttons": _dialogs(engine, kind, record, me),
             "page": page_of(kind, name) if isinstance(kind, ListedType) and me.can(kind.page_role) else "",

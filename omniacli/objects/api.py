@@ -235,6 +235,11 @@ class ObjectType(ABC):
     # where the load of its objects is read, by their names (_load.html,
     # OmniaLoad.byName): their rows and pages show it; "" none
     load_url: str = ""
+    # a dialog of its own that makes, changes and deletes its objects, in
+    # place of the form of its fields: a template defining omniaObjectForm
+    # with open(name, data) and remove(name) -> {error}; choices(ctx) is what
+    # it is drawn with, form_data(ctx, obj) the object as it shows it
+    form_template: str = ""
 
     @abstractmethod
     def fields(self) -> list:
@@ -271,6 +276,10 @@ class ObjectType(ABC):
     def choices(self, ctx: Context) -> dict[str, list]:
         """The choices of its form known only now: {field, or table.column:
         [(value, label)]}; it may be async."""
+        return {}
+
+    async def form_data(self, ctx: Context, obj: Any) -> dict:
+        """The object as the dialog of form_template shows it."""
         return {}
 
     async def form_button(self, ctx: Context, button: str, data: dict) -> dict:
@@ -330,6 +339,8 @@ class ListedType(ObjectType):
 
     # who may open page(name)
     page_role: str = "admin"
+    # the button of its list that opens page()
+    page_label: str = "Add, change or remove one"
     editable: bool = False
 
     async def save(self, ctx: Context, original: str, obj: Any, label: str) -> None:
@@ -357,7 +368,7 @@ class ListedType(ObjectType):
         return ""
 
 
-_ASYNC = ("describe", "used_by", "conflict", "found", "form_button")
+_ASYNC = ("describe", "used_by", "conflict", "found", "form_button", "form_data")
 _ASYNC_LISTED = ("save", "delete")
 
 

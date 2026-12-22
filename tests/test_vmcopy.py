@@ -173,8 +173,8 @@ async def test_a_vm_is_copied_whole_and_is_a_machine_there(world):
     assert again["status"] == "failed" and "already exists" in again["error"]
     page = await world.there.get("/vms", headers=auth())
     assert page.status_code == 200 and "disk1" in page.text
-    page = await world.here.get("/vms", headers=auth())
-    assert 'data-copy data-memory="12000" data-cpus="6"' in page.text
+    page = await world.here.get("/objects/machine/builder", headers=auth())
+    assert 'data-object-action="copy"' in page.text
 
 
 async def test_a_network_that_drops_and_a_lost_answer(world):

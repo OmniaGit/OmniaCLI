@@ -75,7 +75,7 @@
 </dialog>
 {% include "_checklist.html" %}
 {% include "_object_post.html" %}
-{% if own and is_admin %}{% include "_object_form.html" %}{% endif %}
+{% if own and is_admin %}{% include kind.form_template or "_object_form.html" %}{% endif %}
 <script>
 (function () {
   const page = {{ (prefix ~ "/objects/" ~ kind.name ~ "/" ~ (record.name | urlencode)) | tojson }};
@@ -146,9 +146,12 @@
     omniaObjectForm.open({{ record.name | tojson }}, {{ data | tojson }}));
   document.getElementById("object-delete")?.addEventListener("click", async () => {
     if (!confirm({{ ("Delete " ~ record.name ~ "? " ~ delete_note) | tojson }})) return;
-    const done = await omniaPost(`${api}/delete`);
+    // a dialog of the type's own deletes its objects itself
+    const done = omniaObjectForm.remove ? await omniaObjectForm.remove({{ record.name | tojson }}) : await omniaPost(`${api}/delete`);
     done.error ? alert(done.error) : location.href = {{ (prefix ~ "/objects/" ~ kind.name) | tojson }};
   });
+  // ?change=1: its form at once (a page that sends here to change it)
+  if (new URLSearchParams(location.search).get("change")) document.getElementById("object-change")?.click();
 })();
 </script>
 {% endblock %}
