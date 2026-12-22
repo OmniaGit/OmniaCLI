@@ -478,9 +478,10 @@ async def test_what_is_not_pushed_of_a_recipe_used_stops_the_run(client, fake_vb
     ran = await done(client, "recipe", "app", "run", stage="develop")
     assert ran["status"] == "failed" and "nothing was started" in ran["error"]
     assert buildhistory.load(client.settings.builds_dir, "app") == []
-    # the last build asked, and there is none
+    # the last build asked, and there is none: seen before it starts
     ran = await done(client, "recipe", "app", "run", stage="develop", unsent="last")
-    assert "never made in develop" in ran["result"]["blocks"]["lib"]["error"]
+    assert ran["status"] == "failed" and "never made in develop" in ran["error"], "\n".join(ran["lines"])
+    assert buildhistory.load(client.settings.builds_dir, "app") == []
     ran = await done(client, "recipe", "app", "run", stage="develop", unsent="pushed")
     assert ran["status"] == "success", "\n".join(ran["lines"])
     # with a build, it is taken whatever is new
@@ -491,3 +492,77 @@ async def test_what_is_not_pushed_of_a_recipe_used_stops_the_run(client, fake_vb
     assert ran["result"]["blocks"]["lib"]["taken"].endswith(".1.1"), "\n".join(ran["lines"])
     # the recipe alone looks at no working copy: it takes what is pushed
     assert (await done(client, "recipe", "lib", "run", stage="develop"))["status"] == "success"
+
+
+async def long(client, *args, **values):
+    """done, for a run of several recipes: their builds wait for the one machine."""
+    from .test_object_balancer import _job
+    asked = await ask(client, *args, **values)
+    for _ in range(10):
+        try:
+            return await _job(client, asked["job"])
+        except AssertionError:
+            continue
+    raise AssertionError(f"{asked['job']} did not end in 120 s")
+
+
+async def test_a_pull_uses_several_recipes_each_made_once(client, fake_vbox, tmp_path, monkeypatch):
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    await save(client, "recipe", "lib", **LIB)
+    # two recipes that both use lib, and a suite that pulls the three
+    for name in ("one", "two"):
+        await save(client, "recipe", name, **{**LIB, "product": name.title(), "blocks": [
+            {"name": "lib", "kind": "recipe", "detail": "lib"},
+            {"name": "build", "kind": "run", "after": "lib", "files": "*.exe"},
+            {"name": "copy", "kind": "copy", "after": "build", "detail": f"{{space:published}}/{name}"}],
+            "steps": [{"block": "build", "script": "{machine:make}", "args": f"{{output}}\\{name}.exe"}]})
+    suite = {"product": "Suite", "blocks": [{"name": "all", "kind": "pull", "detail": "one, two, lib"}]}
+    await save(client, "recipe", "suite", **suite)
+    builds_dir = client.settings.builds_dir
+    texts = [x["text"] for x in (await ask(client, "recipe", "suite", "run", "simulate", stage="develop"))["lines"]]
+    # lib is looked at once, where it is first needed
+    assert texts.count("all: one is made now, no clone yet of api") == 1, texts
+    assert "all: one, lib: lib is made now, no clone yet of api" in texts
+    assert sum(t.endswith("lib, Version 2026.1.1") for t in texts) == 1, texts
+    assert "all: two, lib: lib: made once in the run, as said above" in texts
+    assert "all: lib: made once in the run, as said above" in texts
+    ran = await long(client, "recipe", "suite", "run", stage="develop")
+    assert ran["status"] == "success", "\n".join(ran["lines"])
+    assert "lib is made now, never made in develop" in ran["result"]["plan"]
+    # lib made once though three need it, and its build is in the inputs of both
+    assert [e["status"] for e in buildhistory.load(builds_dir, "lib")] == ["success"]
+    lib = buildhistory.load(builds_dir, "lib")[0]["version"]
+    for name in ("one", "two"):
+        assert [i["version"] for i in buildhistory.load(builds_dir, name)[-1]["inputs"]] == [lib]
+    assert set(ran["result"]["blocks"]["all"]["versions"]) == {"one", "two", "lib"}
+    assert {i["name"] for i in buildhistory.load(builds_dir, "suite")[-1]["inputs"]} == {"one", "two", "lib"}
+    # nothing changed: all three taken, nothing made
+    ran = await long(client, "recipe", "suite", "run", stage="develop")
+    assert ran["status"] == "success" and "taken" in ran["result"]["blocks"]["all"], "\n".join(ran["lines"])
+    assert len(buildhistory.load(builds_dir, "lib")) == len(buildhistory.load(builds_dir, "one")) == 1
+    # followed when one is renamed; never twice the same input folder
+    kind = RecipeType()
+    recipe = kind.parse("suite", suite)
+    assert kind.follow(recipe, "recipe", "two", "second").block("all").detail == "one, second, lib"
+    assert ("recipe", "lib") in kind.uses(recipe)
+    with pytest.raises(ConfigError, match="the files of two recipes"):
+        kind.parse("suite", {**suite, "blocks": [*suite["blocks"], {"name": "lib", "kind": "recipe", "detail": "x"}]})
+    for detail in ("", "one, one", "suite", "one, bad name"):
+        with pytest.raises(ConfigError, match="names of other recipes"):
+            kind.parse("suite", {**suite, "blocks": [{"name": "all", "kind": "pull", "detail": detail}]})
+
+
+async def test_a_recipe_made_meanwhile_by_another_run_is_taken(client, fake_vbox, tmp_path, monkeypatch):
+    from .test_object_balancer import _job
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    await save(client, "recipe", "lib", **LIB)
+    for name in ("one", "two"):
+        await save(client, "recipe", name, **{**LIB, "product": name.title(), "sources": [], "steps": [], "blocks": [
+            {"name": "lib", "kind": "recipe", "detail": "lib"}]})
+    # two runs at once, both see lib never made: it is made by one, the other takes it
+    started = [await ask(client, "recipe", name, "run", stage="develop") for name in ("one", "two")]
+    ran = [await _job(client, s["job"]) for s in started]
+    assert all(r["status"] == "success" for r in ran), ["\n".join(r["lines"]) for r in ran]
+    assert [e["status"] for e in buildhistory.load(client.settings.builds_dir, "lib")] == ["success"]
+    said = ["\n".join(r["lines"]) for r in ran]
+    assert sum("made meanwhile by another run" in t for t in said) == 1, said

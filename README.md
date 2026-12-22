@@ -1554,6 +1554,14 @@ passed in the others.
   pushed* says to take the last build or to make what is pushed. A merge block
   comes after the recipes used; two recipes never use each other; one that is
   used is not deleted.
+- A **pull** block (its detail: `a, b, c`) uses several recipes the same way,
+  all at once, and gives their files in `{inputs}\<recipe>`: a recipe of a
+  whole suite may be a pull alone.
+- Before the first block, every recipe the run uses, and those they use in
+  turn, is looked at once: taken (which build) or made (why), written at the
+  top of the run's log; when that fails nothing is started. A recipe needed by
+  several is made once in the run, the others wait for it; one made meanwhile
+  by another run is taken when nothing changed since.
 - A machine of a linked OmniaCLI takes the sources by itself: a merge not
   pushed yet reaches it on the branch `omniacli/<job>`, deleted when the run
   ends.

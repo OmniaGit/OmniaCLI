@@ -12,16 +12,17 @@ from typing import Any
 
 from ... import builds, flows, recipeops, recipetimes
 from ...flowrun import SUCCESS
-from ...recipeops import (APPROVE, CHECK, COPY, KIND, KINDS, LAST, MERGE, PUSH, PUSHED, RUN, SPACE, STAGES, STOP, SUB,
-                          TAG, Block, Recipe, Source, Step, Sub)
+from ...recipeops import (APPROVE, CHECK, COPY, KIND, KINDS, LAST, MERGE, PULL, PUSH, PUSHED, RUN, SPACE, STAGES, STOP,
+                          SUB, TAG, USES, Block, Recipe, Source, Step, Sub, pulled)
 from ...virtualmachines import parse_machine_ref
 from .. import api
 from ..api import Action, ConfigError, Context, Field, JobFailed, ObjectType, Port, Table, View
 from ..repository import copies
 
 REPOSITORY, BALANCER, MACHINE, SPACES = "repository", "balancer", "machine", "space"
-WHAT = ((MERGE, "Merge the stage"), (SUB, "Use another recipe"), (RUN, "Run in a machine"), (CHECK, "Check the tests"),
-        (APPROVE, "Approval"), (PUSH, "Push the merges"), (TAG, "Tag the commits"), (COPY, "Copy the files"))
+WHAT = ((MERGE, "Merge the stage"), (SUB, "Use another recipe"), (PULL, "Use other recipes, all at once"),
+        (RUN, "Run in a machine"), (CHECK, "Check the tests"), (APPROVE, "Approval"), (PUSH, "Push the merges"),
+        (TAG, "Tag the commits"), (COPY, "Copy the files"))
 AFTER = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s+(if failed|always))?")
 UNSENT = ((STOP, "Stop, and say so"), (LAST, "Take the last build"), (PUSHED, "Make what is pushed"))
 SHOWN = 10  # runs on the page
@@ -96,9 +97,14 @@ def _check_blocks(recipe: Recipe) -> None:
         elif block.kind == SUB:
             if not builds.BUILD_NAME.fullmatch(block.detail) or block.detail == recipe.name:
                 raise ConfigError(f"{where}: its detail is the name of another recipe")
+        elif block.kind == PULL:
+            names = pulled(block)
+            if not names or any(not builds.BUILD_NAME.fullmatch(n) or n == recipe.name for n in names) \
+                    or len(set(names)) < len(names):
+                raise ConfigError(f"{where}: its detail is the names of other recipes, each once: a, b, c")
         elif block.kind == MERGE:
             # they push their own merges: one of the same repository made before is refused after
-            late = [b.name for b in recipe.blocks if b.kind == SUB and b not in recipe.before(block, SUB)]
+            late = [b.name for b in recipe.blocks if b.kind in USES and b not in recipe.before(block, b.kind)]
             if late:
                 raise ConfigError(f"{where}: it comes after the recipes it uses ({', '.join(late)})")
         elif block.kind == CHECK:
@@ -121,6 +127,11 @@ def _check_blocks(recipe: Recipe) -> None:
                 raise ConfigError(f"{where}: there is no merge before it to push")
         elif block.kind == TAG and not recipe.sources:
             raise ConfigError(f"{where}: the recipe has no repository to tag")
+    inputs = [name for _, name, _ in recipe.used()]
+    twice = sorted({n for n in inputs if inputs.count(n) > 1})
+    if twice:
+        raise ConfigError(f"{recipe.name}: {{inputs}}\\{twice[0]} would be the files of two recipes: a recipe block "
+                          "is named as no recipe a pull uses")
     for step in recipe.steps:
         if not any(b.name == step.block and b.kind == RUN for b in recipe.blocks):
             raise ConfigError(f"{recipe.name}: the step {step.label or step.script} is of {step.block or 'no block'}, "
@@ -155,14 +166,13 @@ async def _whole(ctx: Context, recipe: Recipe, above: tuple = ()) -> Sub:
     above = (*above, recipe.name)
     repositories, refs = await _ready(ctx, recipe)
     whole = Sub(recipe, repositories, refs, pending=await _pending(ctx, recipe) if len(above) > 1 else [])
-    for block in recipe.blocks:
-        if block.kind == SUB:
-            other = ctx.services["objects"].value(RecipeType.name, block.detail)
-            if other is None:
-                raise ConfigError(f"There is no recipe {block.detail}")
-            if other.name in above:
-                raise ConfigError(f"The recipes use each other: {' → '.join((*above, other.name))}")
-            whole.uses[block.name] = await _whole(ctx, other, above)
+    for _, name, used in recipe.used():
+        other = ctx.services["objects"].value(RecipeType.name, used)
+        if other is None:
+            raise ConfigError(f"There is no recipe {used}")
+        if other.name in above:
+            raise ConfigError(f"The recipes use each other: {' → '.join((*above, other.name))}")
+        whole.uses[name] = await _whole(ctx, other, above)
     return whole
 
 
@@ -239,8 +249,8 @@ class RecipeType(ObjectType):
                 Field("after", "After", placeholder="block, block if failed, block always"),
                 Field("stages", "Only in", placeholder="all", help="develop, test, production: some of them"),
                 Field("files", "Files", placeholder="*.exe", help="Run: what it makes. Copy: which of them"),
-                Field("detail", "Detail", help="Another recipe: its name. Check: tests failures <= 0. "
-                                               "Approval: 24h The question. "
+                Field("detail", "Detail", help="Another recipe: its name. Other recipes: a, b, c. "
+                                               "Check: tests failures <= 0. Approval: 24h The question. "
                                                "Copy: {space:<name>}/<folder>"),
             ), "Each starts when those it comes after have ended well; with none, at once. In a stage that is not its "
                "own a block is passed."),
@@ -251,7 +261,8 @@ class RecipeType(ObjectType):
                                                                       "the machine"),
                 Field("args", "Arguments", help='Split at spaces, "…" kept whole. {repo:<name>}: the sources of '
                                                 'a repository; {output}, {local}, {tools}, {python}; '
-                                                '{inputs}\\<block>: the files of the recipe a block uses'),
+                                                '{inputs}\\<block>: the files of the recipe a block uses, '
+                                                '{inputs}\\<recipe> of each recipe a pull uses'),
                 Field("timeout", "Seconds at most", kind="number", default=3600),
                 Field("desktop", "Desktop", kind="checkbox", help="In the desktop session, for what has windows"),
             ), "In this order."),
@@ -333,7 +344,7 @@ class RecipeType(ObjectType):
         for name in recipe.machines:
             kind, colon, other = name.partition(":")
             out += [(BALANCER, other)] if kind == BALANCER and colon else [] if colon else [(MACHINE, name)]
-        out += [(self.name, b.detail) for b in recipe.blocks if b.kind == SUB]
+        out += [(self.name, n) for n in dict.fromkeys(n for _, _, n in recipe.used())]
         return out + [(SPACES, m.group(1)) for b in recipe.blocks if b.kind == COPY
                       and (m := SPACE.fullmatch(b.detail))]
 
@@ -357,6 +368,9 @@ class RecipeType(ObjectType):
             for row in data["blocks"]:
                 if row["kind"] == SUB and row["detail"] == old:
                     row["detail"] = new
+                elif row["kind"] == PULL:
+                    row["detail"] = ", ".join(new if n == old else n for n in pulled(Block("", PULL,
+                                                                                            detail=row["detail"])))
         elif type == SPACES:
             for row in data["blocks"]:
                 match = SPACE.fullmatch(row.get("detail", "")) if row["kind"] == COPY else None
@@ -369,7 +383,7 @@ class RecipeType(ObjectType):
             _, refs = await _ready(ctx, recipe)
         except ConfigError as exc:
             return str(exc)
-        ahead, seen = [b.detail for b in recipe.blocks if b.kind == SUB], set()
+        ahead, seen = [n for _, _, n in recipe.used()], set()
         gone = [n for n in ahead if n not in others]
         if gone:
             return f"There is no recipe {gone[0]}"
@@ -379,7 +393,7 @@ class RecipeType(ObjectType):
                 return f"The recipes would use each other: {recipe.name} is used by one it uses"
             if name not in seen and name in others:
                 seen.add(name)
-                ahead += [b.detail for b in others[name].blocks if b.kind == SUB]
+                ahead += [n for _, _, n in others[name].used()]
         fixed = recipeops.absolute(recipe)
         if fixed:
             return (f"A recipe names no path of one computer ({'; '.join(fixed)}): {{repo:<name>}}, "
