@@ -1355,7 +1355,9 @@ Port 80 answers the challenges of Let's Encrypt (from
 `/var/lib/omniacli-acme`) and sends the rest to https; 443 proxies to the
 instance on `127.0.0.1` (the headers of `proxy_mode`, `/websocket` upgraded:
 to the http port when `workers` is 0, as in the template, to the websocket
-port otherwise). Once, the helper adds `/etc/nginx/conf.d/omniacli.conf`
+port otherwise; a websocket under any other path is upgraded too, for the
+CAD services of a template, by a `map` of the workspace's own
+`$omniacli_<workspace>_connection`). Once, the helper adds `/etc/nginx/conf.d/omniacli.conf`
 with `server_names_hash_bucket_size 256` (nginx's 64 does not hold these
 names), unless the machine's nginx sets it already. The job runs again when
 an instance is created or removed and when the domain changes; **Publish

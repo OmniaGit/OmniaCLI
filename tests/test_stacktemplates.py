@@ -95,6 +95,82 @@ def test_compose_rules(tmp_path, change, message):
         stacktemplates.load_template(folder)
 
 
+CAD_SERVICE = """  cad-1:
+    image: lscr.io/linuxserver/freecad:latest
+    restart: unless-stopped
+    labels:
+      omniacli.kind: cad
+    read_only: false
+    shm_size: 1g
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    pids_limit: 1024
+    cgroup_parent: ${SLICE}
+    volumes:
+      - ./data/cad-1:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+"""
+
+
+def cad_compose(service=CAD_SERVICE) -> str:
+    text = (REPO_TEMPLATES / "odooplm-20" / "compose.yaml").read_text()
+    return text.replace("services:\n", "services:\n" + service, 1)
+
+
+def test_a_cad_service():
+    """A CAD service may write its files, have more shared memory and the
+    GPU's render node; the template says it has one; the others not."""
+    assert stacktemplates.load_template(REPO_TEMPLATES / "odooplm-20").cad is False
+
+
+def test_a_cad_service_is_accepted(tmp_path):
+    template = stacktemplates.load_template(copy_template(tmp_path, cad_compose()))
+    assert template.cad is True and template.to_dict()["cad"] is True
+    as_list = CAD_SERVICE.replace("      omniacli.kind: cad\n", "      - omniacli.kind=cad\n")
+    assert stacktemplates.load_template(copy_template(tmp_path / "list", cad_compose(as_list))).cad is True
+    plain = CAD_SERVICE.replace("    shm_size: 1g\n", "").replace(
+        "    devices:\n      - /dev/dri/renderD128:/dev/dri/renderD128\n", "").replace(
+        "    read_only: false\n", "    read_only: true\n")
+    assert stacktemplates.load_template(copy_template(tmp_path / "plain", cad_compose(plain))).cad is True
+
+
+@pytest.mark.parametrize("change, message", [
+    (("      omniacli.kind: cad\n", "      omniacli.kind: other\n"), "shm_size: not allowed"),
+    (("      omniacli.kind: cad\n", "      omniacli.kind: other\n"), "read_only: must be true"),
+    (("    shm_size: 1g\n", "    shm_size: 3g\n"), "shm_size: <n>m or <n>g"),
+    (("    shm_size: 1g\n", "    shm_size: 1gb\n"), "shm_size: <n>m or <n>g"),
+    (("/dev/dri/renderD128:/dev/dri/renderD128", "/dev/sda:/dev/sda"), "devices: only"),
+    (("/dev/dri/renderD128:/dev/dri/renderD128", "/dev/dri/card0:/dev/dri/card0"), "devices: only"),
+    (("    read_only: false\n", "    read_only: maybe\n"), "read_only: true or false"),
+    (("    shm_size: 1g\n", "    shm_size: 1g\n    privileged: true\n"), "privileged: not allowed"),
+    (("      - CHOWN\n", "      - SYS_ADMIN\n"), "cap_add: only"),
+    (("./data/cad-1:/config", "/:/host"), "is not ./<folder>"),
+    (("    cap_drop:\n      - ALL\n    cap_add", "    cap_add"), "cap_drop: must be"),
+])
+def test_cad_service_rules(tmp_path, change, message):
+    assert change[0] in CAD_SERVICE, change[0]
+    folder = copy_template(tmp_path, cad_compose(CAD_SERVICE.replace(change[0], change[1], 1)))
+    with pytest.raises(stacktemplates.TemplateError, match=message):
+        stacktemplates.load_template(folder)
+
+
+def test_odoo_and_its_database_are_no_cad_services(tmp_path):
+    text = (REPO_TEMPLATES / "odooplm-20" / "compose.yaml").read_text().replace(
+        "    image: ${IMAGE}\n", "    image: ${IMAGE}\n    labels:\n      omniacli.kind: cad\n", 1)
+    with pytest.raises(stacktemplates.TemplateError, match="Odoo and its database are no CAD services"):
+        stacktemplates.load_template(copy_template(tmp_path, text))
+
+
 def test_template_must_be_named_as_its_folder(tmp_path):
     folder = copy_template(tmp_path)
     renamed = folder.with_name("other")
@@ -326,6 +402,28 @@ def test_create_demo(root, monkeypatch):
     monkeypatch.setattr(composehelper.shutil, "which", lambda name, path=None: "/usr/bin/docker")
     workspacehelper.remove("acme", str(storage), "shop")
     assert len(downs) == 1 and not folder.exists()
+
+
+def test_a_cad_template_only_where_the_machine_allows_it(root, monkeypatch):
+    """create, create-demo and conf refuse a template with CAD services
+    unless workspaces.cad_services is true; one without them is made as before."""
+    storage = root["storage"]
+    (workspacehelper.TEMPLATES / "odooplm-20" / "compose.yaml").write_text(cad_compose())
+    workspacehelper.disk("acme", str(storage), "2")
+    workspacehelper.limits("acme", "2", "4")
+    for settings in ({}, {"workspaces": {"cad_services": False}}, {"workspaces": {"cad_services": "yes"}}):
+        monkeypatch.setattr(workspacehelper, "_system", lambda config=None, s=settings: s)
+        for create in (workspacehelper.create, workspacehelper.create_demo):
+            with pytest.raises(HelperError, match="workspaces.cad_services: true"):
+                create("acme", str(storage), "cad", "odooplm-20", "{}")
+        assert not (storage / "acme" / "cad").exists()
+    monkeypatch.setattr(workspacehelper, "_system", lambda config=None: {"workspaces": {"cad_services": True}})
+    workspacehelper.create_demo("acme", str(storage), "cad", "odooplm-20", "{}")
+    assert "omniacli.kind: cad" in (storage / "acme" / "cad" / "test" / "compose.yaml").read_text()
+    workspacehelper.conf("acme", str(storage), "cad", "test", "{}")
+    monkeypatch.setattr(workspacehelper, "_system", lambda config=None: {})
+    with pytest.raises(HelperError, match="workspaces.cad_services: true"):
+        workspacehelper.conf("acme", str(storage), "cad", "test", "{}")
 
 
 def test_the_template_is_refused_when_the_caller_may_change_it(root, monkeypatch, tmp_path):

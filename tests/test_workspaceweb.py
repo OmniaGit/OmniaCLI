@@ -64,6 +64,13 @@ def test_conf_text():
     assert "proxy_pass http://127.0.0.1:20000;" in production and "20001" not in production
     assert "location /websocket {\n        proxy_pass http://127.0.0.1:20003;" in test
     assert test.count("proxy_set_header X-Forwarded-Proto $scheme;") == 2
+    # a websocket also under / (a CAD service's desktop), by a map of this workspace's own
+    assert https.count("map $http_upgrade $omniacli_acme_connection {") == 1
+    assert test.count("proxy_set_header Connection $omniacli_acme_connection;") == 1
+    assert "location / {\n        proxy_pass http://127.0.0.1:20002;\n        proxy_http_version 1.1;" in test
+    assert "map $http_upgrade" not in http
+    other = workspaceweb.conf_text("shop-two", sites, ("/c", "/k"), ipv6=False)
+    assert "map $http_upgrade $omniacli_shop_two_connection {" in other
     assert workspaceweb.workers("[options]\nworkers = 4\n") == 4 and workspaceweb.workers("[options]\n") == 0
 
 

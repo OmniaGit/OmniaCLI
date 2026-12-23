@@ -923,6 +923,14 @@ def template_named(name: str) -> stacktemplates.Template:
     return found
 
 
+def cad_allowed(template: stacktemplates.Template) -> None:
+    """A template with CAD services only where the machine's admin allows
+    them (workspaces.cad_services: true)."""
+    if template.cad and (_system().get("workspaces") or {}).get("cad_services") is not True:
+        raise HelperError(f"template {template.name} has CAD services, which this machine does not allow: "
+                          f"workspaces.cad_services: true in {SYSTEM_CONFIG}")
+
+
 def template_install(name: str) -> dict:
     try:
         return templatestore.install(name)
@@ -945,6 +953,7 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
     if folder.exists() or folder.is_symlink():
         raise HelperError(f"{folder} exists already")
     template = template_named(template_name)
+    cad_allowed(template)
     if not (SYSTEMD / slice_name(name)).is_file():
         raise HelperError(f"workspace {name} has no slice: workspace-helper limits first")
     try:
@@ -1060,6 +1069,7 @@ def conf(name: str, storage: str, instance: str, role: str, spec_json: str) -> d
         if path.is_symlink() or not path.is_dir():
             raise HelperError(f"no repository {repo} in {project / 'addons'}")
     template = template_named(str(meta.get("template") or ""))
+    cad_allowed(template)
     given = spec.get("parameters", state["parameters"])
     bounds = spec.get("bounds") or {}
     if not isinstance(given, dict) or not isinstance(bounds, dict):

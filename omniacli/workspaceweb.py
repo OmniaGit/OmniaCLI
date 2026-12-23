@@ -47,6 +47,11 @@ def conf_text(workspace: str, sites: list[dict], tls: tuple[str, str] | None, ip
     if tls is None:
         return "\n".join(out) + "\n"
     listen443 = ["    listen 443 ssl;"] + (["    listen [::]:443 ssl;"] if ipv6 else [])
+    # a websocket also under / (the desktop of a CAD service streams on its
+    # own path); a variable of this workspace's own, as another site of
+    # nginx may define a map of the same name (a workspace's name has no _)
+    connection = f"$omniacli_{workspace.replace('-', '_')}_connection"
+    out += ["", f"map $http_upgrade {connection} {{", "    default upgrade;", "    '' close;", "}"]
     for site in sites:
         # Odoo threaded (workers = 0) answers its websocket on its http port
         ws_port = site["websocket_port"] or site["http_port"]
@@ -65,7 +70,10 @@ def conf_text(workspace: str, sites: list[dict], tls: tuple[str, str] | None, ip
                 "    }",
                 "    location / {",
                 f"        proxy_pass http://127.0.0.1:{site['http_port']};",
+                "        proxy_http_version 1.1;",
                 *_headers("        "),
+                "        proxy_set_header Upgrade $http_upgrade;",
+                f"        proxy_set_header Connection {connection};",
                 "        proxy_redirect off;",
                 "    }", "}"]
     return "\n".join(out) + "\n"

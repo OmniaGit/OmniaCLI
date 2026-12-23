@@ -235,6 +235,15 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   only with its size, so nothing is written outside the workspace's disk but
   into small memory: Odoo's `/tmp`, where dumps and loads are staged, is
   `data/tmp` on the disk, so a backup needs the free space of its zip there.
+- **CAD services** (a desktop in the browser, as FreeCAD's image): a service
+  labelled `omniacli.kind: cad` may in addition have `read_only: false`,
+  `shm_size` up to `2g` (`<n>m` or `<n>g`) and, as `devices`, only the GPU's
+  render node `/dev/dri/renderD128:/dev/dri/renderD128`; every other rule
+  holds for it too, and Odoo's and the database's services may not be one.
+  A template with a CAD service is made, and its instances' configuration
+  written again (`create`, `create-demo`, `conf`), only on a machine whose
+  admin allows it with `workspaces.cad_services: true` in the main
+  configuration; elsewhere the helper refuses it and names the option.
 - The database's superuser is `postgres`, with a password of its own
   (`DB_SUPER_PASSWORD`, in the database's service only); Odoo connects as
   `odoo`, `LOGIN CREATEDB`, so a module cannot run a command in the database's
@@ -366,6 +375,11 @@ cannot dump without the filestore: there only the copy is offered (the
   challenge. `/websocket` goes to the http port when `workers` is 0 (the
   template's), to the websocket port otherwise (*verified*: 101 through
   nginx 1.18 to Odoo 20 threaded; the `workers > 0` case *not verified*).
+  A websocket under any other path goes through `/` (HTTP/1.1, `Upgrade`
+  and `Connection` from a `map` of the workspace's own,
+  `$omniacli_<workspace>_connection`): the desktop of a CAD service streams
+  on its own path (*verified*: two workspaces' sites together pass
+  `nginx -t` on nginx 1.31; a websocket through it *not verified* yet).
 - The helper (`web`) writes one file per workspace,
   `/etc/nginx/conf.d/omniacli-<workspace>.conf`, from validated fields and
   the ports it reads from the instances' `.env`; it refuses a name another

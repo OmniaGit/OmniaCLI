@@ -65,6 +65,15 @@ TMPFS = re.compile(r"/[A-Za-z0-9._/-]+:size=\d{1,4}m")
 CGROUP_PARENT = "${SLICE}"
 # a port: on this machine only, its number from .env
 PORT = re.compile(r"127\.0\.0\.1:\$\{[A-Z][A-Z0-9_]*\}:\d{1,5}")
+# a CAD service (labels omniacli.kind: cad): a desktop in the browser, as
+# FreeCAD's image; it may write its own files, have more shared memory and
+# the GPU's render node, and only where the machine's admin allows it
+# (workspaces.cad_services); every other rule holds for it too
+CAD_LABEL = ("omniacli.kind", "cad")
+CAD_KEYS = {"shm_size", "devices"}
+CAD_DEVICES = {"/dev/dri/renderD128:/dev/dri/renderD128"}
+CAD_SHM = re.compile(r"(\d{1,4})([mg])")
+CAD_SHM_MAX_MB = 2048
 # a mount: a folder of the instance (./ of its role, ../ of the instance)
 MOUNT = re.compile(r"(\.\.?/[A-Za-z0-9._/-]+):(/[A-Za-z0-9._/-]+)(:ro)?")
 VARIABLE = re.compile(r"\$\{([^}]*)\}")
@@ -167,6 +176,8 @@ class Template:
     compose: str
     conf: str
     parameters: list[Parameter] = field(default_factory=list)
+    # it has CAD services: made only where workspaces.cad_services allows it
+    cad: bool = False
 
     def parameter(self, name: str) -> Parameter | None:
         return next((p for p in self.parameters if p.name == name), None)
@@ -191,7 +202,7 @@ class Template:
         return {"name": self.name, "label": self.label, "version": self.version,
                 "fields": [{"name": f.name, "label": f.label, "default": f.default, "choices": f.choices,
                             "pattern": f.pattern} for f in self.fields],
-                "parameters": [p.to_dict() for p in self.parameters]}
+                "parameters": [p.to_dict() for p in self.parameters], "cad": self.cad}
 
 
 def load_template(folder: Path) -> Template:
@@ -260,7 +271,34 @@ def load_template(folder: Path) -> Template:
     found = check_compose(template)
     if found:
         raise TemplateError(f"{name}: its compose.yaml is refused:\n  " + "\n  ".join(found))
+    services = yaml.safe_load(template.compose)["services"]
+    template.cad = any(is_cad(svc) for svc in services.values())
     return template
+
+
+def is_cad(service: dict) -> bool:
+    """Whether a service of a compose file is a CAD one (CAD_LABEL), its
+    labels a mapping or a list of key=value."""
+    labels = service.get("labels") or {}
+    if isinstance(labels, list):
+        labels = dict(str(item).partition("=")[::2] for item in labels)
+    return isinstance(labels, dict) and str(labels.get(CAD_LABEL[0], "")) == CAD_LABEL[1]
+
+
+def cad_problems(where: str, service: dict) -> list[str]:
+    """What a CAD service has more than the others, checked."""
+    found = []
+    if not isinstance(service.get("read_only", False), bool):
+        found.append(f"{where}.read_only: true or false")
+    if "shm_size" in service:
+        match = CAD_SHM.fullmatch(str(service["shm_size"]))
+        size = int(match.group(1)) * (1024 if match.group(2) == "g" else 1) if match else None
+        if size is None or not 1 <= size <= CAD_SHM_MAX_MB:
+            found.append(f"{where}.shm_size: <n>m or <n>g, up to {CAD_SHM_MAX_MB}m")
+    devices = service.get("devices", [])
+    if not isinstance(devices, list) or not set(map(str, devices)) <= CAD_DEVICES:
+        found.append(f"{where}.devices: only {', '.join(sorted(CAD_DEVICES))}")
+    return found
 
 
 def check_compose(template: Template) -> list[str]:
@@ -284,14 +322,20 @@ def check_compose(template: Template) -> list[str]:
         if not isinstance(svc, dict):
             found.append(f"{where}: not a mapping")
             continue
-        found += [f"{where}.{key}: not allowed" for key in svc if key not in SERVICE_KEYS]
+        cad = is_cad(svc)
+        allowed = SERVICE_KEYS | CAD_KEYS if cad else SERVICE_KEYS
+        found += [f"{where}.{key}: not allowed" for key in svc if key not in allowed]
+        if cad:
+            found += cad_problems(where, svc)
+            if svc_name in (template.odoo_service, template.db_service):
+                found.append(f"{where}: Odoo and its database are no CAD services")
         if svc.get("cgroup_parent") != CGROUP_PARENT:
             found.append(f"{where}.cgroup_parent: must be {CGROUP_PARENT} (the workspace's CPU and memory)")
         if svc.get("security_opt") != SECURITY_OPT:
             found.append(f"{where}.security_opt: must be {SECURITY_OPT}")
         if svc.get("cap_drop") != CAP_DROP:
             found.append(f"{where}.cap_drop: must be {CAP_DROP}")
-        if svc.get("read_only") is not True:
+        if svc.get("read_only") is not True and not cad:
             found.append(f"{where}.read_only: must be true (what is written goes on the workspace's disk)")
         tmpfs = svc.get("tmpfs") or []
         if not isinstance(tmpfs, list) or not all(isinstance(t, str) and TMPFS.fullmatch(t) for t in tmpfs):
