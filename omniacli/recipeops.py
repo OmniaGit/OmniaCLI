@@ -25,7 +25,9 @@ every block works on those, or on what the merge made of them.
              repository looked at before the first is sent
     tag      <stage>_<product>_<version> on the commits, pushed
     copy     the files of the run blocks before it, named as their stage
-             wants (builds.NAMES), into a space or a folder of this host
+             wants (builds.NAMES), into a space or a folder of this host;
+             a space synced with links (scope linked) is synced with them
+             at once, the folder written only
 
 No path of a computer is written in it: {repo:<name>} is the sources of a
 Repository object, {machine:<name>} a variable of the machine that does the
@@ -697,7 +699,8 @@ class Recipes:
                 if block.kind == COPY:
                     copied = await self._copy(recipe, block, state, stage, version, who)
                     job.result["published"] = [*job.result.get("published", []), *map(str, copied)]
-                    return {"said": ", ".join(p.name for p in copied)}
+                    synced = await self._sync_copy(job, block, who)
+                    return {"said": ", ".join([*(p.name for p in copied), *synced])}
                 return await self._run_block(job, recipe, block, stage, version, repositories, refs, sources, entry,
                                              lending, lent, made, who)
             await flowrun.run(job, recipe.graph, state, begin)
@@ -795,6 +798,40 @@ class Recipes:
         naming = builds.Recipe([], [], product=recipe.product)
         return await asyncio.to_thread(buildsources.publish, found, folder,
                                        [naming.published_name(stage, version, p.name) for p in found])
+
+    def _copy_links(self, block: Block) -> tuple[str, str, list[str]]:
+        """A copy into a synced space (scope linked): the space, the folder
+        in it, the links it is synced with; ("", "", []) otherwise."""
+        match = SPACE.fullmatch(block.detail)
+        if match is None:
+            return "", "", []
+        try:
+            share = self.spaces.share(match.group(1))
+        except SpaceRefused:
+            return "", "", []
+        if share.scope != "linked":
+            return "", "", []
+        return match.group(1), (match.group(2) or "").strip("/"), sorted(share.links)
+
+    async def _sync_copy(self, job: Job, block: Block, who: Any) -> list[str]:
+        """The space a copy wrote, synced at once with its links (only the
+        folder written): the files reach the linked OmniaCLIs with the run. A
+        link that does not answer, or a file not sent, fails the block."""
+        space, under, links = self._copy_links(block)
+        said = []
+        for name in links:
+            link = self.settings.link_targets.get(name)
+            if link is None:
+                raise JobFailed(f"the shared space {space} is synced with {name}, which is no link of this OmniaCLI")
+            where = f"{space}/{under}" if under else space
+            job.log(f"--- the shared space {where}: synced with {name}")
+            summary = await self.spaces.sync(job, space, link, who.name if who is not None else "", under)
+            job.log(f"--- the shared space {where}: {summary.text()}")
+            if summary.errors:
+                raise JobFailed(f"{len(summary.errors)} files of {where} not synced with {name}: "
+                                + "; ".join(summary.errors[:3]))
+            said.append(f"synced with {name}")
+        return said
 
     # --- what it would do ----------------------------------------------------------
 
@@ -903,7 +940,13 @@ class Recipes:
                 folder = self.destination(block.detail, who)
             except JobFailed as exc:
                 return [("stop", str(exc))]
-            return [_folder_would(folder)]
+            space, _, links = self._copy_links(block)
+            missing = [lk for lk in links if lk not in self.settings.link_targets]
+            if missing:
+                return [("stop", f"the shared space {space} is synced with {', '.join(missing)}, "
+                                 "which is no link of this OmniaCLI")]
+            return [_folder_would(folder), *([("later", f"then {space} synced with {', '.join(links)}")]
+                                             if links else [])]
         found = await self.balance.look(refs, who.name if who is not None else "")
         chosen = choose(found)
         if chosen is not None:

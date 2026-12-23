@@ -1523,7 +1523,8 @@ A block does one thing: **merge** the stage (in OmniaCLI's clones only), use
 another **recipe**, **run**
 steps in a machine, **check** the junit results of a run block, ask for an
 **approval**, **push** the merges, **tag** the commits, **copy** the files to a
-space. *After* says which blocks it waits for (`build`,
+space (one synced with links, `scope: linked`, is synced with them right after:
+the files reach the linked OmniaCLIs with the run). *After* says which blocks it waits for (`build`,
 `tests if failed`, `tests always`); a block may be of some stages only, and is
 passed in the others.
 

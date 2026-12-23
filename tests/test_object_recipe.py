@@ -713,3 +713,60 @@ async def test_omniacli_build_lists_and_runs_the_recipes(client, fake_vbox, tmp_
     assert "--- build: success" in out
     code, _, err = await omniacli("run", "nope")
     assert code == 2 and "nope" in err, err
+
+
+async def test_a_copy_into_a_synced_space_syncs_it_with_its_links(tmp_path):
+    """A copy block into a space of scope linked: that space (the folder
+    written) synced with each of its links at once; a link that is not here,
+    or a file not sent, fails the block. A local space is not synced."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from omniacli import sharesync
+    from omniacli.jobs import Job, JobFailed
+    from omniacli.spaceops import SpaceRefused
+
+    asked = []
+
+    class Spaces:
+        errors = []
+
+        def share(self, name):
+            if name == "gone":
+                raise SpaceRefused("no shared space gone")
+            return SimpleNamespace(scope="local" if name == "mine" else "linked", links=["dev", "office"])
+
+        def root(self, name):
+            return tmp_path / name
+
+        def allow(self, who, name, right):
+            pass
+
+        async def sync(self, job, name, link, user, under=""):
+            asked.append((name, link.name, user, under))
+            return sharesync.Summary(sent=1, errors=list(self.errors))
+
+    settings = SimpleNamespace(link_targets={"dev": SimpleNamespace(name="dev"),
+                                             "office": SimpleNamespace(name="office")}, builds_dir=tmp_path)
+    recipes = recipeops.Recipes(settings, None, Spaces(), None, None, None, asyncio.Lock())
+    job, who = Job("j", "t", [], "test"), SimpleNamespace(name="admin")
+    block = recipeops.Block("copy", recipeops.COPY, files="*.deb", detail="{space:out}/OmniaCLI")
+    assert await recipes._sync_copy(job, block, who) == ["synced with dev", "synced with office"]
+    assert asked == [("out", "dev", "admin", "OmniaCLI"), ("out", "office", "admin", "OmniaCLI")]
+    assert "--- the shared space out/OmniaCLI: synced with dev" in job.lines[0]
+    asked.clear()
+    for detail in ("{space:mine}", "{space:gone}", str(tmp_path / "folder")):
+        assert await recipes._sync_copy(job, recipeops.Block("copy", recipeops.COPY, detail=detail), who) == []
+    assert asked == []
+    Spaces.errors = ["a.deb: refused"]
+    with pytest.raises(JobFailed, match="1 files of out/OmniaCLI not synced with dev: a.deb: refused"):
+        await recipes._sync_copy(job, block, who)
+    # Check says it
+    would = await recipes._block_would(None, block, "develop", "2026.1.1", [], [], [], who)
+    assert would[-1] == ("later", "then out synced with dev, office"), would
+    Spaces.errors = []
+    del settings.link_targets["office"]
+    with pytest.raises(JobFailed, match="synced with office, which is no link of this OmniaCLI"):
+        await recipes._sync_copy(job, block, who)
+    would = await recipes._block_would(None, block, "develop", "2026.1.1", [], [], [], who)
+    assert would == [("stop", "the shared space out is synced with office, which is no link of this OmniaCLI")]
