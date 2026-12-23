@@ -134,6 +134,24 @@ async def test_checks(helper, monkeypatch, tmp_path):
     assert result["Tools"].ok
 
 
+async def test_a_web_service_publishes_the_http_port(helper, monkeypatch, tmp_path):
+    """With a proxy in front of Odoo (web_service), the HTTP port check asks
+    that service, kept in the servers file; a bad name is refused."""
+    calls, answers = helper
+    monkeypatch.setattr(plugin_module, "COMPOSE_TOOLS", tmp_path)
+    srv = _server(http_port=19169, web_service="web")
+    assert srv.test.options.web_service == "web" and server_to_dict(srv)["test"]["web_service"] == "web"
+    assert "web_service" not in server_to_dict(_server(http_port=19169))["test"]
+    answers["version"] = (0, "Odoo Server 20.0-20260926")
+    answers["port"] = (0, "127.0.0.1:19169")
+    answers["state"] = (0, '{"Service":"odoo","State":"running"}\n{"Service":"db","State":"running"}')
+    result = {c.name: c for c in await srv.test.plugin.checks(srv.test)}
+    assert result["HTTP port"].ok and "web:8069" in result["HTTP port"].detail
+    assert ["port", "web", "8069"] in [c[-3:] for c in calls]
+    with pytest.raises(ConfigError, match="web_service"):
+        _server(web_service="no good")
+
+
 async def test_after_pull_updates_the_changed_modules(helper):
     calls, answers = helper
     inst = _server().test

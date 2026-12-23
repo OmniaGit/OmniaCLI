@@ -78,12 +78,13 @@ async def apply_limits(job: Job, ws: Workspace) -> dict:
 
 async def create_instance(job: Job, ws: Workspace, instance: str, template: stacktemplates.Template,
                           values: dict[str, str], demo: config.DemoSettings | None = None,
-                          logs_dir: Path | None = None) -> dict:
-    """The disk, the two projects, their databases, started: the server's
-    data for the servers file (production and test, type docker). With
-    demo settings a demo instance: its test only, its database made by the
-    demo job itself (the plugin's recreate_database, as its cron does), the
-    server of stage demo."""
+                          logs_dir: Path | None = None, git_options: tuple = ()) -> dict:
+    """The disk, the two projects, the template's repositories cloned into
+    them (git_options: the workspace's git credentials), their databases,
+    started: the server's data for the servers file (production and test,
+    type docker). With demo settings a demo instance: its test only, its
+    database made by the demo job itself (the plugin's recreate_database, as
+    its cron does), the server of stage demo."""
     if not ws.storage or not ws.limits.get("disk_gb"):
         raise JobFailed(f"workspace {ws.name} has no storage or no disk limit: the machine's admins set them")
     job.log(f"--- the disk of workspace {ws.name} ({ws.limits['disk_gb']:g} GB, in {ws.storage})")
@@ -92,16 +93,26 @@ async def create_instance(job: Job, ws: Workspace, instance: str, template: stac
     job.log(f"--- {'demo ' if demo else ''}instance {instance} from template {template.name} {template.version}")
     made = await _helper(job, "create-demo" if demo else "create", ws.name, ws.storage, instance, template.name,
                          json.dumps(values))
+    repositories = made.get("repositories") or []
     data = {
         "type": SERVER_TYPE,
         **{role: {"database": made["database"], "odoo_service": made["odoo_service"],
                   "db_service": made["db_service"], "http_port": info["http_port"], "update_modules": True,
-                  "restart": {"type": "compose", "service": info["folder"], "sudo": True}, "repositories": []}
+                  **({"web_service": made["web_service"]} if made.get("web_service") else {}),
+                  "restart": {"type": "compose", "service": info["folder"], "sudo": True},
+                  "repositories": [{"name": r["name"], "path": str(addons_folder(ws, instance, role) / r["name"]),
+                                    "branch": r["branch"], "remote": "origin"} for r in repositories]}
            for role, info in made["roles"].items()},
     }
     if demo:
         data = {**data, "stage": "demo", "demo": demo.to_dict()}
     try:
+        # before the first start: the services may mount what they hold
+        for role in made["roles"]:
+            for repo in repositories:
+                await clone(job, ws, instance, role, repo["name"], repo["url"], repo["branch"], git_options)
+            if repositories:
+                await write_conf(job, ws, instance, role, [r["name"] for r in repositories])
         if demo:
             name = server_name(ws, instance)
             test = config.parse_servers({name: data}, logs_dir)[name].test
@@ -303,8 +314,8 @@ def left_on_disk(ws: Workspace, servers) -> list[dict] | None:
 
 # a customer's repository: https only, no user or token in it (they are the
 # interface's git credentials), no query
-REPOSITORY_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::\d{1,5})?/[A-Za-z0-9._~/-]+")
-BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
+REPOSITORY_URL = stacktemplates.REPOSITORY_URL
+BRANCH = stacktemplates.BRANCH
 CLONE_TIMEOUT = 1800
 
 

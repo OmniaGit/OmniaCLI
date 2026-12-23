@@ -36,6 +36,12 @@ command of the caller's, and runs docker with an environment of its own:
     logs <service> --since <time>        service, or those since a UTC time,
                                          each with its time
     port <service> <port>                where the machine publishes the port
+    start-service <CAD service>          up -d --no-deps of that service only
+    stop-service <CAD service>           stop of that service only: both only
+                                         for a service labelled
+                                         omniacli.kind: cad (a desktop the
+                                         instance's Odoo starts and stops
+                                         through the machine channel)
     version <odoo service>               odoo --version
     dump <odoo service> <db> [--no-filestore]
                                          odoo db dump: the zip to the output
@@ -106,7 +112,7 @@ ACTIONS = {
     "pull": [["pull"], ["up", "-d"]],
 }
 # the actions that take arguments (commands())
-WITH_ARGUMENTS = ("logs", "version", "port", "dump", "load", "update", "psql", "odoo-shell", "init", "drop", "link-filestore")
+WITH_ARGUMENTS = ("logs", "version", "port", "start-service", "stop-service", "dump", "load", "update", "psql", "odoo-shell", "init", "drop", "link-filestore")
 DATABASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 MODULE = re.compile(r"[a-z0-9][a-z0-9_]{0,99}")
 LANGUAGE = re.compile(r"[a-z]{2,3}_[A-Z]{2}")
@@ -296,6 +302,24 @@ def service(project: Path, name: str) -> str:
     return name
 
 
+def cad_service(project: Path, name: str) -> str:
+    """name, when it is a CAD service of the project (label omniacli.kind:
+    cad, as docker compose reads it); refused otherwise."""
+    done = subprocess.run(compose(project, "config", "--format", "json"), env=ENV, cwd=project,
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise HelperError(f"docker compose cannot read {project}: {done.stderr.strip()}")
+    try:
+        svc = json.loads(done.stdout)["services"].get(name)
+    except (ValueError, KeyError, AttributeError):
+        raise HelperError(f"docker compose gave no services of {project}") from None
+    if not isinstance(svc, dict):
+        raise HelperError(f"{project} has no service {name!r}")
+    if (svc.get("labels") or {}).get("omniacli.kind") != "cad":
+        raise HelperError(f"{name} is not a CAD service (label omniacli.kind: cad)")
+    return name
+
+
 def _database(name: str) -> str:
     if not DATABASE.fullmatch(name):
         raise HelperError(f"{name!r} is not a database name")
@@ -353,6 +377,12 @@ def commands(project: Path, action: str, args: list[str]) -> list[list[str]]:
         if len(args) != 2 or not (args[1].isdigit() and 1 <= int(args[1]) <= 65535):
             raise HelperError("usage: port <service> <port>")
         return [["port", service(project, args[0]), args[1]]]
+    if action in ("start-service", "stop-service"):
+        # one CAD service, never the others: Odoo and its database stay as they are
+        if len(args) != 1:
+            raise HelperError(f"usage: {action} <CAD service>")
+        name = cad_service(project, args[0])
+        return [["up", "-d", "--no-deps", name]] if action == "start-service" else [["stop", name]]
     if action == "dump":
         # dump <odoo service> <database> [--no-filestore]: the zip to the output
         if len(args) not in (2, 3) or args[2:] not in ([], ["--no-filestore"]):

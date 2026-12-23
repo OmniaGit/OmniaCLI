@@ -25,6 +25,7 @@ regular files and nothing else.
 
 from __future__ import annotations
 
+import base64
 import gzip
 import io
 import json
@@ -42,6 +43,15 @@ NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
 FIELD_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # the variables OmniaCLI gives every instance (in .env and odoo.conf)
 GENERATED = ("PROJECT", "HTTP_PORT", "WEBSOCKET_PORT", "DB_PASSWORD", "DB_SUPER_PASSWORD", "SUBNET", "SLICE")
+# and those of a template with CAD services: the password of their desktops
+# (user CAD_USER), and the Authorization header of a Basic login with it
+CAD_GENERATED = ("CAD_PASSWORD", "CAD_AUTH")
+CAD_USER = "odoo"
+# a repository a template has cloned into its instances when they are made:
+# https only, no user or token in it (they are the workspace's git credentials)
+REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+REPOSITORY_URL = re.compile(r"https://[A-Za-z0-9.-]+(?::\d{1,5})?/[A-Za-z0-9._~/-]+")
+BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 CONF_PLACEHOLDERS = ("ADDONS_PATH", "DB_NAME", "ADMIN_PASSWD")
 # a value of a field: one line, no quote that .env would read
 VALUE = re.compile(r"[^\n\r\"'`$\\]{0,200}")
@@ -74,6 +84,17 @@ CAD_KEYS = {"shm_size", "devices"}
 CAD_DEVICES = {"/dev/dri/renderD128:/dev/dri/renderD128"}
 CAD_SHM = re.compile(r"(\d{1,4})([mg])")
 CAD_SHM_MAX_MB = 2048
+# and which CAD it is (label omniacli.cad: freecad, solidcraft, ...), what
+# the machine channel tells the instance's Odoo
+CAD_TYPE_LABEL = "omniacli.cad"
+CAD_TYPE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+# the machine channel (omniacli/machinechannel.py): the folder of the role
+# that holds OmniaCLI's socket, mounted read only into the Odoo service
+# only (never a CAD one: it is a desktop its user has a terminal in), and
+# the group the Odoo service runs with, which may connect to it
+CHANNEL_SOURCE = "./run"
+CHANNEL_MOUNT = f"{CHANNEL_SOURCE}:/run/omniacli:ro"
+CHANNEL_GROUP = re.compile(r"\d{1,9}")
 # a mount: a folder of the instance (./ of its role, ../ of the instance)
 MOUNT = re.compile(r"(\.\.?/[A-Za-z0-9._/-]+):(/[A-Za-z0-9._/-]+)(:ro)?")
 VARIABLE = re.compile(r"\$\{([^}]*)\}")
@@ -178,6 +199,14 @@ class Template:
     parameters: list[Parameter] = field(default_factory=list)
     # it has CAD services: made only where workspaces.cad_services allows it
     cad: bool = False
+    # the service that publishes HTTP_PORT, when it is not Odoo (a proxy in
+    # front of it): the one the HTTP port check asks for its port 8069
+    web_service: str = ""
+    # [{name, url, branch}] cloned into each role's addons when it is made
+    repositories: list[dict] = field(default_factory=list)
+    # the gid the Odoo service runs with: set, each role has the machine
+    # channel's folder (CHANNEL_SOURCE), which only that group may enter
+    channel_group: str = ""
 
     def parameter(self, name: str) -> Parameter | None:
         return next((p for p in self.parameters if p.name == name), None)
@@ -224,8 +253,9 @@ def load_template(folder: Path) -> Template:
     for item in meta.get("fields") or []:
         item = item if isinstance(item, dict) else {}
         key = str(item.get("name") or "")
-        if not FIELD_NAME.fullmatch(key) or key in GENERATED:
-            raise TemplateError(f"{name}: {key!r} is not a field name (A-Z 0-9 _, not {', '.join(GENERATED)})")
+        if not FIELD_NAME.fullmatch(key) or key in GENERATED + CAD_GENERATED:
+            raise TemplateError(f"{name}: {key!r} is not a field name (A-Z 0-9 _, not "
+                                f"{', '.join(GENERATED + CAD_GENERATED)})")
         pattern = str(item.get("pattern") or "")
         try:
             re.compile(pattern)
@@ -261,19 +291,44 @@ def load_template(folder: Path) -> Template:
         except TemplateError as exc:
             raise TemplateError(f"{name}: the default of {exc}") from None
         parameters.append(param)
+    repositories = []
+    for item in meta.get("repositories") or []:
+        item = item if isinstance(item, dict) else {}
+        repo = {key: str(item.get(key) or "") for key in ("name", "url", "branch")}
+        if not repository_ok(**repo) or repo["name"] in (r["name"] for r in repositories):
+            raise TemplateError(f"{name}: repository {repo} is not {{name, url https://, branch}} (once)")
+        repositories.append(repo)
+    channel_group = str(meta.get("channel_group") or "")
+    if channel_group and not CHANNEL_GROUP.fullmatch(channel_group):
+        raise TemplateError(f"{name}: channel_group {channel_group!r} is not a gid")
     template = Template(
         folder=folder, name=name, label=str(meta.get("label") or name), version=str(meta.get("version") or ""),
         odoo_service=str(meta.get("odoo_service") or "odoo"), db_service=str(meta.get("db_service") or "db"),
         addons_path=[str(p) for p in meta.get("addons_path") or []],
         customer_addons=str(meta.get("customer_addons") or ""), data=data, fields=fields,
         compose=(folder / "compose.yaml").read_text(encoding="utf-8"),
-        conf=(folder / "odoo.conf.in").read_text(encoding="utf-8"), parameters=parameters)
+        conf=(folder / "odoo.conf.in").read_text(encoding="utf-8"), parameters=parameters,
+        web_service=str(meta.get("web_service") or ""), repositories=repositories,
+        channel_group=channel_group)
     found = check_compose(template)
     if found:
         raise TemplateError(f"{name}: its compose.yaml is refused:\n  " + "\n  ".join(found))
     services = yaml.safe_load(template.compose)["services"]
     template.cad = any(is_cad(svc) for svc in services.values())
     return template
+
+
+def repository_ok(name: str, url: str, branch: str) -> bool:
+    """A repository's name, https address and branch, as OmniaCLI clones them."""
+    return bool(REPOSITORY.fullmatch(name) and REPOSITORY_URL.fullmatch(url) and ".." not in url
+                and BRANCH.fullmatch(branch) and not branch.startswith(("-", "/")) and ".." not in branch)
+
+
+def cad_secrets() -> dict[str, str]:
+    """CAD_GENERATED of a new instance."""
+    password = new_password()
+    return {"CAD_PASSWORD": password,
+            "CAD_AUTH": "Basic " + base64.b64encode(f"{CAD_USER}:{password}".encode()).decode()}
 
 
 def is_cad(service: dict) -> bool:
@@ -283,6 +338,14 @@ def is_cad(service: dict) -> bool:
     if isinstance(labels, list):
         labels = dict(str(item).partition("=")[::2] for item in labels)
     return isinstance(labels, dict) and str(labels.get(CAD_LABEL[0], "")) == CAD_LABEL[1]
+
+
+def cad_type(service: dict) -> str:
+    """Which CAD a CAD service is (CAD_TYPE_LABEL), "" when it does not say."""
+    labels = service.get("labels") or {}
+    if isinstance(labels, list):
+        labels = dict(str(item).partition("=")[::2] for item in labels)
+    return str(labels.get(CAD_TYPE_LABEL, "")) if isinstance(labels, dict) else ""
 
 
 def cad_problems(where: str, service: dict) -> list[str]:
@@ -301,19 +364,37 @@ def cad_problems(where: str, service: dict) -> list[str]:
     return found
 
 
+# the folders of an instance that are its roles' (workspacehelper.ROLES)
+ROLE_FOLDERS = ("production", "test")
+
+
+def reaches_channel(source: str) -> bool:
+    """Whether a mount's source (MOUNT) holds a role's channel folder:
+    ./run, a folder of the role itself, or a role's run or whole folder
+    through ../ (as ../test/run, ../test)."""
+    parts = [p for p in source.rstrip("/").split("/") if p not in ("", ".")]
+    if source.startswith("../"):
+        parts = parts[1:]
+        if not parts or parts[0] not in ROLE_FOLDERS:
+            return False
+        parts = parts[1:]
+    return not parts or parts[0] == CHANNEL_SOURCE[2:]
+
+
 def check_compose(template: Template) -> list[str]:
     """Why the template's compose.yaml may not be run as root; [] when it may."""
     found = []
-    known = {*GENERATED, *(f.name for f in template.fields)}
-    for name in VARIABLE.findall(template.compose):
-        if name not in known:
-            found.append(f"${{{name}}} is neither a field nor one OmniaCLI makes")
     try:
         data = yaml.safe_load(template.compose)
     except yaml.YAMLError as exc:
         return [f"not YAML: {exc}"]
     if not isinstance(data, dict) or not isinstance(data.get("services"), dict):
         return ["no services"]
+    has_cad = any(isinstance(svc, dict) and is_cad(svc) for svc in data["services"].values())
+    known = {*GENERATED, *(CAD_GENERATED if has_cad else ()), *(f.name for f in template.fields)}
+    for name in VARIABLE.findall(template.compose):
+        if name not in known:
+            found.append(f"${{{name}}} is neither a field nor one OmniaCLI makes")
     found += [f"{key}: not allowed (only {', '.join(sorted(TOP_KEYS))})" for key in data if key not in TOP_KEYS]
     if data.get("networks") != NETWORKS:
         found.append("networks: must be exactly default with ipam.config [subnet: ${SUBNET}]")
@@ -327,8 +408,10 @@ def check_compose(template: Template) -> list[str]:
         found += [f"{where}.{key}: not allowed" for key in svc if key not in allowed]
         if cad:
             found += cad_problems(where, svc)
-            if svc_name in (template.odoo_service, template.db_service):
-                found.append(f"{where}: Odoo and its database are no CAD services")
+            if not CAD_TYPE.fullmatch(cad_type(svc)):
+                found.append(f"{where}.labels: {CAD_TYPE_LABEL} must say which CAD it is (a-z 0-9 _ -)")
+            if svc_name in (template.odoo_service, template.db_service, template.web_service):
+                found.append(f"{where}: Odoo, its database and its web service are no CAD services")
         if svc.get("cgroup_parent") != CGROUP_PARENT:
             found.append(f"{where}.cgroup_parent: must be {CGROUP_PARENT} (the workspace's CPU and memory)")
         if svc.get("security_opt") != SECURITY_OPT:
@@ -358,7 +441,13 @@ def check_compose(template: Template) -> list[str]:
             parts = source.split("/")
             if ".." in parts[1:] or (parts[0] == ".." and len(parts) < 2):
                 found.append(f"{where}.volumes: {source} leaves the instance's folder")
-            if (source.startswith("../") or source.rstrip("/") in ("./config", "./addons")) and not match.group(3):
+            under = source.rstrip("/")
+            if reaches_channel(source):
+                if svc_name != template.odoo_service or mount != CHANNEL_MOUNT or not template.channel_group:
+                    found.append(f"{where}.volumes: {source} holds the machine channel: only {CHANNEL_MOUNT}, "
+                                 f"in {template.odoo_service}, with channel_group in template.json")
+            if (source.startswith("../") or any(under == top or under.startswith(top + "/")
+                                                for top in ("./config", "./addons"))) and not match.group(3):
                 found.append(f"{where}.volumes: {source} must be mounted read only (:ro)")
         logging = svc.get("logging") or {}
         options = logging.get("options") or {} if isinstance(logging, dict) else {}
@@ -369,6 +458,14 @@ def check_compose(template: Template) -> list[str]:
         found.append(f"services.{template.odoo_service}: the database's superuser password is not for Odoo")
     if template.odoo_service not in data["services"] or template.db_service not in data["services"]:
         found.append(f"services {template.odoo_service} and {template.db_service} are required")
+    if template.channel_group and CHANNEL_MOUNT not in ((data["services"].get(template.odoo_service) or {})
+                                                        .get("volumes") or []):
+        found.append(f"services.{template.odoo_service}: channel_group needs the volume {CHANNEL_MOUNT}")
+    if template.web_service and template.web_service not in data["services"]:
+        found.append(f"web_service {template.web_service} is not a service")
+    for name in CAD_GENERATED:
+        if name in str((data["services"].get(template.db_service) or {}).get("environment")):
+            found.append(f"services.{template.db_service}: {name} is not for the database")
     for name in PLACEHOLDER.findall(template.conf):
         if name not in CONF_PLACEHOLDERS:
             found.append(f"odoo.conf.in: {{{{{name}}}}} is not one of {', '.join(CONF_PLACEHOLDERS)}")

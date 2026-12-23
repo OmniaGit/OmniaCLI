@@ -203,7 +203,6 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
 {
   "name": "odooplm-20", "label": "OdooPLM 20 (Odoo 20 + PostgreSQL 17)", "version": "2026.1.1",
   "type": "docker", "odoo_service": "odoo", "db_service": "db",
-  "web_port": 8069, "websocket_port": 8072,
   "data": [{"path": "data/filestore", "owner": "100:101"}, {"path": "data/pgdata"}],
   "fields": [
     {"name": "IMAGE", "label": "Immagine", "choices": ["ghcr.io/omniagit/odooplm:20.0", "ghcr.io/omniagit/odooplm:20.0-slim"]},
@@ -244,6 +243,36 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   written again (`create`, `create-demo`, `conf`), only on a machine whose
   admin allows it with `workspaces.cad_services: true` in the main
   configuration; elsewhere the helper refuses it and names the option.
+  Its instances get two more secrets in `.env`: `CAD_PASSWORD` (the
+  desktops' password, user `odoo`) and `CAD_AUTH` (`Basic <base64 of
+  odoo:CAD_PASSWORD>`, the header a proxy sends them); a template without
+  CAD services may not name them, nor its database's service. A CAD
+  service also says which CAD it is, with the label `omniacli.cad`
+  (`freecad`, `solidcraft`, a-z 0-9 _ -): what the machine channel tells
+  Odoo.
+- **The machine channel**: `channel_group` in `template.json` (the gid the
+  Odoo service runs with, `101` for the DockerOdooPLM image) gives each
+  role a folder `run/` and requires the volume `./run:/run/omniacli:ro` in
+  the Odoo service; see [The machine channel](#the-machine-channel).
+- **A proxy in front of Odoo**: `web_service` in `template.json` names the
+  service that publishes `HTTP_PORT` on its port 8069 in place of Odoo
+  (`odooplm-20-cad`: nginx); the server keeps it (`web_service`) and the
+  HTTP port check asks that service.
+- **Repositories of a template**: `repositories` in `template.json`
+  (`[{name, url, branch}]`, https without user or token, as a customer's)
+  are cloned into each role's `addons/` with the workspace's git
+  credentials when the instance is made, and named in its `odoo.conf`,
+  before its database and its first start: its services may mount what
+  they hold (read only, as every folder of `addons/`), and its modules may
+  be among those installed at the creation. The server lists them as the
+  repositories added later.
+- **`odooplm-20-cad`**: `odooplm-20` with nginx in front of Odoo (`web`)
+  and three CAD services, `freecad-1`, `freecad-2` and `solidcraft-1`
+  (FreeCAD's linuxserver image, one container per Odoo user); the
+  repository odoocad holds the proxy's configuration and the CADs' web
+  service (`web_cad_stack/`), and the modules `plm_web_freecad` and
+  `plm_web_solidcraft`. It has the machine channel. *Not verified yet*: an
+  instance of it made by OmniaCLI on a machine.
 - The database's superuser is `postgres`, with a password of its own
   (`DB_SUPER_PASSWORD`, in the database's service only); Odoo connects as
   `odoo`, `LOGIN CREATEDB`, so a module cannot run a command in the database's
@@ -357,6 +386,53 @@ cannot dump without the filestore: there only the copy is offered (the
   them), the order at boot, the host's address on the project's bridge
   (the test found no gateway to try: the rule does not depend on the
   destination).
+
+### The machine channel
+
+What runs in an instance may need its machine's OmniaCLI: the Odoo of
+`odooplm-20-cad` lists its CAD desktops and starts and stops them. The
+firewall keeps every container from the host, and OmniaCLI listens on
+`127.0.0.1` only, so the channel is no network: one Unix socket per role
+(`omniacli/machinechannel.py`).
+
+- **Where**: `run/omniacli.sock` in the role's folder, mounted read only
+  into the Odoo service only, as `/run/omniacli/omniacli.sock`. A template
+  may mount `run/` nowhere else, nor reach it through `./.` or `../<role>`,
+  so a CAD desktop, where its user has a terminal, never sees it.
+- **Who may connect**: the root helper makes `run/` when the instance is
+  made, OmniaCLI's user's with the group `channel_group`, setgid, `2750`;
+  OmniaCLI makes the socket in it `0660`, which so gets that group. Only
+  the Odoo service's group (and root) connects; no token: the socket says
+  which role calls, and an answer is about that role's project only.
+- **What**: plain HTTP/1.0 with JSON, one request per connection:
+  - `GET /machines`: the project's CAD services, `[{name, cad, state,
+    can_start_stop}]` (`state` as `docker compose ps` gives it: running,
+    exited, …; `missing` for a service with no container);
+  - `POST /machines/<name>/start`, `POST /machines/<name>/stop`: through
+    the root helper's `start-service` and `stop-service`, which run
+    `up -d --no-deps <name>` and `stop <name>` and refuse any service
+    whose label `omniacli.kind` is not `cad` (Odoo, its database, a proxy).
+
+  Every CAD service of the project is listed and may be started and
+  stopped, for now: what an Odoo may do will be narrowed by a composition
+  (not made yet).
+- **When**: OmniaCLI follows the instances every 15 s, opening the socket
+  of a role that has `run/`, again when it is gone, and closing those of
+  roles removed. The socket is bound through the folder's descriptor
+  (`/proc/self/fd/<n>/omniacli.sock`): a role's folder on a workspace's
+  disk may be longer than the 108 bytes a socket's path may have.
+- *Verified* on 2026-12-23, on a test project made from `odooplm-20-cad`
+  (docker 29.8.0, compose 5.5.1, image `ghcr.io/omniagit/odooplm:20.0`,
+  odoo uid 100 gid 101)
+  with `MachineChannels` and the helper's commands run without sudo: from
+  the Odoo container, `GET /machines` listed `freecad-1`, `freecad-2`
+  (freecad) and `solidcraft-1` (solidcraft) running; stop and start of
+  `freecad-2` answered 200 and `GET /machines` showed it `exited`, then
+  `running`; `odoo` and `db` answered 404; the socket was `0660` of gid
+  101; a CAD container has no `/run/omniacli`. *Not verified*: OmniaCLI as
+  installed by the package (user `omniacli`, the helper through sudo), and
+  a virtual machine (its channel will be a serial port of the VM on the
+  same kind of socket).
 
 ### Domains and nginx
 

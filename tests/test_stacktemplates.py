@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The templates of the workspaces' instances, and the root helper that
 makes their disks and folders (its system commands answered here)."""
+import base64
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
 from omniacli import composehelper, stacktemplates, workspacehelper
 from omniacli.composehelper import HelperError
@@ -100,6 +103,7 @@ CAD_SERVICE = """  cad-1:
     restart: unless-stopped
     labels:
       omniacli.kind: cad
+      omniacli.cad: freecad
     read_only: false
     shm_size: 1g
     devices:
@@ -136,7 +140,8 @@ def test_a_cad_service():
 def test_a_cad_service_is_accepted(tmp_path):
     template = stacktemplates.load_template(copy_template(tmp_path, cad_compose()))
     assert template.cad is True and template.to_dict()["cad"] is True
-    as_list = CAD_SERVICE.replace("      omniacli.kind: cad\n", "      - omniacli.kind=cad\n")
+    as_list = CAD_SERVICE.replace("      omniacli.kind: cad\n      omniacli.cad: freecad\n",
+                                  "      - omniacli.kind=cad\n      - omniacli.cad=freecad\n")
     assert stacktemplates.load_template(copy_template(tmp_path / "list", cad_compose(as_list))).cad is True
     plain = CAD_SERVICE.replace("    shm_size: 1g\n", "").replace(
         "    devices:\n      - /dev/dri/renderD128:/dev/dri/renderD128\n", "").replace(
@@ -155,6 +160,8 @@ def test_a_cad_service_is_accepted(tmp_path):
     (("    shm_size: 1g\n", "    shm_size: 1g\n    privileged: true\n"), "privileged: not allowed"),
     (("      - CHOWN\n", "      - SYS_ADMIN\n"), "cap_add: only"),
     (("./data/cad-1:/config", "/:/host"), "is not ./<folder>"),
+    (("      omniacli.cad: freecad\n", ""), "omniacli.cad must say which CAD"),
+    (("      omniacli.cad: freecad\n", "      omniacli.cad: Free CAD\n"), "omniacli.cad must say which CAD"),
     (("    cap_drop:\n      - ALL\n    cap_add", "    cap_add"), "cap_drop: must be"),
 ])
 def test_cad_service_rules(tmp_path, change, message):
@@ -167,8 +174,80 @@ def test_cad_service_rules(tmp_path, change, message):
 def test_odoo_and_its_database_are_no_cad_services(tmp_path):
     text = (REPO_TEMPLATES / "odooplm-20" / "compose.yaml").read_text().replace(
         "    image: ${IMAGE}\n", "    image: ${IMAGE}\n    labels:\n      omniacli.kind: cad\n", 1)
-    with pytest.raises(stacktemplates.TemplateError, match="Odoo and its database are no CAD services"):
+    with pytest.raises(stacktemplates.TemplateError, match="Odoo, its database and its web service are no CAD services"):
         stacktemplates.load_template(copy_template(tmp_path, text))
+
+
+def test_the_cad_template_of_the_repository():
+    """odooplm-20-cad: CAD services, a proxy in front of Odoo, the repository
+    that holds the proxy's configuration and the CADs' web service."""
+    template = stacktemplates.load_template(REPO_TEMPLATES / "odooplm-20-cad")
+    assert template.cad is True and template.web_service == "web"
+    assert template.repositories == [{"name": "odoocad", "url": "https://github.com/OmniaGit/odoocad.git",
+                                      "branch": "20.0"}]
+    assert stacktemplates.load_template(REPO_TEMPLATES / "odooplm-20").repositories == []
+    assert stacktemplates.load_template(REPO_TEMPLATES / "odooplm-20").web_service == ""
+    # the machine channel, for the image's odoo (uid 100, gid 101)
+    assert template.channel_group == "101"
+    assert stacktemplates.load_template(REPO_TEMPLATES / "odooplm-20").channel_group == ""
+    services = yaml.safe_load(template.compose)["services"]
+    assert {n: stacktemplates.cad_type(s) for n, s in services.items() if stacktemplates.is_cad(s)} == {
+        "freecad-1": "freecad", "freecad-2": "freecad", "solidcraft-1": "solidcraft"}
+    assert [n for n, s in services.items() if stacktemplates.CHANNEL_MOUNT in (s.get("volumes") or [])] == ["odoo"]
+
+
+@pytest.mark.parametrize("repositories, message", [
+    ([{"name": "x", "url": "http://host/x.git", "branch": "20.0"}], "is not {name, url https://, branch}"),
+    ([{"name": "x", "url": "https://user:t@host/x.git", "branch": "20.0"}], "is not {name, url https://"),
+    ([{"name": "x", "url": "https://host/x.git", "branch": "-x"}], "is not {name, url https://"),
+    ([{"name": "../x", "url": "https://host/x.git", "branch": "20.0"}], "is not {name, url https://"),
+    ([{"name": "x", "url": "https://host/x.git", "branch": "20.0"}] * 2, "once"),
+])
+def test_the_repositories_of_a_template(tmp_path, repositories, message):
+    folder = copy_template(tmp_path)
+    meta = json.loads((folder / "template.json").read_text())
+    (folder / "template.json").write_text(json.dumps({**meta, "repositories": repositories}))
+    with pytest.raises(stacktemplates.TemplateError, match=re.escape(message)):
+        stacktemplates.load_template(folder)
+
+
+def test_the_web_service_is_one_of_the_project(tmp_path):
+    folder = copy_template(tmp_path)
+    meta = json.loads((folder / "template.json").read_text())
+    (folder / "template.json").write_text(json.dumps({**meta, "web_service": "proxy"}))
+    with pytest.raises(stacktemplates.TemplateError, match="web_service proxy is not a service"):
+        stacktemplates.load_template(folder)
+
+
+def test_the_cad_secrets():
+    """CAD_PASSWORD and CAD_AUTH: only a template with CAD services has them,
+    never as a field nor in the database's environment."""
+    made = stacktemplates.cad_secrets()
+    assert made["CAD_AUTH"] == "Basic " + base64.b64encode(f"odoo:{made['CAD_PASSWORD']}".encode()).decode()
+    assert stacktemplates.cad_secrets()["CAD_PASSWORD"] != made["CAD_PASSWORD"]
+
+
+def test_the_cad_secrets_only_in_a_cad_template(tmp_path):
+    text = (REPO_TEMPLATES / "odooplm-20" / "compose.yaml").read_text().replace(
+        "      USER: odoo\n", "      USER: odoo\n      TOKEN: ${CAD_PASSWORD}\n", 1)
+    with pytest.raises(stacktemplates.TemplateError, match="CAD_PASSWORD. is neither a field"):
+        stacktemplates.load_template(copy_template(tmp_path, text))
+    in_db = cad_compose().replace("      PGDATA:", "      TOKEN: ${CAD_AUTH}\n      PGDATA:", 1)
+    with pytest.raises(stacktemplates.TemplateError, match="CAD_AUTH is not for the database"):
+        stacktemplates.load_template(copy_template(tmp_path / "db", in_db))
+    folder = copy_template(tmp_path / "field")
+    meta = json.loads((folder / "template.json").read_text())
+    (folder / "template.json").write_text(json.dumps({**meta, "fields": [{"name": "CAD_AUTH"}]}))
+    with pytest.raises(stacktemplates.TemplateError, match="is not a field name"):
+        stacktemplates.load_template(folder)
+
+
+def test_a_folder_of_the_addons_is_mounted_read_only(tmp_path):
+    text = cad_compose(CAD_SERVICE.replace("      - ./data/cad-1:/config\n",
+                                           "      - ./data/cad-1:/config\n      - ./addons/odoocad/x:/opt/x\n"))
+    with pytest.raises(stacktemplates.TemplateError, match="./addons/odoocad/x must be mounted read only"):
+        stacktemplates.load_template(copy_template(tmp_path, text))
+    assert stacktemplates.load_template(copy_template(tmp_path / "ro", text.replace("/opt/x\n", "/opt/x:ro\n"))).cad
 
 
 def test_template_must_be_named_as_its_folder(tmp_path):
@@ -333,6 +412,7 @@ def test_create_and_remove(root, monkeypatch):
     env = (project / ".env").read_text()
     assert "PROJECT=acme-main-production\n" in env and "HTTP_PORT=20000\n" in env and "IMAGE=ghcr.io/omniagit/odooplm:20.0\n" in env
     assert oct((project / ".env").stat().st_mode & 0o777) == "0o600"
+    assert "CAD_PASSWORD" not in env and "CAD_AUTH" not in env
     assert (project / "compose.yaml").read_text() == (REPO_TEMPLATES / "odooplm-20" / "compose.yaml").read_text()
     assert "dbfilter = ^main$" in (project / "config" / "odoo.conf").read_text()
     # root's, readable by everyone: the image's user is no user of this machine
@@ -418,12 +498,42 @@ def test_a_cad_template_only_where_the_machine_allows_it(root, monkeypatch):
                 create("acme", str(storage), "cad", "odooplm-20", "{}")
         assert not (storage / "acme" / "cad").exists()
     monkeypatch.setattr(workspacehelper, "_system", lambda config=None: {"workspaces": {"cad_services": True}})
-    workspacehelper.create_demo("acme", str(storage), "cad", "odooplm-20", "{}")
+    made = workspacehelper.create_demo("acme", str(storage), "cad", "odooplm-20", "{}")
     assert "omniacli.kind: cad" in (storage / "acme" / "cad" / "test" / "compose.yaml").read_text()
+    env = dict(line.split("=", 1) for line in (storage / "acme" / "cad" / "test" / ".env").read_text().splitlines())
+    assert env["CAD_AUTH"] == "Basic " + base64.b64encode(f"odoo:{env['CAD_PASSWORD']}".encode()).decode()
+    assert made["web_service"] == "" and made["repositories"] == []
     workspacehelper.conf("acme", str(storage), "cad", "test", "{}")
     monkeypatch.setattr(workspacehelper, "_system", lambda config=None: {})
     with pytest.raises(HelperError, match="workspaces.cad_services: true"):
         workspacehelper.conf("acme", str(storage), "cad", "test", "{}")
+
+
+def test_the_machine_channel_folder_of_each_role(root, monkeypatch):
+    """With channel_group, each role has run/: OmniaCLI's user's, of the Odoo
+    service's group, setgid, closed to the others; without it, none."""
+    storage = root["storage"]
+    template = workspacehelper.TEMPLATES / "odooplm-20"
+    meta = json.loads((template / "template.json").read_text())
+    (template / "template.json").write_text(json.dumps({**meta, "channel_group": "101"}))
+    (template / "compose.yaml").write_text((template / "compose.yaml").read_text().replace(
+        "      - ./addons:/mnt/customer-addons:ro\n",
+        "      - ./addons:/mnt/customer-addons:ro\n      - ./run:/run/omniacli:ro\n", 1))
+    monkeypatch.setattr(workspacehelper, "caller", lambda: ("omniacli", 1234, [1234]))
+    monkeypatch.setattr(workspacehelper.pwd, "getpwuid", lambda _: type("E", (), {"pw_gid": 4321}))
+    owners = []
+    monkeypatch.setattr(workspacehelper.os, "chown", lambda path, *ids: owners.append((str(path), ids)))
+    workspacehelper.disk("acme", str(storage), "2")
+    workspacehelper.limits("acme", "2", "4")
+    workspacehelper.create("acme", str(storage), "shop", "odooplm-20", "{}")
+    for role in ("production", "test"):
+        channel = storage / "acme" / "shop" / role / "run"
+        assert channel.stat().st_mode & 0o7777 == 0o2750
+        assert (str(channel), (1234, 101)) in owners
+    (template / "template.json").write_text(json.dumps(meta))
+    (template / "compose.yaml").write_text((REPO_TEMPLATES / "odooplm-20" / "compose.yaml").read_text())
+    workspacehelper.create("acme", str(storage), "plain", "odooplm-20", "{}")
+    assert not (storage / "acme" / "plain" / "test" / "run").exists()
 
 
 def test_the_template_is_refused_when_the_caller_may_change_it(root, monkeypatch, tmp_path):
@@ -601,3 +711,45 @@ def test_the_disk_is_closed_to_other_users(root, monkeypatch, uid, mode):
     mount = root["storage"] / "acme"
     assert mount.stat().st_mode & 0o777 == mode
     assert ((str(mount), (0, 4321)) in owners) == (uid != 0)
+
+
+@pytest.mark.parametrize("source, reaches", [
+    ("./run", True), ("./run/", True), ("./run/x", True), ("./.", True), ("../test", True),
+    ("../test/run", True), ("../production/run/a", True),
+    ("./data", False), ("./data/run", False), ("../shared", False), ("../shared/run", False),
+])
+def test_what_reaches_the_machine_channel(source, reaches):
+    assert stacktemplates.reaches_channel(source) is reaches
+
+
+def channel_template(tmp_path, compose_text: str, group: str | None = "101") -> Path:
+    folder = copy_template(tmp_path, compose_text)
+    meta = json.loads((folder / "template.json").read_text())
+    (folder / "template.json").write_text(json.dumps({**meta, **({"channel_group": group} if group else {})}))
+    return folder
+
+
+ODOO_MOUNT = "      - ./addons:/mnt/customer-addons:ro\n"
+
+
+def test_the_machine_channel_only_in_odoo(tmp_path):
+    """The channel's folder: mounted read only into the Odoo service only,
+    with channel_group; never into a CAD service, not even through ../."""
+    with_channel = cad_compose().replace(ODOO_MOUNT, ODOO_MOUNT + "      - ./run:/run/omniacli:ro\n", 1)
+    assert stacktemplates.load_template(channel_template(tmp_path / "ok", with_channel)).channel_group == "101"
+    for case, (text, group, message) in enumerate((
+        (cad_compose(), "101", "channel_group needs the volume ./run:/run/omniacli:ro"),
+        (with_channel, None, "holds the machine channel"),
+        (with_channel.replace("./run:/run/omniacli:ro", "./run:/run/omniacli"), "101", "holds the machine channel"),
+        (with_channel.replace("      - ./data/cad-1:/config\n",
+                              "      - ./data/cad-1:/config\n      - ./run:/run/omniacli:ro\n"), "101",
+         "services.cad-1.volumes: ./run holds the machine channel"),
+        (with_channel.replace("      - ./data/cad-1:/config\n",
+                              "      - ./data/cad-1:/config\n      - ../test/run:/x:ro\n"), "101",
+         "services.cad-1.volumes: ../test/run holds the machine channel"),
+    )):
+        with pytest.raises(stacktemplates.TemplateError, match=re.escape(message)):
+            stacktemplates.load_template(channel_template(tmp_path / str(case), text, group))
+    folder = channel_template(tmp_path / "gid", with_channel, "odoo")
+    with pytest.raises(stacktemplates.TemplateError, match="channel_group 'odoo' is not a gid"):
+        stacktemplates.load_template(folder)

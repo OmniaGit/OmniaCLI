@@ -1262,7 +1262,9 @@ customer's addons read only, logging `json-file` with `max-size` and
 `max-file`. The templates are `odooplm-20` (the DockerOdooPLM image of
 Odoo 20, PostgreSQL 17), `odooplm-19` (Odoo 19, PostgreSQL 17) and
 `odooplm-18` (Odoo 18, PostgreSQL 16, as DockerOdooPLM's branch 18.0): the
-same files but for the images. On Odoo 18 a backup without filestore and
+same files but for the images; `odooplm-20-cad` is `odooplm-20` with
+FreeCAD and SolidCraft in the browser, on machines that allow CAD services
+(docs/workspaces.md). On Odoo 18 a backup without filestore and
 test's filestore shared with production are not there (see the `docker`
 type). Each database's superuser is `postgres`, with a
 password Odoo does not know, and Odoo connects as `odoo`, without superuser;

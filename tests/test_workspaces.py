@@ -465,7 +465,7 @@ async def test_create_and_remove_an_instance(workspaces, client, env, monkeypatc
     monkeypatch.setattr(workspaceops, "templates", lambda: {template.name: template})
     asked = []
 
-    async def create_instance(job, ws, instance, tpl, values, demo=None, logs_dir=None):
+    async def create_instance(job, ws, instance, tpl, values, demo=None, logs_dir=None, git_options=()):
         asked.append((ws.name, instance, tpl.name, values) + ((demo,) if demo else ()))
         if instance == "broken":
             raise JobFailed("the helper failed")
@@ -662,6 +662,51 @@ async def test_workspaceops_create_instance(monkeypatch):
         await workspaceops.create_instance(Job(id="n", title="t", instances=[], source="s"), ws, "shop", template,
                                            values, demo)
     assert ran[-1][-4:] == ["remove", "acme", "/srv/omniacli", "shop"]
+
+
+async def test_workspaceops_create_instance_clones_the_template_repositories(monkeypatch):
+    """The template's repositories cloned into each role with the
+    workspace's git credentials and named in its odoo.conf, before its
+    database and first start; the server has them, and the web service."""
+    from pathlib import Path
+
+    from omniacli import stacktemplates, workspaceops
+    from omniacli.jobs import Job
+
+    template = stacktemplates.load_template(Path(__file__).parent.parent / "templates" / "odooplm-20-cad")
+    ws = Workspace("acme", storage="/srv/omniacli", limits={"disk_gb": 20, "cpus": 2})
+    made = {"database": "main", "odoo_service": "odoo", "db_service": "db", "web_service": "web",
+            "repositories": template.repositories,
+            "roles": {"production": {"folder": "/srv/omniacli/acme/main/production", "http_port": 20000},
+                      "test": {"folder": "/srv/omniacli/acme/main/test", "http_port": 20002}}}
+    steps = []
+
+    async def capture(cmd, **kw):
+        return 0, json.dumps(made if cmd[4] == "create" else {"unit": "x"})
+
+    async def run(job, cmd, check=True, **kw):
+        steps.append(("run", cmd[-1] if "start" in cmd else "init"))
+        return 0
+
+    async def clone(job, ws_, instance, role, name, url, branch, git_options=()):
+        steps.append(("clone", role, name, url, branch, git_options))
+
+    async def write_conf(job, ws_, instance, role, repositories):
+        steps.append(("conf", role, repositories))
+    monkeypatch.setattr(workspaceops, "capture", capture)
+    monkeypatch.setattr(workspaceops, "run", run)
+    monkeypatch.setattr(workspaceops, "clone", clone)
+    monkeypatch.setattr(workspaceops, "write_conf", write_conf)
+    data = await workspaceops.create_instance(Job(id="j", title="t", instances=[], source="s"), ws, "main", template,
+                                              template.values({}), git_options=("-c", "x"))
+    url = "https://github.com/OmniaGit/odoocad.git"
+    assert steps[:4] == [("clone", "production", "odoocad", url, "20.0", ("-c", "x")),
+                         ("conf", "production", ["odoocad"]),
+                         ("clone", "test", "odoocad", url, "20.0", ("-c", "x")), ("conf", "test", ["odoocad"])]
+    assert steps[4:] == [("run", "init"), ("run", "start"), ("run", "init"), ("run", "start")]
+    assert data["test"]["web_service"] == "web"
+    assert data["test"]["repositories"] == [{"name": "odoocad", "path": "/srv/omniacli/acme/main/test/addons/odoocad",
+                                             "branch": "20.0", "remote": "origin"}]
 
 
 async def test_an_instance_left_on_disk_is_removed_from_the_page(workspaces, client, env, monkeypatch, tmp_path):

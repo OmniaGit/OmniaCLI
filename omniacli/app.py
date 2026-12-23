@@ -45,6 +45,7 @@ from . import (backupchoices, buildhistory, buildinputs, builds, buildlinks, bui
                sandboxops, schedules, selflog, sqldump, sshlinks, shell, stacktemplates, templatestore, tunnel, vbox, virtualmachines, vmshares, spaceroutes,
                uploads, workspacehelper, workspaceops)
 from .accesslog import AccessLog
+from .machinechannel import MachineChannels
 from .diskhistory import DiskHistory, DiskRecorder
 from .auth import ROLES as ACCESS_ROLES
 from .auth import WORKSPACE_ROLE, Authenticator, Principal, hash_password, hash_token, new_token, verify_password
@@ -350,6 +351,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         return networks
 
     sampler = Sampler(settings, networks=workspace_networks)
+    # the sockets the workspaces' instances talk to OmniaCLI through
+    machine_channels = MachineChannels(lambda: settings.all_instances())
     # what the virtual machines use, for their rows on the Dashboard
     vm_sampler = virtualmachines.LoadSampler(
         lambda: virtualmachines.load(settings.virtual_machines_file, plugins.vm_types().plugins),
@@ -609,6 +612,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         updater.start()
         scheduler.start()
         sampler.start()
+        machine_channels.start()
         vm_sampler.start()
         disk_recorder.start()
         logins_reader.start()
@@ -630,6 +634,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         await ssh_tunnels.close()
         await disk_recorder.stop()
         await logins_reader.stop()
+        await machine_channels.stop()
         await sampler.stop()
         await vm_sampler.stop()
         await updater.stop()
@@ -2887,7 +2892,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         async def action(job):
             try:
                 data = await workspaceops.create_instance(job, ws, instance, template, values, demo,
-                                                          settings.logs_dir)
+                                                          settings.logs_dir,
+                                                          gitcredentials.options_for(settings, name))
                 parsed = parse_servers({name: {**data, "status": "active"}}, settings.logs_dir)[name]
                 async with config_lock:
                     error = await store({**settings.servers, name: parsed})

@@ -106,6 +106,8 @@ class DockerOptions:
     db_service: str = "db"
     http_port: int | None = None
     update_modules: bool = True
+    # the service that publishes the HTTP port, when not Odoo (a proxy in front of it)
+    web_service: str = ""
 
 
 def _require(data: dict, key: str, where: str):
@@ -207,6 +209,9 @@ class DockerPlugin(ServicePlugin):
             services[key] = str(data.get(key) or default)
             if not SERVICE.fullmatch(services[key]):
                 raise ConfigError(f"{where}.{key}: {services[key]!r} is not a compose service name")
+        web_service = str(data.get("web_service") or "")
+        if web_service and not SERVICE.fullmatch(web_service):
+            raise ConfigError(f"{where}.web_service: {web_service!r} is not a compose service name")
         http_port = data.get("http_port")
         if http_port in (None, "", 0):
             http_port = None
@@ -214,7 +219,7 @@ class DockerPlugin(ServicePlugin):
             raise ConfigError(f"{where}.http_port: {http_port!r} is not a port (1-65535)")
         else:
             http_port = int(http_port)
-        return DockerOptions(database=database, http_port=http_port,
+        return DockerOptions(database=database, http_port=http_port, web_service=web_service,
                              update_modules=bool(data.get("update_modules", True)), **services)
 
     def options_to_dict(self, options: DockerOptions) -> dict:
@@ -222,6 +227,8 @@ class DockerPlugin(ServicePlugin):
                 "db_service": options.db_service, "update_modules": options.update_modules}
         if options.http_port is not None:
             data["http_port"] = options.http_port
+        if options.web_service:
+            data["web_service"] = options.web_service
         return data
 
     # --- checks ----------------------------------------------------------
@@ -240,12 +247,13 @@ class DockerPlugin(ServicePlugin):
         else:
             found.append(Check(target, "Odoo", True, out.strip()))
         if opts.http_port is not None:
-            code, out = await capture(instance.restart.command("port", opts.odoo_service, str(ODOO_PORT)),
+            web = opts.web_service or opts.odoo_service
+            code, out = await capture(instance.restart.command("port", web, str(ODOO_PORT)),
                                       timeout=HELPER_TIMEOUT)
             published = out.strip().rsplit(":", 1)[-1] if code == 0 else ""
             found.append(Check(target, "HTTP port", published == str(opts.http_port),
-                               f"{opts.odoo_service}:{ODOO_PORT} is published on {out.strip()}"
-                               if code == 0 else f"{opts.odoo_service}:{ODOO_PORT} is not published: {out.strip()}"))
+                               f"{web}:{ODOO_PORT} is published on {out.strip()}"
+                               if code == 0 else f"{web}:{ODOO_PORT} is not published: {out.strip()}"))
         tool = COMPOSE_TOOLS / "bin" / "click-odoo-update"
         found.append(Check(target, "Tools", tool.is_file(),
                            f"{tool} is there" if tool.is_file() else
@@ -431,6 +439,9 @@ class DockerPlugin(ServicePlugin):
                   help="The service of the compose project that runs Odoo: its log, its backups, its updates"),
             Field("db_service", "Database service", default="db", placeholder="db",
                   help="The PostgreSQL service of the compose project: the database shell"),
+            Field("web_service", "Web service", placeholder="the Odoo service",
+                  help=f"The service that publishes the HTTP port, when not Odoo (a proxy in front of it, "
+                       f"listening on its port {ODOO_PORT}): the one the HTTP port check asks"),
             Field("http_port", "HTTP port", "number", placeholder="the port the machine publishes Odoo on",
                   help=f"Where this machine publishes the Odoo service's port {ODOO_PORT}: the link of the "
                        "instance and its tunnel; the HTTP port check compares it with docker's"),

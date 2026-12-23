@@ -564,3 +564,27 @@ def test_closed_groups_open_only_the_closed_folders(monkeypatch):
     assert composehelper.closed_groups(Path("/srv/x")) == ()
     # root's group never: it would open more than the way
     assert composehelper.closed_groups(Path("/private/x")) == ()
+
+
+def test_a_cad_service_is_started_and_stopped_alone(tmp_path, monkeypatch):
+    """start-service and stop-service: only a service docker compose reads
+    with the label omniacli.kind: cad, never Odoo, its database or a proxy."""
+    config = {"services": {"odoo": {"labels": {}}, "db": {}, "web": {"labels": {"omniacli.kind": "web"}},
+                           "freecad-1": {"labels": {"omniacli.kind": "cad", "omniacli.cad": "freecad"}}}}
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return type("Done", (), {"returncode": 0, "stdout": json.dumps(config), "stderr": ""})
+
+    monkeypatch.setattr(composehelper.shutil, "which", lambda name, path=None: "/usr/bin/docker")
+    monkeypatch.setattr(composehelper.subprocess, "run", fake_run)
+    assert composehelper.commands(tmp_path, "start-service", ["freecad-1"]) == [["up", "-d", "--no-deps", "freecad-1"]]
+    assert composehelper.commands(tmp_path, "stop-service", ["freecad-1"]) == [["stop", "freecad-1"]]
+    assert calls[0][-3:] == ["config", "--format", "json"]
+    for name, message in (("odoo", "not a CAD service"), ("db", "not a CAD service"), ("web", "not a CAD service"),
+                          ("other", "has no service")):
+        with pytest.raises(composehelper.HelperError, match=message):
+            composehelper.commands(tmp_path, "start-service", [name])
+    with pytest.raises(composehelper.HelperError, match="usage: stop-service"):
+        composehelper.commands(tmp_path, "stop-service", [])

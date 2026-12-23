@@ -1,0 +1,202 @@
+# OdooPLM 20 with its CADs in the browser (FreeCAD and SolidCraft, one
+# container per Odoo user): the template odooplm-20, a proxy in front of Odoo
+# and the CAD services. A machine makes it only with workspaces.cad_services:
+# true (docs/workspaces.md, CAD services).
+#
+# web, the proxy, publishes HTTP_PORT: Odoo under /, and under /freecad/ and
+# /solidcraft/ the desktop of the container Odoo names for the session's user
+# (auth_request on /plm_web_cad/auth/<cad>). Its configuration and the
+# CADs' web service come from the repository odoocad, which OmniaCLI clones
+# into addons/ when the instance is made (template.json, repositories),
+# before the first start. The CADs publish no port: only web and Odoo reach
+# them, web with the desktops' password (CAD_AUTH), Odoo with the web
+# service's token (CAD_PASSWORD).
+name: ${PROJECT}
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${SUBNET}
+services:
+  odoo:
+    image: ${IMAGE}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 1024
+    cgroup_parent: ${SLICE}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      # its HTTP port is web's
+      - "127.0.0.1:${WEBSOCKET_PORT}:8072"
+    environment:
+      HOST: db
+      PORT: "5432"
+      USER: odoo
+      PASSWORD: ${DB_PASSWORD}
+      ODOOPLM_AUTO_INIT: "0"
+      # the token of the CADs' web service (plm_web_cad)
+      WEB_CAD_TOKEN: ${CAD_PASSWORD}
+    volumes:
+      - ./data/filestore:/var/lib/odoo
+      - ./data/tmp:/tmp
+      - ./data/extra-addons:/mnt/extra-addons:ro
+      - ./config:/etc/odoo:ro
+      - ./addons:/mnt/customer-addons:ro
+      # the machine channel: OmniaCLI's socket (only Odoo has it, never a CAD desktop)
+      - ./run:/run/omniacli:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=16m
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
+    pids_limit: 512
+    cgroup_parent: ${SLICE}
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_SUPER_PASSWORD}
+      ODOO_DB_PASSWORD: ${DB_PASSWORD}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - ./data/pgdata:/var/lib/postgresql/data/pgdata
+      - ./dbinit:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+  web:
+    image: nginx:1.31.3-alpine
+    restart: unless-stopped
+    read_only: true
+    # the configuration is written from its templates at every start
+    tmpfs:
+      - /etc/nginx/conf.d:size=1m
+      - /var/cache/nginx:size=64m
+      - /run:size=1m
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # the master starts as root and gives its workers to nginx
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    pids_limit: 256
+    cgroup_parent: ${SLICE}
+    depends_on:
+      - odoo
+      - freecad-1
+      - freecad-2
+      - solidcraft-1
+    ports:
+      - "127.0.0.1:${HTTP_PORT}:8069"
+    environment:
+      CAD_AUTH: ${CAD_AUTH}
+      NGINX_ENVSUBST_FILTER: "^CAD_AUTH$$"
+    volumes:
+      - ./addons/odoocad/web_cad_stack/nginx:/etc/nginx/templates:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+  freecad-1: &cad
+    image: lscr.io/linuxserver/freecad:26.3-ls163
+    restart: unless-stopped
+    labels:
+      omniacli.kind: cad
+      # which CAD: what the machine channel tells Odoo
+      omniacli.cad: freecad
+    # its init writes the image's own files (users, /run)
+    read_only: false
+    shm_size: 1g
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+      - FOWNER
+    pids_limit: 1024
+    cgroup_parent: ${SLICE}
+    environment: &cad-env
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Europe/Rome
+      SUBFOLDER: /freecad/
+      HARDEN_DESKTOP: "true"
+      CUSTOM_USER: odoo
+      PASSWORD: ${CAD_PASSWORD}
+      # the token of its web service
+      WEB_CAD_TOKEN: ${CAD_PASSWORD}
+    volumes:
+      - ./data/freecad-1:/config
+      - ./addons/odoocad/web_cad_stack/cad:/opt/web-cad:ro
+      - ./addons/odoocad/web_cad_stack/cad/services:/custom-services.d:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+  freecad-2:
+    <<: *cad
+    volumes:
+      - ./data/freecad-2:/config
+      - ./addons/odoocad/web_cad_stack/cad:/opt/web-cad:ro
+      - ./addons/odoocad/web_cad_stack/cad/services:/custom-services.d:ro
+  # the same image: it has the desktop in the browser and the libraries
+  solidcraft-1:
+    <<: *cad
+    labels:
+      omniacli.kind: cad
+      omniacli.cad: solidcraft
+    environment:
+      <<: *cad-env
+      SUBFOLDER: /solidcraft/
+      SOLIDCRAFT_NO_TELEMETRY: "1"
+      SOLIDCRAFT_UPDATE_CHECK: "0"
+      SOLIDCRAFT_NO_DESKTOP_INTEGRATION: "1"
+    volumes:
+      - ./data/solidcraft-1:/config
+      # the workspace of the user, the same one freecad-1 has
+      - ./data/freecad-1/pws:/config/pws
+      - ./data/solidcraft-app:/app:ro
+      - ./addons/odoocad/web_cad_stack/cad:/opt/web-cad:ro
+      - ./addons/odoocad/web_cad_stack/cad/services:/custom-services.d:ro
+      - ./addons/odoocad/web_cad_stack/solidcraft/autostart:/defaults/autostart:ro
+      - ./addons/odoocad/web_cad_stack/solidcraft/autostart:/defaults/autostart_wayland:ro

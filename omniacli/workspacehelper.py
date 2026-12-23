@@ -139,7 +139,7 @@ INSTANCE_FILE = "instance.json"
 # what a role was given (repositories, parameters, debug): conf's own record
 ROLE_FILE = "omniacli.json"
 # a customer's repository, a folder of the role's addons/
-REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+REPOSITORY = stacktemplates.REPOSITORY
 # the ports an instance's services are published on, on 127.0.0.1
 PORTS = range(20000, 30000)
 MAX_DISK_GB = 65536
@@ -974,6 +974,7 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
     database = instance.replace("-", "_")
     made = {"workspace": name, "instance": instance, "template": template.name, "version": template.version,
             "database": database, "odoo_service": template.odoo_service, "db_service": template.db_service,
+            "web_service": template.web_service, "repositories": template.repositories,
             "values": values, "roles": {}}
     folder.mkdir(mode=0o755)
     try:
@@ -986,11 +987,20 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
             addons = project / "addons"
             addons.mkdir(mode=0o755)
             os.chown(addons, caller_uid, -1)
+            if template.channel_group:
+                # the machine channel: OmniaCLI's user puts its socket there,
+                # the Odoo service's group enters it (setgid: the socket gets
+                # that group), nobody else on the machine
+                channel = project / stacktemplates.CHANNEL_SOURCE[2:]
+                channel.mkdir(mode=0o750)
+                os.chown(channel, caller_uid, int(template.channel_group))
+                os.chmod(channel, 0o2750)
             http_port, ws_port = ports[2 * index], ports[2 * index + 1]
             env = {**values, "PROJECT": f"{name}-{instance}-{role}", "HTTP_PORT": str(http_port),
                    "WEBSOCKET_PORT": str(ws_port), "DB_PASSWORD": stacktemplates.new_password(),
                    "DB_SUPER_PASSWORD": stacktemplates.new_password(),
-                   "SUBNET": subnets[index], "SLICE": slice_name(name)}
+                   "SUBNET": subnets[index], "SLICE": slice_name(name),
+                   **(stacktemplates.cad_secrets() if template.cad else {})}
             _write(project / "compose.yaml", template.compose)
             _write(project / ".env", stacktemplates.env_text(env), mode=0o600)
             # what postgres:17 runs at its first start, for a template that mounts it
