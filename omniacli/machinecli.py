@@ -136,21 +136,19 @@ async def follow(client: httpx.AsyncClient, job_id: str, out: TextIO, stop: asyn
 
 async def run_build(client: httpx.AsyncClient, args, out: TextIO = sys.stdout, err: TextIO = sys.stderr,
                     stop: asyncio.Event | None = None) -> int:
-    """One `omniacli build ...`: list the builds, or run one."""
+    """One `omniacli build ...`: list the recipes (Objects › Recipes), or run one."""
     try:
         if args.build_command == "list":
-            resp = await _request(client, "GET", "/api/builds")
+            resp = await _request(client, "GET", "/api/objects/recipe")
             if resp.status_code != 200:
                 raise Refused(_error_of(resp))
-            for b in resp.json()["builds"]:
-                state = f"running: job {b['job']}" if b["job"] else "idle"
-                problems = f"\t{'; '.join(b['problems'])}" if b["problems"] else ""
-                print(f"{b['name']}\t{state}\tbuilt on {', '.join(b['build_on'])}"
-                      f"\tinstalled on {', '.join(b.get('install_on') or []) or 'none'}{problems}", file=out)
+            for r in resp.json()["objects"]:
+                problem = f"\t{r['error']}" if r.get("error") else ""
+                print(f"{r['name']}\t{r.get('label') or ''}{problem}", file=out)
             return OK
-        resp = await _request(client, "POST", f"/api/builds/{args.name}/run",
-                              json={"kind": "production" if getattr(args, "production", False)
-                                    else getattr(args, "kind", None) or "develop"})
+        stage = "production" if getattr(args, "production", False) else getattr(args, "kind", None) or "develop"
+        resp = await _request(client, "POST", f"/api/objects/recipe/{quote(args.name, safe='')}/run/run",
+                              json={"values": {"stage": stage}})
         if resp.status_code != 200:
             raise Refused(_error_of(resp))
         job_id = str(resp.json()["job"])
@@ -261,19 +259,18 @@ def add_parser(sub) -> None:
                             "without: print the job's id")
     machine.set_defaults(func=main)
 
-    build = sub.add_parser("build", help="the builds of an OmniaCLI (builds.yaml): list them, or run one "
+    build = sub.add_parser("build", help="the recipes of an OmniaCLI (Objects › Recipes): list them, or run one "
                                          "as a job")
     build.add_argument("--url", default="", help=f"the OmniaCLI (default: OMNIACLI_URL, else {DEFAULT_URL})")
     build.add_argument("--token-file", default="",
                        help="a file with a link token of that OmniaCLI, role admin (default: OMNIACLI_TOKEN, "
                             f"else the file OMNIACLI_TOKEN_FILE, else {DEFAULT_TOKEN_FILE})")
     what = build.add_subparsers(dest="build_command", required=True)
-    what.add_parser("list", help="the builds: running or not, their machines, what is wrong in them")
-    run_build_cmd = what.add_parser("run", help="run a build: a free build machine builds it, then the "
-                                                "machines of install_on install it")
+    what.add_parser("list", help="the recipes: name, label, what is wrong in them")
+    run_build_cmd = what.add_parser("run", help="run a recipe in a stage, as its Run button does")
     run_build_cmd.add_argument("name")
     run_build_cmd.add_argument("--kind", choices=("develop", "test", "production"), default="develop",
-                               help="a recipe's kind of build: develop (the default) each repository's "
+                               help="the stage: develop (the default) each repository's "
                                     "development branch, nothing merged; test its candidate branch, the "
                                     "development branches merged into it and pushed; production its branch, the "
                                     "candidate branch merged into it and pushed")

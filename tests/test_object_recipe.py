@@ -627,3 +627,89 @@ async def test_a_recipe_is_drawn_on_its_designer(client, fake_vbox, tmp_path, mo
     assert resp.status_code == 200, resp.text
     page = (await client.get("/objects/recipe/app", headers=auth())).text
     assert '"layout": {"merge": [40, 60]}' in page
+
+
+async def asked_on(client, job: str, block: str) -> dict:
+    """The run, once its block waits for an answer."""
+    import asyncio
+    for _ in range(400):
+        data = (await client.get(f"/api/jobs/{job}", headers=auth())).json()
+        if (data.get("result") or {}).get("blocks", {}).get(block, {}).get("asking"):
+            return data
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{block} never asked")
+
+
+@pytest.mark.parametrize("approve", [True, False])
+async def test_an_approval_block_waits_for_an_admin(client, fake_vbox, tmp_path, monkeypatch, approve):
+    """The answer is given on the run's page (job.html), by a logged-in admin."""
+    from .test_object_balancer import _job
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    await save(client, "recipe", "asked", **data(
+        blocks=[{"name": "ok", "kind": "approve", "detail": "1h Build it?"},
+                {"name": "build", "kind": "run", "after": "ok", "files": "*.exe"}],
+        steps=[s for s in DATA["steps"] if s["block"] == "build"]))
+    job = (await ask(client, "recipe", "asked", "run", stage="develop"))["job"]
+    running = await asked_on(client, job, "ok")
+    assert running["result"]["blocks"]["ok"]["approve"] == "Build it?"
+    assert running["result"]["blocks"]["build"]["status"] == "waiting"
+    assert "/api/flows/runs/" in (await client.get(f"/jobs/{job}", headers=auth())).text
+    resp = await client.post(f"/api/flows/runs/{job}/ok/answer", headers=auth("dev"), json={"approve": True})
+    assert resp.status_code == 403
+    resp = await client.post(f"/api/flows/runs/{job}/ok/answer", headers=auth(), json={"approve": approve})
+    assert resp.status_code == 200, resp.text
+    ran = await _job(client, job)
+    blocks = ran["result"]["blocks"]
+    assert blocks["ok"]["by"] == "admin" and "asking" not in blocks["ok"]
+    if approve:
+        assert ran["status"] == "success" and blocks["build"]["status"] == "success", "\n".join(ran["lines"])
+    else:
+        assert ran["status"] == "failed" and blocks["build"]["status"] == "skipped"
+        assert blocks["ok"]["error"] == "refused by admin"
+    resp = await client.post(f"/api/flows/runs/{job}/ok/answer", headers=auth(), json={"approve": True})
+    assert resp.status_code == 404
+
+
+async def test_an_approval_nobody_gives_fails_in_time(client, fake_vbox, tmp_path, monkeypatch):
+    from .test_object_balancer import _job
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+    monkeypatch.setitem(recipe_flows.WITHIN_SECONDS, "m", 0.3)
+    await save(client, "recipe", "late", **data(
+        blocks=[{"name": "ok", "kind": "approve", "detail": "1m Go?"},
+                {"name": "build", "kind": "run", "after": "ok", "files": "*.exe"}],
+        steps=[s for s in DATA["steps"] if s["block"] == "build"]))
+    ran = await _job(client, (await ask(client, "recipe", "late", "run", stage="develop"))["job"])
+    blocks = ran["result"]["blocks"]
+    assert blocks["ok"]["status"] == "failed" and blocks["ok"]["error"] == "nobody answered within 1m"
+    assert blocks["build"]["status"] == "skipped"
+
+
+async def test_omniacli_build_lists_and_runs_the_recipes(client, fake_vbox, tmp_path, monkeypatch):
+    """omniacli build list|run, with a link token: the Recipe objects."""
+    import argparse
+    import io
+
+    import httpx
+
+    from omniacli import machinecli
+
+    from .test_vbox import RELEASE_TOKEN
+    await setup(client, fake_vbox, tmp_path, monkeypatch)
+
+    async def omniacli(*argv):
+        parser = argparse.ArgumentParser()
+        machinecli.add_parser(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["build", *argv])
+        out, err = io.StringIO(), io.StringIO()
+        async with httpx.AsyncClient(transport=client._transport, base_url="http://omniacli.test",
+                                     headers={"Authorization": f"Bearer {RELEASE_TOKEN}"}) as c:
+            code = await machinecli.run(c, args, out, err)
+        return code, out.getvalue(), err.getvalue()
+
+    code, out, _ = await omniacli("list")
+    assert code == 0 and out.splitlines() == ["app\t"], out
+    code, out, err = await omniacli("run", "app", "--wait")
+    assert code == 0, err
+    assert "--- build: success" in out
+    code, _, err = await omniacli("run", "nope")
+    assert code == 2 and "nope" in err, err

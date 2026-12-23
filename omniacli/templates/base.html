@@ -526,12 +526,10 @@ summary { cursor: pointer; color: var(--muted); }
   {% if not scoped and (is_admin or (can_act and account and not prefix)) %}<div class="menu">
     <button type="button" class="menu-label" aria-haspopup="true">Configure ▾</button>
     <div class="menu-items">
-      {# the servers and the virtual machines are under Objects: their lists have the button to add and change one #}
+      {# the servers, the virtual machines and the recipes are under Objects: their lists have the button to add and change one #}
       {% if is_admin %}<a href="{{ prefix }}/links">Links</a>
       <a href="{{ prefix }}/pullers">Pullers</a>
-      <a href="{{ prefix }}/schedules">Schedules</a>
-      <a href="{{ prefix }}/recipes" title="The recipes of before the Recipe objects, kept until those replace them">Recipes (old)</a>
-      <a href="{{ prefix }}/flows" title="The flows of before the Recipe objects, kept until those replace them">Flows (old)</a>{% endif %}
+      <a href="{{ prefix }}/schedules">Schedules</a>{% endif %}
       {% if can_act and account and not prefix %}<a href="/tunnels">Tunnels</a>{% endif %}
     </div>
   </div>{% endif %}

@@ -1411,8 +1411,6 @@ async def test_a_build_takes_a_machine_of_a_linked_omniacli(linked, tmp_path, mo
     script = build_script(tmp_path)
     here.settings.builds_file.write_text(yaml.safe_dump({"api": {
         "build_on": ["office:build2"], "sync": ["work/api"], "script": {"program": str(script), "args": ["one"]}}}))
-    row = (await here.get("/api/builds", headers=auth())).json()["builds"][0]
-    assert row["problems"] == [] and row["sync"] == ["work/api"]
     job = (await _post(here, "/api/builds/api/run")).json()["job"]
     await wait_for(tmp_path / "one.env", "the build script")
     env = env_of(tmp_path, "one")
@@ -1465,9 +1463,6 @@ async def test_a_linked_build_machine_busy_or_unreachable(linked, tmp_path, monk
     script = build_script(tmp_path)
     here.settings.builds_file.write_text(yaml.safe_dump({"api": {
         "build_on": ["office:build2"], "script": {"program": str(script), "args": ["one"]}}}))
-    row = (await here.get("/api/builds", headers=auth())).json()["builds"][0]
-    assert row["problems"] == ["build_on names machines of office, but sync names no shared space: "
-                               "its files do not reach them"]
     job = (await _post(here, "/api/builds/api/run")).json()["job"]
     for _ in range(100):
         lines = (await here.get(f"/api/jobs/{job}", headers=auth())).json()["lines"]

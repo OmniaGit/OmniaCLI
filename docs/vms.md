@@ -560,8 +560,8 @@ api:
   on this host; `before_install` and `after_install` in each machine of
   `install_on`, around its install.
 
-Running a build (`POST /api/builds/<name>/run`, or `omniacli build run
-<name> --wait`; `omniacli build list` lists them):
+Running a build (`POST /api/builds/<name>/run`; a run block of a recipe,
+Objects › Recipes, runs one the same way):
 
 1. `before_build` runs on this host.
 2. **A build machine is taken**: the first machine of `build_on` that no
@@ -805,13 +805,15 @@ api-tray:
   `builds_dir` is set in the main
   configuration (default: next to `jobs_dir`): the clones may be large.
 - **The builds' git credentials**: one group for the whole OmniaCLI, one
-  user and token per host, shared by every recipe: on the Recipes page
-  (Configure), and on the Git credentials page. A host without one is
-  reached as OmniaCLI's user; git never asks for a password.
+  user and token per host, shared by every recipe: on the Git
+  credentials page (Settings), where *Send* gives one to a linked
+  OmniaCLI the first time (after that, a change of it goes there by
+  itself). A host without one is reached as OmniaCLI's user; git never
+  asks for a password.
 - **Running it** (*Run: develop* / *Run: test* / *Run: production* on its
   row, test and production asking first; `POST /api/builds/<name>/run`
   with `{"kind": "develop"}` (the default), `"test"` or `"production"`;
-  `omniacli build run <name> [--kind test]`), one job. Its kind is in the
+  one job. Its kind is in the
   job's title and result and in the recipe's history; before the kinds,
   `{"test": true}` meant develop and `{"test": false}` production:
   1. `before_build` on this host; the sources (above); `work` and
@@ -906,160 +908,24 @@ api-tray:
   expects for each phase the median of the last 5 successful builds of
   the recipe on the same machine: the job page shows each phase's share of
   it (*12:30 of about 15:00*, or how much longer than usual) and the whole
-  job's percent and time left; the recipe's row on the Recipes page says
-  *running 45%, about 4 min left*. A phase past its time stays at 99%. A
+  job's percent and time left. A phase past its time stays at 99%. A
   machine with no successful build expects nothing: only the time passed
   is shown. A build on a linked OmniaCLI follows the phase its job there
   is in.
 
-**On the Recipes page** (Configure, *Recipes (old)*, admins; the runs are the Jobs
-page, under the Dashboard menu): it lists the recipes, each
-with the machines it builds and installs on, its last run (built on
-which machine, each install OK or not) and Run, Change, Delete. *New
-job…* opens the wizard: name and how it is made (a recipe or a build
-script), build machines, the recipe or the build script, test
-machines, the installers and how they install, the actions, a summary;
-Save, or Save and run. A machine with no role gets the role it has in
-the build; one whose account is not saved is said so, with a link to
-its form. The runs below can be filtered by machine and by kind (build,
-install, virtual machine, shared space); each machine's page
-links to its jobs. Every job keeps its kind and
-the machines it ran on.
-
-### Flows
-
-A **flow** runs recipes in an order, as one job (Configure, *Flows (old)*;
-`flows.yaml` next to `builds.yaml`; `GET /api/flows`, `POST
-/api/flows/save`, `POST /api/flows/<name>/delete`, `POST
-/api/flows/<name>/run`; one Run button, in the flow's stage):
-
-```yaml
-multycapture:
-  label: MultyCapture, tested then built
-  stage: test                  # develop (the default), test or production
-  blocks:                      # a block: its name, then the recipe it runs
-    unit: multycapture-unit    # a test of the sources
-    build: multycapture        # a build
-    ui: multycapture-ui        # a test of what the build made (its input)
-  links:
-    - unit -> build            # build starts when unit ended well
-    - build -> ui              # ui takes the build of this run as its input
-```
-
-- **A line** `a -> b`: b starts when a ended well, and an input of b that
-  names a's recipe takes the build a made in this run (not the last
-  successful one). Blocks with no line between them start together. A
-  block after one that failed, stopped or was skipped is skipped; the
-  other branches go on. A loop is refused.
-- **The stage** is the flow's own (`stage`), chosen when it is drawn, for
-  every block: which commit a repository no repository block gives is
-  taken, and the tags and names of the builds. A run in another stage is
-  refused: the flow is changed instead.
-- **The sources are taken once** at the start: every repository the
-  recipes name is fetched once and its commit chosen by the stage
-  (develop: the newest development branch; test and production: merged
-  and pushed as a build recipe does, when a build recipe of the flow has
-  it, else the stage's branch as it is); every block builds or tests that
-  commit, even when one comes meanwhile. Two recipes naming one
-  repository with other branches fail the run. A block built by a linked
-  OmniaCLI gets the commits with its run.
-- **Each block is a job of its own** (its recipe's run, with its history),
-  started by the flow's job, which follows them and keeps, for each block,
-  its job, status and version (`result.blocks`). Stopping the flow stops
-  the blocks running.
-- **A repository block** works on a git repository instead of running a
-  recipe, in the flow's own job:
-
-  ```yaml
-  blocks:
-    merge:
-      repository: https://github.com/OmniaSolutions/MultyCapture.git
-      do:
-        - merge matteo_dev_2026 into 2026_candidate
-        - tag reviewed_2026_12_19
-  ```
-
-  Its operations run in order, each on the commit the one before left,
-  the first on the commit a repository block before it ended on:
-  `take <branch>` (the branch as it is), `merge <branch>[,<branch>] into
-  <branch>` (merged here only, not pushed; a new branch is made from the
-  first), `push <branch>` (the commit sent to the branch, a fast-forward
-  only: refused when the branch moved meanwhile), `branch <name> from
-  <branch>` (made and pushed; one already elsewhere is not moved), `tag
-  <name>` (annotated, pushed; one already on another commit fails the
-  block). The blocks after it build or test the commit it ended on; a
-  recipe that names the repository must come after such a block (the run
-  is refused otherwise), and the stage takes nothing for that repository
-  at the start.
-- **Merge, test, then push** (a production release): a block that merges,
-  the tests after it, then a block with `push <branch>` after the tests:
-  the branch moves only when they passed. A merge not pushed exists only
-  in this OmniaCLI: a recipe a linked OmniaCLI runs finds no such commit
-  and fails, so whoever draws the flow puts a push before it.
-- **The author**: who saves a flow becomes its author (`by`), and its
-  repository blocks make their merge commits and tags as that OmniaCLI
-  user with the email of the Users page; a flow with a repository block
-  is saved only by a user with an email.
-- The Jobs page shows each flow's blocks column by column in time, with
-  the status of each in the run going on, else the last one, as a
-  drawing: boxes and the lines between them (dashed red: if failed;
-  dotted: always), a box green when it succeeded, red when it failed,
-  orange while it runs or waits for an approval, faded when skipped; a
-  line that skips a column runs under the boxes. The run's own page draws
-  it too, as it goes, each box opening its block's job.
-- **A flow's own page** (`/flows/<name>`; `/flows/new` for a new one,
-  *New flow…* on the Flows page, Configure; *Change* opens it): its name, label and
-  stage, its drawing, its text (*As text*), and its last runs.
-- **Drawing a flow**: on its page, *+ Recipe*, *+
-  Repository*, *+ Check* and *+ Approval* add a block (after the one
-  selected, joined to it); dragging from one box to another draws a line;
-  a click on a box opens its fields (name, recipe, operations, condition,
-  question), a click on a line its condition (when it succeeded, only when
-  it failed, either way), each with Remove. The drawing writes the two
-  boxes and the boxes redraw it: what is saved is their text, so either
-  way gives the same flow. A new name is carried into the lines and the
-  checks that named the block.
-- **An approval block** stops the run until an admin answers:
-
-  ```yaml
-  ok:
-    approve: Push 2026 to GitHub?   # the question
-    within: 24h                     # m, h or d; at most 30d (24h when left out)
-  ```
-
-  The run's page shows the question with Approve and Refuse, and the Flows
-  list says the flow is waiting for an approval. Approved, the block
-  succeeds; refused, or with no answer in time, it fails (with who refused
-  it), and lines `if failed` can follow it. Only a person answers: an
-  admin logged in, not an MCP token or a link (`POST
-  /api/flows/runs/<job>/<block>/answer` with `{"approve": true}` or
-  `false`). A run stopped, or OmniaCLI restarted, while it waits ends the
-  run.
-- **A line's condition**: `a -> b` starts b when a succeeded; `a -> b if
-  failed` only when a failed (to warn, to clean up); `a -> b always` when
-  a ended either way. A block whose lines are not all met is skipped, and
-  so are the blocks after it that wait for its success. The run fails
-  when a block failed (a block skipped because the failure it waited for
-  did not come is no failure).
-- **A check block** reads the junit xml files among the results of a
-  recipe block before it and succeeds when its condition holds:
-
-  ```yaml
-  gate:
-    check: tests                 # the block whose results it reads
-    junit: failures <= 0         # failures, errors or passed; passed >= 95% a share
-  ```
-
-  The share is of the tests run (the skipped ones aside). With lines
-  `gate -> push` and `gate -> warn if failed`, the push goes only when the
-  check holds, the warning only when it does not.
-- **A script block** is a block that runs a recipe of type `script`: no
-  repository, only steps, its scripts among its `tools` (the tools folder
-  of the OmniaCLI that runs it, `{tools}` in the machine). Like every
-  recipe it runs on the first free machine of its `build_on`, one of this
-  OmniaCLI first, else a linked one, and its results come back here. Each
-  OmniaCLI has its own tools folder, so a script of the same name can be
-  another script on a linked OmniaCLI, written for that machine.
+**The recipes are made under Objects › Recipes** (README, *Recipes*):
+the Recipes and Flows pages of Configure were taken away on 2026-12-23,
+and what a flow did a recipe does with its blocks (merge, run, check,
+approve, push, tag, copy). `builds.yaml` stays: it holds what a run block
+becomes (`recipeops.build_of`) and the builds a linked OmniaCLI sent
+(`POST /api/builds/<name>/linked`), and its engine is the one above;
+`flows.yaml` is no longer read but by the list of the repositories it
+names. `omniacli build list` lists the recipes, `omniacli build run
+<name> [--kind develop|test|production] [--wait]` runs one as its *Run*
+button does. An approval block is answered on the run's page (Approve,
+Refuse) by an admin logged in, not an MCP token or a link (`POST
+/api/flows/runs/<job>/<block>/answer` with `{"approve": true}` or
+`false`).
 
 ## Not done yet
 

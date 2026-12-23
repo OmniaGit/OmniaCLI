@@ -263,7 +263,7 @@ def test_the_builds_credentials_are_one_group(tmp_path):
         pass
 
 
-async def test_sources_from_the_jobs_page(client, tmp_path, monkeypatch):
+async def test_the_sources_of_a_build_with_the_builds_credentials(client, tmp_path, monkeypatch):
     remotes(tmp_path, monkeypatch)
     client.settings.builds_file.write_text(yaml.safe_dump({"api-tray": builds.to_dict(recipe()),
                                                            "old": {"build_on": ["b"], "script": "/bin/true"}}))
@@ -271,13 +271,8 @@ async def test_sources_from_the_jobs_page(client, tmp_path, monkeypatch):
                              json={"kind": "builds", "name": "omniacli", "host": "git.example.com",
                                    "username": "me", "token": "s3cret-token"})
     assert resp.status_code == 200, resp.text
-    page = (await client.get("/recipes", headers=auth())).text
-    assert "Git credentials of the builds" in page and "git.example.com" in page and "s3cret" not in page
-    assert 'data-build-run="develop"' in page and 'data-build-run="test"' in page
-    # the wizard: product and a name for each kind, with its default
-    assert 'id="bw-product"' in page and 'data-default="{product}{ext}"' in page
-    assert 'id="bw-name-develop"' in page and 'value="test_{product}_{version}{ext}"' in page
-    assert "The builds" in (await client.get("/credentials", headers=auth())).text
+    page = (await client.get("/credentials", headers=auth())).text
+    assert "The builds" in page and "git.example.com" in page and "s3cret" not in page
 
     resp = await client.post("/api/builds/api-tray/sources", headers=auth(), json={"test": True})
     assert resp.status_code == 200, resp.text

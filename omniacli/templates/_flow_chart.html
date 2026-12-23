@@ -6,13 +6,12 @@
    flow, states): flow {columns, blocks, links} as flows.to_dict and
    Flow.columns give it; states {block: {status, version, asking, ...}} of
    a run (the job's result.blocks), or none. opts.edit, for the editor
-   (_flows.html): {selected (a block, or a line's text), down(block, event),
+   (OmniaFlowChart.editor): {selected (a block, or a line's text), down(block, event),
    up(block, event), line(text, event)}; draw returns {svg, at}: the svg and
    each block's top left corner. columns(blocks, links): the columns in time
    as Flow.columns gives them, null when the lines make a loop.
    OmniaFlowChart.editor(host, opts): the drawing changed with the mouse, the
-   one editor wherever blocks are drawn by hand (a flow's page, a form's
-   table of blocks): a click selects a block or a line, a drag from a block
+   one editor wherever blocks are drawn by hand (the recipe designer): a click selects a block or a line, a drag from a block
    to another joins them. opts: read() -> {blocks, links}, the model now;
    join(from, to), a drag ended on another block; shown(selected, model,
    problem), after each drawing (problem: why it is not drawn); with

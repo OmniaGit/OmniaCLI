@@ -77,9 +77,6 @@ async def test_a_build_takes_its_machine_and_lets_it_go(client, fake_vbox, tmp_p
                             "before_install": "/opt/before.sh", "after_install": "/opt/after.sh"}},
         "other": {"build_on": ["builder"], "script": {"program": str(script), "args": ["two"]}},
     }))
-    listed = (await client.get("/api/builds", headers=auth())).json()["builds"]
-    assert [b["name"] for b in listed] == ["api", "other"] and listed[0]["problems"] == []
-
     job = (await client.post("/api/builds/api/run", headers=auth())).json()["job"]
     # the installer: the script writes it after its env and cwd files
     await wait_for(tmp_path / "out" / "one.exe", "the build script")
@@ -99,7 +96,7 @@ async def test_a_build_takes_its_machine_and_lets_it_go(client, fake_vbox, tmp_p
     assert resp.status_code == 400 and "did not take tester" in resp.json()["error"]
     assert (await client.get("/api/virtual-machines", headers=token)).status_code == 200
     assert (await client.post(SAVE, headers=token, json={"name": "x"})).status_code == 403
-    assert (await client.get("/api/builds", headers=token)).status_code == 403
+    assert (await client.get("/api/builds/api/history", headers=token)).status_code == 403
     # nobody else uses the machine while the build holds it
     resp = await client.post("/api/virtual-machines/builder/shutdown", headers=auth())
     assert resp.status_code == 400 and f"taken by the build job {job}" in resp.json()["error"]
@@ -159,12 +156,6 @@ async def test_a_build_that_no_machine_can_build_fails(client, fake_vbox, tmp_pa
     client.settings.builds_file.write_text(yaml.safe_dump({
         "api": {"build_on": ["ghost", "office:builder"], "install_on": ["builder"],
                 "script": str(build_script(tmp_path)), "output": "/out", "install": {"in_machine": "/mnt"}}}))
-    listed = (await client.get("/api/builds", headers=auth())).json()["builds"]
-    assert listed[0]["problems"] == ["build_on ghost: no machine of this OmniaCLI",
-                                     "build_on builder on office: no link office",
-                                     "install_on builder: a build machine",
-                                     "build_on names machines of office, but sync names no shared space: "
-                                     "its files do not reach them"]
     data = await wait_job(client, (await client.post("/api/builds/api/run", headers=auth())).json()["job"])
     assert data["status"] == "failed"
     assert data["error"] == ("no machine of build_on can build it: ghost: no such machine; "
@@ -198,45 +189,6 @@ async def test_a_stopped_build_stops_its_steps(client, fake_vbox, tmp_path):
     json.dumps(resp.json())
 
 
-async def test_build_command_line(client, fake_vbox, tmp_path):
-    import argparse
-    import io
-
-    import httpx
-
-    from omniacli import machinecli
-
-    from .test_vbox import RELEASE_TOKEN
-
-    await machines(client, fake_vbox)
-    script = build_script(tmp_path)
-    (tmp_path / "one.go").write_text("0")
-    (tmp_path / "two.go").write_text("5")
-    client.settings.builds_file.write_text(yaml.safe_dump({
-        "api": {"build_on": ["builder"], "script": f"{script} one"},
-        "bad": {"build_on": ["builder"], "script": f"{script} two"}}))
-
-    async def omniacli(*argv):
-        parser = argparse.ArgumentParser()
-        machinecli.add_parser(parser.add_subparsers(dest="command"))
-        args = parser.parse_args(["build", *argv])
-        out, err = io.StringIO(), io.StringIO()
-        async with httpx.AsyncClient(transport=client._transport, base_url="http://omniacli.test",
-                                     headers={"Authorization": f"Bearer {RELEASE_TOKEN}"}) as c:
-            code = await machinecli.run(c, args, out, err)
-        return code, out.getvalue(), err.getvalue()
-
-    code, out, _ = await omniacli("list")
-    assert code == 0 and out.splitlines() == ["api\tidle\tbuilt on builder\tinstalled on none",
-                                              "bad\tidle\tbuilt on builder\tinstalled on none"]
-    code, out, _ = await omniacli("run", "api", "--wait")
-    assert code == 0 and "--- builder builds it" in out
-    code, out, err = await omniacli("run", "bad", "--wait")
-    assert code == 1 and "exited with code 5" in err
-    code, _, err = await omniacli("run", "nope")
-    assert code == 2 and "No build nope" in err
-
-
 async def test_an_install_that_fails_fails_the_build(client, fake_vbox, tmp_path):
     await machines(client, fake_vbox)
     script = build_script(tmp_path)
@@ -259,104 +211,6 @@ async def test_an_install_that_fails_fails_the_build(client, fake_vbox, tmp_path
     # only what this build wrote: two.exe of the run before is not new
     data = await wait_job(client, (await client.post("/api/builds/empty/run", headers=auth())).json()["job"])
     assert data["status"] == "failed" and "wrote no installer (*.exe)" in data["error"], data
-
-
-async def test_builds_defined_from_the_jobs_page(client, fake_vbox, tmp_path):
-    data = fake_vbox()
-    data["vms"][0].update(guest_user="builder", root_password="s3cret")
-    data["vms"][1].update(booted=True)
-    fake_vbox(vms=data["vms"])
-    for body in ({"name": "builder", "type": "vbox_linux", "values": {"vm": "debian13"},
-                  "guest_user": "builder", "guest_password": "s3cret"},
-                 {"name": "tester", "type": "vbox_linux", "values": {"vm": "old"}}):
-        assert (await client.post(SAVE, headers=auth(), json=body)).status_code == 200
-    machines = (await client.get("/api/builds/machines", headers=auth())).json()
-    assert [(m["name"], m["role"], m["account"]) for m in machines["machines"]] == [
-        ("builder", "", "builder"), ("tester", "", "")]
-    assert machines["machines"][1]["why"] == "no account saved: its commands cannot run"
-    script = build_script(tmp_path)
-    wizard = {"original": "", "name": "api", "label": "The api", "build_on": ["builder"], "install_on": ["tester"],
-              "script": {"program": str(script), "args": "one 'a b'", "cwd": "", "timeout": 600},
-              "output": str(tmp_path / "out"),
-              "install": {"in_machine": "/mnt/out", "installers": "*.exe", "args": "/quiet", "timeout": 1200},
-              "actions": {"before_build": "/bin/true", "after_install": {"script": "/opt/after.sh", "args": "-v"}}}
-    resp = await client.post("/api/builds/save", headers=auth(), json=wizard)
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == {"ok": True, "problems": [], "roles_given": ["builder", "tester"], "sent": []}
-    stored = yaml.safe_load(client.settings.builds_file.read_text())["api"]
-    assert stored["script"] == {"program": str(script), "args": ["one", "a b"], "timeout": 600}
-    assert stored["install"] == {"in_machine": "/mnt/out", "installers": "*.exe", "args": ["/quiet"], "timeout": 1200}
-    assert stored["actions"]["after_install"] == {"script": "/opt/after.sh", "args": ["-v"]}
-    roles = yaml.safe_load(client.settings.virtual_machines_file.read_text())
-    assert roles["builder"]["role"] == "build" and roles["tester"]["role"] == "test"
-
-    for body, message in [({**wizard, "name": "a b"}, "a build's name"),
-                          ({**wizard, "build_on": []}, "build_on names no machine"),
-                          ({**wizard, "original": "ghost", "name": "x"}, "No build ghost"),
-                          ({**wizard, "name": "api"}, "already exists")]:
-        resp = await client.post("/api/builds/save", headers=auth(), json=body)
-        assert resp.status_code in (400, 404) and message in resp.json()["error"], (body, resp.text)
-    assert (await client.post("/api/builds/save", headers=auth("dev"), json=wizard)).status_code == 403
-
-    # renamed
-    resp = await client.post("/api/builds/save", headers=auth(), json={**wizard, "original": "api", "name": "api2"})
-    assert resp.status_code == 200 and resp.json()["roles_given"] == []
-    assert list(yaml.safe_load(client.settings.builds_file.read_text())) == ["api2"]
-
-    page = (await client.get("/recipes", headers=auth())).text
-    assert "<h1>Recipes</h1>" in page and 'data-build="api2"' in page and "never run" in page
-    assert 'id="build-dialog"' in page
-    # the runs: the machines to filter by, those defined too, before any job ran on them
-    page = (await client.get("/jobs", headers=auth())).text
-    assert '<select name="machine"' in page and '<option value="tester" >tester</option>' in page
-    assert 'data-build="api2"' not in page and 'href="/recipes"' in page and 'href="/flows"' in page
-    # a developer sees the runs only
-    page = (await client.get("/jobs", headers=auth("dev"))).text
-    assert "build-dialog" not in page and 'href="/recipes"' not in page
-    assert (await client.get("/recipes", headers=auth("dev"))).status_code == 403
-    assert (await client.get("/flows", headers=auth("dev"))).status_code == 403
-
-    # the last run, with each machine's install
-    (tmp_path / "one.go").write_text("0")
-    job = (await client.post("/api/builds/api2/run", headers=auth())).json()["job"]
-    data = await wait_job(client, job)
-    row = (await client.get("/api/builds", headers=auth())).json()["builds"][0]
-    assert row["last"]["id"] == job and row["last"]["status"] == data["status"]
-    assert row["last"]["machine"] == "builder" and list(row["last"]["installs"]) == ["tester"]
-    page = (await client.get("/recipes", headers=auth())).text
-    assert f'href="/jobs/{job}" class="status {data["status"]}"' in page and "built on builder" in page
-
-    assert (await client.post("/api/builds/ghost/delete", headers=auth())).status_code == 404
-    assert (await client.post("/api/builds/api2/delete", headers=auth())).status_code == 200
-    assert yaml.safe_load(client.settings.builds_file.read_text()) == {}
-
-
-async def test_a_recipe_defined_from_the_jobs_page(client, fake_vbox):
-    await machines(client, fake_vbox)
-    # as the wizard sends it: the words of each line as lists, Windows paths as they are
-    wizard = {"original": "", "name": "api-tray", "label": "api tray", "build_on": ["builder"],
-              "install_on": [], "install": None, "actions": {},
-              "repositories": {"api": {"url": "https://git.example.com/api.git", "branch": "2026",
-                                       "dev_branches": ["dev_2026"]}},
-              "venv": {"python": "C:\\Python312\\python.exe", "requirements": ["api/requirements_client.txt"]},
-              "tools": [], "services": ["plm-build"],
-              "steps": [{"script": "C:\\Windows\\System32\\cmd.exe",
-                         "args": ["/c", "{sources}\\api\\Setup\\build_tray.bat"], "timeout": 7200}],
-              "results": "*.exe", "publish": ""}
-    resp = await client.post("/api/builds/save", headers=auth(), json=wizard)
-    assert resp.status_code == 200, resp.text
-    stored = yaml.safe_load(client.settings.builds_file.read_text())["api-tray"]
-    assert "script" not in stored and "tools" not in stored and "publish" not in stored
-    assert stored["steps"] == [{"script": "C:\\Windows\\System32\\cmd.exe",
-                                "args": ["/c", "{sources}\\api\\Setup\\build_tray.bat"], "timeout": 7200}]
-    row = next(b for b in (await client.get("/api/builds", headers=auth())).json()["builds"] if b["name"] == "api-tray")
-    assert row["problems"] == [] and row["services"] == ["plm-build"]
-    page = (await client.get("/recipes", headers=auth())).text
-    assert 'data-build="api-tray"' in page and 'data-build-run="production"' in page
-    # a script and a recipe together are refused
-    resp = await client.post("/api/builds/save", headers=auth(),
-                             json={**wizard, "name": "both", "script": {"program": "/bin/true"}})
-    assert resp.status_code == 400 and "not both" in resp.json()["error"]
 
 
 async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_path, monkeypatch):
@@ -398,8 +252,6 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     data = await wait_job(client, (await client.post("/api/builds/api-tray/run", headers=auth(),
                                                      json={"kind": "develop"})).json()["job"])
     assert data["status"] == "failed" and "no upload destination site" in data["error"], data
-    rows = (await client.get("/api/builds", headers=auth())).json()["builds"]
-    assert "upload of a develop build: no upload destination site" in rows[0]["problems"]
     site = {"protocol": "https", "host": "dl.example.com", "username": "up", "password": "pw", "channels": [
         {"channel": "candidate", "path": "/upload", "download": "https://dl.example.com/candidate"}]}
     resp = await client.post("/api/objects/destination/save", headers=auth(), json={
@@ -439,8 +291,6 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     assert data["result"]["progress"]["steps"][0]["id"] == "inputs"
     assert any(f"--- input bridge: pycombridge {bridge_version} (develop): dev_PyComBridge.exe" in line
                for line in data["lines"])
-    rows = (await client.get("/api/builds", headers=auth())).json()["builds"]
-    assert "input bridge: no recipe pycombridge" in rows[0]["problems"]
     # what it built tagged <stage>_<product>_<version>, pushed, and kept in the history
     tag = f"dev_Tray_{year}.1.2"
     assert data["result"]["tagged"] == tag
@@ -523,8 +373,6 @@ async def test_a_recipe_is_built_in_a_windows_machine(client, fake_vbox, tmp_pat
     third = (await client.get(f"/api/jobs/{history[0]['job']}", headers=auth())).json()
     assert "--- expected on builder: about" in "\n".join(third["lines"])
     assert [s.get("expected") is not None for s in third["result"]["progress"]["steps"]] == [True] * 8
-    page = (await client.get("/recipes", headers=auth())).text
-    assert f"Versions: last {year}.1.5" in page and f">{year}.1.2</a>" in page
     # a recipe of its own is numbered here: a version given is refused
     resp = await client.post("/api/builds/api-tray/run", headers=auth(), json={"version": f"{year}.1.9"})
     assert resp.status_code == 400 and "numbers its own builds" in resp.json()["error"]
@@ -536,7 +384,7 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
     builds' credential sent after Send and again when it changes, the build
     run there and followed here, its results back here and published."""
     import httpx
-    from omniacli import gitcredentials, linkcopy
+    from omniacli import builds, gitcredentials, linkcopy
     from omniacli.app import create_app
     from omniacli.auth import hash_token
     from omniacli.config import parse_settings
@@ -595,22 +443,12 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
             "name": "builder", "type": "vbox_windows", "values": {"vm": "debian13", "settle": 0},
             "guest_user": "uomnia", "guest_password": "s3cret"})
         assert resp.status_code == 200, resp.text
-        # saved here: sent there, kept by the link; the credential waits for Send
-        resp = await here.post("/api/builds/save", headers=h, json=recipe)
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["roles_given"] == []
-        assert resp.json()["sent"] == ["--- the recipe api-tray sent to office (changed there)"]
-        kept = yaml.safe_load(there_settings.builds_file.read_text())["api-tray"]
-        assert kept["kept_by"] == "office" and kept["build_on"] == ["builder"] and "publish" not in kept
-        row = (await here.get("/api/builds", headers=h)).json()["builds"][0]
-        assert row["send"] == [{"link": "office", "host": "git.example.com"}]
+        # defined here (the engine of a recipe's run block reads builds.yaml); the credential waits for Send
+        builds.save(here_settings.builds_file, {"api-tray": builds.parse_build("api-tray", {
+            k: v for k, v in recipe.items() if k in builds.KEYS and v not in (None, "", [], {})})})
+        page = (await here.get("/credentials", headers=h)).text
+        assert 'data-builds-send="git.example.com"' in page and "<option>office</option>" in page
         assert gitcredentials.BUILDS_SCOPE not in gitcredentials.load(there_settings.credentials_file)
-        page = (await there.get("/recipes", headers=t)).text
-        assert "sent by the link office" in page
-        # there, it is not changed from its page, nor taken by another link's recipe
-        resp = await there.post("/api/builds/save", headers=t, json={**recipe, "original": "api-tray",
-                                                                       "build_on": ["builder"]})
-        assert resp.status_code == 400 and "kept by the link office" in resp.json()["error"]
         resp = await there.post("/api/builds/api-tray/linked", headers=t, json=builds_linked(recipe))
         assert resp.status_code == 400 and "Only a linked OmniaCLI" in resp.json()["error"]
 
@@ -619,7 +457,8 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
         assert resp.status_code == 200, resp.text
         there_creds = gitcredentials.load(there_settings.credentials_file)[gitcredentials.BUILDS_SCOPE]
         assert there_creds["git.example.com"].token == "t1"
-        assert (await here.get("/api/builds", headers=h)).json()["builds"][0]["send"] == []
+        page = (await here.get("/credentials", headers=h)).text
+        assert "<option>office</option>" not in page and "every link" in page
         assert "t1" not in (conf / "builds_links.yaml").read_text()
 
         # the token changes here: the run sends it again, then builds there
@@ -638,6 +477,9 @@ async def test_a_recipe_built_by_a_linked_omniacli(fake_vbox, tmp_path, monkeypa
         there_inputs = there_settings.builds_dir / "vm" / "api-tray" / "inputs"
         assert (there_inputs / "bridge" / "dev_PyComBridge.exe").read_text() == "the bridge\n"
         assert "--- input bridge: dev_PyComBridge.exe to office" in log
+        # the recipe sent there by the run, kept by the link
+        kept = yaml.safe_load(there_settings.builds_file.read_text())["api-tray"]
+        assert kept["kept_by"] == "office" and kept["build_on"] == ["builder"] and "publish" not in kept
         assert "inputs" not in kept
         resp = await there.post("/api/builds/api-tray/inputs/clear", headers=t)
         assert resp.status_code == 400 and "Only the linked OmniaCLI" in resp.json()["error"]
@@ -716,8 +558,9 @@ def builds_linked(recipe):
 
 
 async def test_omniacli_build_run_sends_the_kind():
-    """omniacli build run: develop by default, --kind test or production,
-    --production the same as --kind production."""
+    """omniacli build run: a recipe (Objects › Recipes) in develop by
+    default, --kind test or production, --production the same as --kind
+    production."""
     import argparse
     import io
     import json
@@ -740,4 +583,4 @@ async def test_omniacli_build_run_sends_the_kind():
         args = parser.parse_args(["build", *argv])
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://omniacli.test") as c:
             assert await machinecli.run(c, args, io.StringIO(), io.StringIO()) == 0
-        assert sent[-1] == {"kind": kind}, argv
+        assert sent[-1] == {"values": {"stage": kind}}, argv
