@@ -350,8 +350,12 @@ def test_no_path_of_a_computer_is_in_a_recipe():
     assert recipeops.absolute(recipe) == []
     build = recipeops.build_of(recipe, recipe.block("build"), [builds.Repository("api", "https://e.com/x.git", "x")],
                                [recipeops.MachineRef("vm")]).recipe
-    assert build.env["A"] == "{sources}\\api" and build.venv.requirements == ["api/req.txt"]
-    assert build.steps[0].args == ["/src", "{sources}\\api", "{output}\\app.exe"]
+    # {sep}: the machine's own, \\ in Windows, / in a Linux container
+    assert build.env["A"] == "{sources}{sep}api" and build.venv.requirements == ["api/req.txt"]
+    assert build.steps[0].args == ["/src", "{sources}{sep}api", "{output}\\app.exe"]
+    from omniacli import buildsources
+    assert builds.fill(build.env["A"], buildsources.places("app.build", "W")) == "W:\\app.build\\sources\\api"
+    assert builds.fill(build.env["A"], buildsources.linux_places("app.build")) == "/builds/app.build/sources/api"
     assert builds.machine_variables(build) == {"make", "py"}
     moved = kind.follow(recipe, "repository", "api", "core")
     assert moved.env["A"] == "{repo:core}" and moved.requirements == ["{repo:core}/req.txt"]

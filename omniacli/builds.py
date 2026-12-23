@@ -177,7 +177,7 @@ KEYS = ("label", "build_on", "install_on", "install", "actions", "kept_by", *SCR
 # what of a recipe goes to a linked OmniaCLI that builds it (linked_recipe)
 LINKED_KEYS = ("label", "type", "repositories", "venv", "tools", "services", "env", "steps", "results")
 # what a step's script and arguments may name: its paths in the machine
-PLACES = ("sources", "work", "output", "tools", "inputs", "local", "cmd", "venv", "python")
+PLACES = ("sources", "work", "output", "tools", "inputs", "local", "cmd", "venv", "python", "sep")
 # {machine:<name>}: a variable of the machine that does it (virtualmachines.py)
 MACHINE_PLACE = "machine:"
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")

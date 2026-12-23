@@ -32,3 +32,11 @@
 # systemd unit per server and role. Apply a change with
 #   dpkg-reconfigure omniacli
 #OMNIACLI_ODOO_SERVERS=
+
+# The Linux build containers of the recipes (Objects › Virtual machines, type
+# Linux container): 1 lets the service's user run their root helper (a sudoers
+# line in /etc/sudoers.d/omniacli-build-helper). Each command runs as that
+# user, without capabilities, with only the builds' folders mounted. Not
+# needed when the service's user is in the group docker. Apply a change with
+#   dpkg-reconfigure omniacli
+#OMNIACLI_BUILD_CONTAINERS=

@@ -756,6 +756,12 @@ class VmHost(ABC):
         command needs for a moment (a password file); the type removes
         what it puts there."""
 
+    @property
+    def builds_dir(self) -> Path | None:
+        """The recipes' builds' folder of OmniaCLI (its vm folder is what a
+        build machine sees), for a type that mounts it itself; None: none."""
+        return None
+
 
 class VmType(ABC):
     """A type of virtual machine: a VirtualBox VM, a Docker container... A

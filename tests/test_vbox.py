@@ -15,7 +15,7 @@ import httpx
 import pytest
 import yaml
 
-from omniacli import cli, sshlinks, vbox
+from omniacli import cli, containertype, sshlinks, vbox
 from omniacli.app import create_app
 from omniacli.auth import hash_token
 from omniacli.config import load_access, load_links, parse_settings
@@ -172,7 +172,9 @@ def test_the_first_run_script_is_valid_shell():
 
 
 async def test_no_virtualbox_no_page(client, monkeypatch):
+    # no type of machine usable here: neither VirtualBox nor Docker
     monkeypatch.setattr(vbox, "VBOXMANAGE", "/nowhere/VBoxManage")
+    monkeypatch.setattr(containertype.ContainerLinux, "available", lambda self: "no docker")
     assert (await client.get("/vms", headers=auth())).status_code == 404
     assert "/vms" not in (await client.get("/", headers=auth())).text
 

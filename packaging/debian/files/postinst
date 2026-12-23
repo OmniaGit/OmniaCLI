@@ -322,6 +322,43 @@ apply_odoo_servers() {
     echo "omniacli: the Odoo servers' helper allowed to $user (OMNIACLI_ODOO_SERVERS)"
 }
 
+# The Linux build containers (README, Recipes): with
+# OMNIACLI_BUILD_CONTAINERS=1 the service's user may run their root helper
+# (one sudoers line); without it the line goes.
+BUILD_HELPER_SUDOERS=/etc/sudoers.d/omniacli-build-helper
+apply_build_containers() {
+    user="$1"
+    value=$(sed -n 's/^[[:space:]]*OMNIACLI_BUILD_CONTAINERS=//p' /etc/default/omniacli 2>/dev/null | tail -n 1 \
+        | sed 's/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')
+    if [ "$value" != 1 ]; then
+        if [ -e "$BUILD_HELPER_SUDOERS" ]; then
+            rm -f "$BUILD_HELPER_SUDOERS"
+            echo "omniacli: the build containers' helper is no longer allowed (no OMNIACLI_BUILD_CONTAINERS=1)"
+        fi
+        return 0
+    fi
+    if ! command -v visudo >/dev/null; then
+        echo "omniacli: OMNIACLI_BUILD_CONTAINERS=1, but sudo is not installed: no build container can run" >&2
+        return 0
+    fi
+    command -v docker >/dev/null \
+        || echo "omniacli: OMNIACLI_BUILD_CONTAINERS=1, but docker is not installed: no build container can run" >&2
+    tmp="$BUILD_HELPER_SUDOERS.tmp"
+    {
+        echo "# Written by the omniacli package from OMNIACLI_BUILD_CONTAINERS=1 in /etc/default/omniacli:"
+        echo "# change it there, then dpkg-reconfigure omniacli."
+        echo "$user ALL=(root) NOPASSWD: $VENV/bin/omniacli build-helper *"
+    } > "$tmp"
+    chmod 440 "$tmp"
+    if ! visudo -cf "$tmp" >/dev/null; then
+        rm -f "$tmp"
+        echo "omniacli: the sudoers line of the build containers' helper does not check (visudo): nothing written" >&2
+        exit 1
+    fi
+    mv "$tmp" "$BUILD_HELPER_SUDOERS"
+    echo "omniacli: the build containers' helper allowed to $user (OMNIACLI_BUILD_CONTAINERS)"
+}
+
 case "$1" in
     configure)
         if ! getent passwd omniacli >/dev/null; then
@@ -336,6 +373,7 @@ case "$1" in
         apply_workspaces "$(service_user)"
         apply_sandbox "$(service_user)"
         apply_odoo_servers "$(service_user)"
+        apply_build_containers "$(service_user)"
         # the plugins installed from the Plugins page, into the new venv
         [ -x "$VENV/bin/omniacli" ] && "$VENV/bin/omniacli" plugin-install --all || true
         ;;

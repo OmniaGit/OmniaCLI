@@ -4307,6 +4307,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         def private_dir(self) -> Path:
             return settings.vm_passwords_file.parent
 
+        @property
+        def builds_dir(self) -> Path:
+            return settings.builds_dir
+
     vm_host = _VmHost()
 
     def machine_keys(vm: "virtualmachines.VirtualMachine", vm_type) -> list[str]:
@@ -5163,10 +5167,14 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         if missing:
             raise JobFailed(f"no tool {', '.join(missing)} in {buildsources.tools_dir(settings.builds_dir)}")
         vm_type = vm_types()[vm.type]
-        if vm.type != "vbox_windows":
+        # a Linux build machine (container_linux) sees the folders on Linux paths
+        linux = bool(getattr(vm_type, "linux_builds", False))
+        if vm.type != "vbox_windows" and not linux:
             raise JobFailed(f"{vm.name} is a {vm.type} machine: a recipe runs on Windows machines "
-                            "(vbox_windows) for now")
-        where = {**buildsources.places(build.name, settings.builds_letter, settings.builds_local),
+                            "(vbox_windows) and Linux containers (container_linux)")
+        found = buildsources.linux_places(build.name) if linux else \
+            buildsources.places(build.name, settings.builds_letter, settings.builds_local)
+        where = {**found,
                  **{f"{builds.MACHINE_PLACE}{name}": value for name, value in vm.variables.items()}}
         missing = sorted(builds.machine_variables(recipe) - set(vm.variables))
         if missing:
@@ -5176,9 +5184,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         # the folder of the builds must be there: a machine that was
         # running before it was attached gets it at its next start
         buildhistory.enter(progress, "machine")
-        job.log(f"--- {vm.name} sees the build's folder on {settings.builds_letter}:")
+        job.log(f"--- {vm.name} sees the build's folder" + ("" if linux else f" on {settings.builds_letter}:"))
         try:
-            await run_in_machine(job, vm, vm_type, cmd, ["/c", "dir", "/b", where["sources"]], 120)
+            await run_in_machine(job, vm, vm_type, cmd, ["-c", 'ls -1 "$0"', where["sources"]] if linux else
+                                 ["/c", "dir", "/b", where["sources"]], 120)
         except virtualmachines.StartFailed:
             # the machine itself cannot be used: its reason, not the folder's
             raise
@@ -5193,6 +5202,7 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             for req in recipe.venv.requirements:
                 await run_in_machine(job, vm, vm_type, where["python"],
                                      ["-m", "pip", "install", "--disable-pip-version-check", "-r",
+                                      f"{where['sources']}/{req}" if linux else
                                       f"{where['sources']}\\{buildsources.in_machine(req)}"], 3600)
         for n, step in enumerate(recipe.steps, 1):
             buildhistory.enter(progress, f"step{n}")

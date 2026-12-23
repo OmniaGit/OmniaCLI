@@ -123,7 +123,17 @@ def places(build: str, letter: str, local: str = LOCAL) -> dict[str, str]:
             "inputs": f"{root}\\inputs",
             "tools": f"{letter}:\\tools", "venv": venv_dir(build, local),
             "python": f"{venv_dir(build, local)}\\Scripts\\python.exe",
-            "local": f"{local}\\work\\{build}", "cmd": CMD}
+            "local": f"{local}\\work\\{build}", "cmd": CMD, "sep": "\\"}
+
+
+def linux_places(build: str) -> dict[str, str]:
+    """The same places in a Linux build machine (containertype.py): the
+    builds' folder on /builds, its own folder on /local, bash for {cmd}."""
+    root = f"/builds/{build}"
+    return {"sources": f"{root}/sources", "work": f"{root}/work", "output": f"{root}/output",
+            "inputs": f"{root}/inputs", "tools": "/builds/tools", "venv": f"/local/venvs/{build}",
+            "python": f"/local/venvs/{build}/bin/python", "local": f"/local/work/{build}",
+            "cmd": "/bin/bash", "sep": "/"}
 
 
 def in_machine(path: str) -> str:

@@ -240,7 +240,7 @@ def absolute(recipe: Recipe) -> list[str]:
             *(f"the block {b.name}: {b.detail}" for b in recipe.blocks if b.kind == COPY and b.detail[:1] == "/")]
 
 
-def with_sources(text: str, recipe: Recipe, where: str, root: str = "{sources}\\") -> str:
+def with_sources(text: str, recipe: Recipe, where: str, root: str = "{sources}{sep}") -> str:
     """text with each {repo:<name>} as its folder of the sources."""
     def folder(match) -> str:
         named = [s.folder for s in recipe.sources if s.repository == match.group(1)]

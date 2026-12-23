@@ -28,7 +28,7 @@ DEFAULT_TYPE = "odoo"
 # and Odoo in Docker Compose
 BUILTIN = ("omniacli.generic:GenericPlugin", "omniacli.odoo:OdooPlugin", "omniacli.docker:DockerPlugin")
 # the types of virtual machine inside the omniacli package (virtualmachines.py)
-VM_BUILTIN = ("omniacli.vboxtype:VBoxLinux", "omniacli.vboxtype:VBoxWindows")
+VM_BUILTIN = ("omniacli.vboxtype:VBoxLinux", "omniacli.vboxtype:VBoxWindows", "omniacli.containertype:ContainerLinux")
 PLUGIN_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
