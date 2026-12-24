@@ -159,7 +159,16 @@ def test_tunnel_through_a_link(env, tmp_path, customer):
         assert 'href="/tunnels"' not in page
         # each select says what it chooses
         assert '<label for="server">Linked server</label>' in page and '<label for="role">Instance</label>' in page
-        assert 'href="/tunnels"' in c.get("/tunnels", headers=browser(mine, "dev")).text
+        dev_page = c.get("/tunnels", headers=browser(mine, "dev")).text
+        assert 'href="/tunnels"' in dev_page
+        # one Settings menu: a developer finds only the tunnels in it, an admin every page
+        assert "Configure" not in dev_page and dev_page.count("Settings ▾") == 1
+        assert 'href="/users"' not in dev_page and 'href="/links"' not in dev_page
+        admin_page = c.get("/tunnels", headers=browser(mine, "admin")).text
+        assert "Configure" not in admin_page and admin_page.count("Settings ▾") == 1
+        for page in ("credentials", "links", "omniacli/log", "options", "plugins", "pullers", "schedules",
+                     "tunnels", "users", "workspaces"):
+            assert f'href="/{page}"' in admin_page, page
         # a user may open one (the link's role capped to user is enough there)
         resp = c.post("/api/tunnels/open", json={"link": "cliente", "server": "srv", "role": "test"},
                       headers=browser(mine, "viewer"))
