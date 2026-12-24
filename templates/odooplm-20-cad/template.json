@@ -1,7 +1,7 @@
 {
   "name": "odooplm-20-cad",
   "label": "OdooPLM 20 with FreeCAD and SolidCraft in the browser",
-  "version": "2026.1.2",
+  "version": "2026.1.3",
   "type": "docker",
   "odoo_service": "odoo",
   "db_service": "db",
@@ -136,7 +136,7 @@
       "name": "limit_memory_soft",
       "label": "Memory of a worker, soft, MB",
       "type": "mb",
-      "default": 2048,
+      "default": 6144,
       "min": 512,
       "max": 8192
     },
@@ -144,7 +144,7 @@
       "name": "limit_memory_hard",
       "label": "Memory of a worker, hard, MB",
       "type": "mb",
-      "default": 2560,
+      "default": 8192,
       "min": 1024,
       "max": 8192
     },

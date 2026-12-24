@@ -271,8 +271,16 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   (FreeCAD's linuxserver image, one container per Odoo user); the
   repository odoocad holds the proxy's configuration and the CADs' web
   service (`web_cad_stack/`), and the modules `plm_web_freecad` and
-  `plm_web_solidcraft`. It has the machine channel. *Not verified yet*: an
-  instance of it made by OmniaCLI on a machine.
+  `plm_web_solidcraft`. It has the machine channel. Its memory limits are
+  6144 MB (soft) and 8192 MB (hard) by default: with `workers = 0` Odoo
+  compares the soft one with the virtual size of its one process
+  (`odoo/tools/osutil.py`, `memory_info`), already 1.78 GB at rest with
+  these modules, and reloads itself past it, cutting the requests running
+  (2048 MB did, on 2026-12-24). *Verified* on 2026-12-24 on a second
+  machine with the packaged OmniaCLI 2026.1.145: an instance made by
+  OmniaCLI, the channel in both roles (the list, a CAD stopped and
+  started, Odoo, the database and nginx refused, `run/` `omniacli:101
+  2750`, the socket `660`, read-only in Odoo, absent in the CADs).
 - The database's superuser is `postgres`, with a password of its own
   (`DB_SUPER_PASSWORD`, in the database's service only); Odoo connects as
   `odoo`, `LOGIN CREATEDB`, so a module cannot run a command in the database's
