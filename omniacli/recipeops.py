@@ -27,7 +27,13 @@ every block works on those, or on what the merge made of them.
     copy     the files of the run blocks before it, named as their stage
              wants (builds.NAMES), into a space or a folder of this host;
              a space synced with links (scope linked) is synced with them
-             at once, the folder written only
+             at once, the folder written only; a link that does not answer
+             fails the block, or is said and passed (if_down: go on)
+
+A run block goes to one of the machines free now, one of this OmniaCLI
+first; with machine_order "listed", to the first of the list that can be
+used, waited for while it is busy: the next one only when it cannot (its
+link does not answer, no such machine).
 
 No path of a computer is written in it: {repo:<name>} is the sources of a
 Repository object, {machine:<name>} a variable of the machine that does the
@@ -70,8 +76,9 @@ from typing import Any, Awaitable, Callable
 from . import buildhistory, buildinputs, builds, buildsources, flowrun, flows, gitcredentials, recipetimes
 from .config import ConfigError
 from .jobs import SUCCESS, Job, JobFailed, duration_text
-from .machinebalance import choose
+from .machinebalance import choose, first_usable
 from .ops import capture
+from .sharesync import LinkDown
 from .spaceops import SpaceRefused
 from .virtualmachines import MachineRef
 
@@ -81,6 +88,10 @@ MERGE, SUB, PULL, RUN, CHECK, APPROVE, PUSH, TAG, COPY = KINDS = ("merge", "reci
 USES = (SUB, PULL)  # the blocks that use other recipes
 # what is done with a recipe used here that has changes not pushed
 STOP, LAST, PUSHED = "stop", "last", "pushed"
+# Recipe.machine_order: which of its machines a run block goes to ("": any free one)
+LISTED = "listed"
+# Block.if_down, of a copy: its space's link that does not answer ("": the block fails)
+GO_ON = "go on"
 # in COPY's detail: a space, and a folder of it
 SPACE = re.compile(r"\{space:([a-z0-9][a-z0-9_-]{0,31})\}(/.*)?")
 # the sources of one of its Repository objects, by its name
@@ -116,6 +127,7 @@ class Block:
     stages: tuple = STAGES
     files: str = ""
     detail: str = ""
+    if_down: str = ""
 
     def said(self) -> str:
         """What it does, for the drawing."""
@@ -132,6 +144,7 @@ class Recipe:
     sources: list[Source] = field(default_factory=list)
     # machine names (<link>:<name>) and balancer:<name>
     machines: list[str] = field(default_factory=list)
+    machine_order: str = ""
     python: str = ""
     requirements: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
@@ -366,9 +379,21 @@ class Recipes:
         except SpaceRefused as exc:
             raise JobFailed(str(exc)) from None
 
-    async def ordered(self, refs: list[MachineRef], user: str) -> list[MachineRef]:
+    async def ordered(self, refs: list[MachineRef], user: str, order: str = "",
+                      job: Job | None = None) -> list[MachineRef]:
         """The machines, the least loaded of those free first: a run takes
-        the first it can."""
+        the first it can. order LISTED: only the first of the list that can
+        be used, since a build given several takes one of this OmniaCLI
+        before those of the links."""
+        if order == LISTED and len(refs) > 1:
+            found = await self.balance.look(refs, user)
+            first = first_usable(found)
+            if first is None:
+                raise JobFailed("no machine can do it: " + "; ".join(f"{c.name}: {c.why}" for c in found))
+            for one in found[:found.index(first)]:
+                if job is not None:
+                    job.log(f"--- {one.name} is left out ({one.why}): {first.name} is the next of the list")
+            return [first.ref]
         chosen = choose(await self.balance.look(refs, user)) if len(refs) > 1 else None
         return [chosen.ref, *(r for r in refs if r != chosen.ref)] if chosen else refs
 
@@ -744,9 +769,10 @@ class Recipes:
                          refs: list[MachineRef], sources: dict, entry: dict, lending: str, lent: dict[str, str],
                          made: list[Path], who: Any) -> dict:
         user = who.name if who is not None else ""
+        refs = await self.ordered(refs, user, recipe.machine_order, job)
         if any(r.link for r in refs):
             await self._lend(job, repositories, sources, lending, lent)
-        build = build_of(recipe, block, repositories, await self.ordered(refs, user),
+        build = build_of(recipe, block, repositories, refs,
                          {i["name"]: i["version"] for i in job.result.get("inputs", [])})
         commits = {buildsources.repository_key(r.url): {"commit": sources[r.name]["commit"],
                                                         "branch": sources[r.name]["branch"], "from": "the recipe's run"}
@@ -816,7 +842,9 @@ class Recipes:
     async def _sync_copy(self, job: Job, block: Block, who: Any) -> list[str]:
         """The space a copy wrote, synced at once with its links (only the
         folder written): the files reach the linked OmniaCLIs with the run. A
-        link that does not answer, or a file not sent, fails the block."""
+        link that does not answer, or a file not sent, fails the block; with
+        if_down GO_ON a link that does not answer is said, and the run goes
+        on: the files stay in the space, for its next sync."""
         space, under, links = self._copy_links(block)
         said = []
         for name in links:
@@ -825,7 +853,15 @@ class Recipes:
                 raise JobFailed(f"the shared space {space} is synced with {name}, which is no link of this OmniaCLI")
             where = f"{space}/{under}" if under else space
             job.log(f"--- the shared space {where}: synced with {name}")
-            summary = await self.spaces.sync(job, space, link, who.name if who is not None else "", under)
+            try:
+                summary = await self.spaces.sync(job, space, link, who.name if who is not None else "", under)
+            except LinkDown as exc:
+                if block.if_down != GO_ON:
+                    raise
+                job.log(f"--- WARNING: {where} is not synced with {name}, which does not answer ({exc}): the files "
+                        "stay here, in the space, until its next sync")
+                said.append(f"NOT synced with {name}: it does not answer")
+                continue
             job.log(f"--- the shared space {where}: {summary.text()}")
             if summary.errors:
                 raise JobFailed(f"{len(summary.errors)} files of {where} not synced with {name}: "
@@ -945,12 +981,16 @@ class Recipes:
             if missing:
                 return [("stop", f"the shared space {space} is synced with {', '.join(missing)}, "
                                  "which is no link of this OmniaCLI")]
-            return [_folder_would(folder), *([("later", f"then {space} synced with {', '.join(links)}")]
+            return [_folder_would(folder), *([("later", f"then {space} synced with {', '.join(links)}"
+                                               + (", passed when it does not answer" if block.if_down == GO_ON else ""))]
                                              if links else [])]
         found = await self.balance.look(refs, who.name if who is not None else "")
-        chosen = choose(found)
+        listed = recipe.machine_order == LISTED
+        chosen = first_usable(found) if listed else choose(found)
         if chosen is not None:
-            out = [("ok", f"on {chosen.name}")]
+            out = [("warn", f"{c.name} is left out: {c.why}") for c in found[:found.index(chosen)]] if listed else []
+            out.append(("warn", f"waits for {chosen.name}: {chosen.why}") if chosen.state == "busy"
+                       else ("ok", f"on {chosen.name}"))
         elif any(c.state == "busy" for c in found):
             out = [("warn", "waits for a machine: " + "; ".join(f"{c.name}: {c.why}" for c in found))]
         else:

@@ -87,6 +87,12 @@ def choose(found: list[Candidate]) -> Candidate | None:
     return next((c for c in tied if not c.ref.link), tied[0])
 
 
+def first_usable(found: list[Candidate]) -> Candidate | None:
+    """The first of the list that can be used, free or busy (it is waited
+    for); None: none can."""
+    return next((c for c in found if c.state != OUT), None)
+
+
 @dataclass
 class Balance:
     """What it needs of the application (app.py), which knows its machines."""

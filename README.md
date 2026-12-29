@@ -1526,7 +1526,9 @@ another **recipe**, **run**
 steps in a machine, **check** the junit results of a run block, ask for an
 **approval**, **push** the merges, **tag** the commits, **copy** the files to a
 space (one synced with links, `scope: linked`, is synced with them right after:
-the files reach the linked OmniaCLIs with the run). *After* says which blocks it waits for (`build`,
+the files reach the linked OmniaCLIs with the run; *Link not answering* says
+whether that fails the block or is written in the log, the files left in the
+space for its next sync). *After* says which blocks it waits for (`build`,
 `tests if failed`, `tests always`); a block may be of some stages only, and is
 passed in the others.
 
@@ -1580,6 +1582,11 @@ form refuses.
   top of the run's log; when that fails nothing is started. A recipe needed by
   several is made once in the run, the others wait for it; one made meanwhile
   by another run is taken when nothing changed since.
+- With several machines a run block goes to a free one, of this OmniaCLI first.
+  *In the list's order* (`machine_order: listed`) it goes to the first that can
+  be used and waits for it while it is busy; the next one is taken only when it
+  cannot be used (its link does not answer, there is no such machine), and the
+  log says why. A build that started and failed is not tried on another.
 - A machine of a linked OmniaCLI takes the sources by itself: a merge not
   pushed yet reaches it on the branch `omniacli/<job>`, deleted when the run
   ends.

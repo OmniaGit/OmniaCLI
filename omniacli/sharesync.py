@@ -46,6 +46,17 @@ from .links import describe_error
 from .sharefiles import FileRefused, parts
 
 CHUNK = 1 << 20
+
+
+class LinkDown(JobFailed):
+    """The linked OmniaCLI does not answer: nothing it said, nothing refused."""
+
+
+def _failed(link: LinkTarget, exc: httpx.HTTPError) -> JobFailed:
+    kind = LinkDown if isinstance(exc, httpx.TransportError) else JobFailed
+    return kind(f"{link.name}: {describe_error(exc)}")
+
+
 # a file's copy of a conflict: <name>.remote-YYYYMMDD-HHMMSS[-n]
 CONFLICT_COPY = re.compile(r".+\.remote-\d{8}-\d{6}(-\d+)?")
 # what a transfer writes before its file is whole (shell.save_drop and here)
@@ -419,7 +430,7 @@ async def remote_manifest(client: httpx.AsyncClient, link: LinkTarget, headers: 
         resp = await client.get(f"{space_url(space)}/manifest", params=params, headers=headers,
                                 timeout=httpx.Timeout(timeout, connect=10.0))
     except httpx.HTTPError as exc:
-        raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
+        raise _failed(link, exc) from exc
     if missing_ok and resp.status_code == 404:
         return None
     return await _answer(link, resp, f"the files of the shared space {space}")
@@ -442,7 +453,7 @@ async def _push(client, link, headers, space, root: Path, rel: str, sha256: str,
     except OSError as exc:
         raise SyncSkipped(f"cannot read it: {exc.strerror or exc}") from exc
     except httpx.HTTPError as exc:
-        raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
+        raise _failed(link, exc) from exc
     if resp.status_code == 409:
         raise SyncSkipped(f"{link.name}: {_said(resp)}")
     await _answer(link, resp, f"{rel} of the shared space {space}")
@@ -466,7 +477,7 @@ async def _pull(client, link, headers, space, root: Path, rel: str, into: str, s
                 await asyncio.to_thread(receiving.write, chunk)
         await asyncio.to_thread(receiving.finish, cache)
     except httpx.HTTPError as exc:
-        raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
+        raise _failed(link, exc) from exc
     finally:
         receiving.abort()
 
@@ -493,7 +504,7 @@ async def sync(job: Job, client: httpx.AsyncClient, link: LinkTarget, headers: d
         resp = await client.post(f"{space_url(space)}/join", headers=headers,
                                  params={"machine": machine} if machine else {})
     except httpx.HTTPError as exc:
-        raise JobFailed(f"{link.name}: {describe_error(exc)}") from exc
+        raise _failed(link, exc) from exc
     joined = await _answer(link, resp, f"the shared space {space}")
     if joined.get("created"):
         job.log(f"--- {link.name} had no shared space {space}: made there"

@@ -770,3 +770,110 @@ async def test_a_copy_into_a_synced_space_syncs_it_with_its_links(tmp_path):
         await recipes._sync_copy(job, block, who)
     would = await recipes._block_would(None, block, "develop", "2026.1.1", [], [], [], who)
     assert would == [("stop", "the shared space out is synced with office, which is no link of this OmniaCLI")]
+
+
+async def test_a_link_that_does_not_answer_may_be_passed(tmp_path):
+    """A copy whose if_down is "go on": the link is said and the others are
+    synced; what a link refuses still fails the block, and so does a link
+    that does not answer without it."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+
+    from omniacli import sharesync
+    from omniacli.jobs import Job, JobFailed
+
+    dev, office = SimpleNamespace(name="dev"), SimpleNamespace(name="office")
+
+    class Spaces:
+        failed = sharesync._failed(dev, httpx.ConnectError("All connection attempts failed"))
+
+        def share(self, name):
+            return SimpleNamespace(scope="linked", links=["dev", "office"])
+
+        def root(self, name):
+            return tmp_path / name
+
+        def allow(self, who, name, right):
+            pass
+
+        async def sync(self, job, name, link, user, under=""):
+            if link is dev:
+                raise self.failed
+            return sharesync.Summary(sent=1)
+    recipes = recipeops.Recipes(SimpleNamespace(link_targets={"dev": dev, "office": office}, builds_dir=tmp_path),
+                                None, Spaces(), None, None, None, asyncio.Lock())
+    job = Job("j", "t", [], "test")
+    block = recipeops.Block("copy", recipeops.COPY, files="*.deb", detail="{space:out}/x", if_down=recipeops.GO_ON)
+    assert await recipes._sync_copy(job, block, None) == ["NOT synced with dev: it does not answer",
+                                                          "synced with office"]
+    assert any("WARNING: out/x is not synced with dev" in str(line) for line in job.lines)
+    assert "passed when it does not answer" in (await recipes._block_would(
+        None, block, "develop", "2026.1.1", [], [], [], None))[-1][1]
+    with pytest.raises(JobFailed, match="dev: cannot connect"):
+        await recipes._sync_copy(job, recipeops.Block("copy", recipeops.COPY, detail="{space:out}/x"), None)
+    Spaces.failed = JobFailed("dev: it refused")
+    with pytest.raises(JobFailed, match="it refused"):
+        await recipes._sync_copy(job, block, None)
+
+
+async def test_the_machines_in_the_order_of_the_list(tmp_path):
+    """machine_order listed: the first that can be used, busy too, alone, so
+    that a build does not take one of this OmniaCLI before it; the next one
+    only when it cannot. Without it the machines stay as they were."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from omniacli.jobs import Job, JobFailed
+    from omniacli.machinebalance import BUSY, FREE, OUT, Candidate
+
+    there, here = recipeops.MachineRef("vm", "office"), recipeops.MachineRef("vm", "")
+    states = {}
+
+    async def look(refs, user):
+        return [Candidate(r, *states[r.link or "here"], load=10) for r in refs]
+    recipes = recipeops.Recipes(None, None, None, SimpleNamespace(look=look), None, None, asyncio.Lock())
+    job = Job("j", "t", [], "test")
+
+    async def taken(there_is, here_is=(FREE, ""), order=recipeops.LISTED):
+        states.update(office=there_is, here=here_is)
+        return await recipes.ordered([there, here], "", order, job)
+    assert await taken((FREE, "")) == [there]
+    assert await taken((BUSY, "a job")) == [there]
+    assert job.lines == []
+    assert await taken((OUT, "cannot connect")) == [here]
+    assert "office:vm is left out (cannot connect): vm is the next of the list" in str(job.lines[-1])
+    with pytest.raises(JobFailed, match="no machine can do it: office:vm: cannot connect; vm: gone"):
+        await taken((OUT, "cannot connect"), (OUT, "gone"))
+    assert await taken((FREE, ""), order="") == [here, there]
+
+    recipe = RecipeType().parse("app", data(machines=[{"machine": "office:vm"}, {"machine": "vm"}],
+                                            machine_order="listed"))
+    build = next(b for b in recipe.blocks if b.kind == recipeops.RUN)
+
+    async def would():
+        return await recipes._block_would(recipe, build, "develop", "2026.1.1", [], [there, here], [], None)
+    recipes.settings = SimpleNamespace(builds_dir=tmp_path)
+    states.update(office=(OUT, "cannot connect"), here=(FREE, ""))
+    assert (await would())[:2] == [("warn", "office:vm is left out: cannot connect"), ("ok", "on vm")]
+    states.update(office=(BUSY, "a job"))
+    assert (await would())[0] == ("warn", "waits for office:vm: a job")
+
+
+def test_the_new_choices_are_read_written_and_checked():
+    plain = RecipeType().parse("app", data())
+    assert "machine_order" not in RecipeType().to_dict(plain)
+    given = data(machine_order="listed")
+    next(b for b in given["blocks"] if b["kind"] == "copy")["if_down"] = "go on"
+    recipe = RecipeType().parse("app", given)
+    written = RecipeType().to_dict(recipe)
+    assert written["machine_order"] == "listed" and [b.get("if_down") for b in written["blocks"]
+                                                     if b["kind"] == "copy"] == ["go on"]
+    assert RecipeType().to_dict(RecipeType().parse("app", written)) == written
+    with pytest.raises(ConfigError, match="machine_order is listed or nothing"):
+        RecipeType().parse("app", data(machine_order="random"))
+    wrong = data()
+    next(b for b in wrong["blocks"] if b["kind"] == "run")["if_down"] = "go on"
+    with pytest.raises(ConfigError, match="of a copy only"):
+        RecipeType().parse("app", wrong)

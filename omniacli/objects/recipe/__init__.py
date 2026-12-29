@@ -12,8 +12,8 @@ from typing import Any
 
 from ... import builds, flows, recipeops, recipetimes
 from ...flowrun import SUCCESS
-from ...recipeops import (APPROVE, CHECK, COPY, KIND, KINDS, LAST, MERGE, PULL, PUSH, PUSHED, RUN, SPACE, STAGES, STOP,
-                          SUB, TAG, USES, Block, Recipe, Source, Step, Sub, pulled)
+from ...recipeops import (APPROVE, CHECK, COPY, GO_ON, KIND, KINDS, LAST, LISTED, MERGE, PULL, PUSH, PUSHED, RUN, SPACE,
+                          STAGES, STOP, SUB, TAG, USES, Block, Recipe, Source, Step, Sub, pulled)
 from ...virtualmachines import parse_machine_ref
 from .. import api
 from ..api import Action, ConfigError, Context, Field, JobFailed, ObjectType, Port, Table, View
@@ -25,6 +25,9 @@ WHAT = ((MERGE, "Merge the stage"), (SUB, "Use another recipe"), (PULL, "Use oth
         (TAG, "Tag the commits"), (COPY, "Copy the files"))
 AFTER = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s+(if failed|always))?")
 UNSENT = ((STOP, "Stop, and say so"), (LAST, "Take the last build"), (PUSHED, "Make what is pushed"))
+ORDER = (("", "One that is free, of this OmniaCLI first"), (LISTED, "In the list's order: the next one only when it "
+                                                                    "cannot be used"))
+IF_DOWN = (("", "Fail"), (GO_ON, "Say so and go on"))
 SHOWN = 10  # runs on the page
 
 
@@ -73,8 +76,11 @@ def _blocks(name: str, data: dict) -> tuple[list[Block], "flows.Flow"]:
         files = _text(row, "files")
         if "/" in files or "\\" in files:
             raise ConfigError(f"{where}: files is a pattern of file names (*.exe), no folder")
+        if_down = _text(row, "if_down")
+        if if_down not in dict(IF_DOWN) or (if_down and kind != COPY):
+            raise ConfigError(f"{where}: if_down is {GO_ON!r} or nothing, of a copy only")
         blocks.append(Block(block, kind, ", ".join(after), tuple(s for s in STAGES if not stages or s in stages),
-                            files, _text(row, "detail")))
+                            files, _text(row, "detail"), if_down))
     if not blocks:
         raise ConfigError(f"{name}: at least one block is needed")
     graph = flows.Flow(name, {b.name: b.kind for b in blocks}, list(dict.fromkeys(links)), when)
@@ -256,7 +262,8 @@ class RecipeType(ObjectType):
                 Field("folder", "Folder", placeholder="the repository's name", help="Its folder in {sources}"),
             ), "The stage of the run says the branch of the line."),
             Table("machines", "Machines", (Field(MACHINE, "Machine or balancer", kind="select", required=True),),
-                  "Where its run blocks go: the least loaded of those free."),
+                  "Where its run blocks go."),
+            Field("machine_order", "Which machine", kind="select", choices=ORDER),
             Table("blocks", "Blocks", (
                 Field("name", "Block", required=True),
                 Field("kind", "Does", kind="select", choices=WHAT, required=True),
@@ -266,6 +273,8 @@ class RecipeType(ObjectType):
                 Field("detail", "Detail", help="Another recipe: its name. Other recipes: a, b, c. "
                                                "Check: tests failures <= 0. Approval: 24h The question. "
                                                "Copy: {space:<name>}/<folder>"),
+                Field("if_down", "Link not answering", kind="select", choices=IF_DOWN,
+                      help="Copy to a space synced with links"),
             ), "Each starts when those it comes after have ended well; with none, at once. In a stage that is not its "
                "own a block is passed."),
             Table("steps", "Steps of the run blocks", (
@@ -317,6 +326,9 @@ class RecipeType(ObjectType):
         for machine in machines:
             if not machine.startswith(f"{BALANCER}:"):
                 parse_machine_ref(machine, name)
+        order = _text(data, "machine_order")
+        if order not in dict(ORDER):
+            raise ConfigError(f"{name}: machine_order is {LISTED} or nothing")
         env = {}
         given = data.get("env") or []
         for line in ([f"{k}={v}" for k, v in given.items()] if isinstance(given, dict) else _lines(data, "env")):
@@ -327,7 +339,7 @@ class RecipeType(ObjectType):
         steps = [Step(_text(r, "block"), _text(r, "label"), _text(r, "script"), _text(r, "args"),
                       int(r.get("timeout") or 3600), bool(r.get("desktop"))) for r in _rows(data, "steps", name)]
         blocks, graph = _blocks(name, data)
-        recipe = Recipe(name, product, sources, machines, _text(data, "python"), _lines(data, "requirements"),
+        recipe = Recipe(name, product, sources, machines, order, _text(data, "python"), _lines(data, "requirements"),
                         _lines(data, "tools"), env, int(data.get("first_number") or 1), blocks, steps, graph,
                         layout=_layout(name, data, {b.name for b in blocks}))
         _check_blocks(recipe)
@@ -344,10 +356,10 @@ class RecipeType(ObjectType):
         out = {
             "product": r.product,
             "sources": [{REPOSITORY: s.repository, "line": s.line, "folder": s.folder} for s in r.sources],
-            "machines": [{MACHINE: m} for m in r.machines],
+            "machines": [{MACHINE: m} for m in r.machines], "machine_order": r.machine_order,
             "blocks": [{k: v for k, v in (("name", b.name), ("kind", b.kind), ("after", b.after),
                                           ("stages", "" if b.stages == STAGES else ", ".join(b.stages)),
-                                          ("files", b.files), ("detail", b.detail)) if v} for b in r.blocks],
+                                          ("files", b.files), ("detail", b.detail), ("if_down", b.if_down)) if v} for b in r.blocks],
             "steps": [{k: v for k, v in (("block", s.block), ("label", s.label), ("script", s.script),
                                          ("args", s.args), ("timeout", s.timeout), ("desktop", s.desktop)) if v}
                       for s in r.steps],
@@ -434,7 +446,7 @@ class RecipeType(ObjectType):
                          and e.get("type", "build") == "build"), None) for s in STAGES}
         view = View(facts=[("Product", recipe.product),
                            ("Repositories", ", ".join(f"{s.repository} {s.line}" for s in recipe.sources) or "none"),
-                           ("Machines", ", ".join(recipe.machines) or "none"),
+                           ("Machines", (", then " if recipe.machine_order else ", ").join(recipe.machines) or "none"),
                            *((f"Last {s}", f"{e['version']}, {e['finished'].replace('T', ' ')}" if e else "never")
                              for s, e in last.items()),
                            ("A run takes", "; ".join(f"{s}: {recipes.forecast(recipe, s, expect)}" for s in STAGES))],

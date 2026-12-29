@@ -134,7 +134,7 @@
   const recipe = {
     name: original, label: given.label || "", product: given.product || "", python: given.python || "",
     requirements: given.requirements || "", tools: given.tools || "", env: given.env || "",
-    first_number: given.first_number || 1,
+    first_number: given.first_number || 1, machine_order: given.machine_order || "",
     sources: (given.sources || []).map((s) => ({...s})), machines: (given.machines || []).map((m) => m.machine),
     blocks: (given.blocks || []).map((b) => ({after: "", stages: "", files: "", detail: "", ...b})),
     steps: (given.steps || []).map((s) => ({...s})), layout: {...(given.layout || {})},
@@ -259,11 +259,19 @@
     }
     box.append(make("strong", {textContent: "Machines", style: "margin-left: 14px"}));
     if (!recipe.machines.length) box.append(make("span", {className: "muted", textContent: "drag one here from the toolbox"}));
-    for (const m of recipe.machines) {
+    recipe.machines.forEach((m, i) => {
+      if (i && recipe.machine_order) box.append(make("span", {className: "muted", textContent: "then"}));
       const label = (choices["machines.machine"] || []).find(([v]) => v === m);
       box.append(make("span", {className: "rd-chip"}, label ? label[1] : m,
         make("button", {type: "button", textContent: "×", title: "Take it away", onclick: () => {
           recipe.machines = recipe.machines.filter((x) => x !== m); changed(); }})));
+    });
+    if (recipe.machines.length > 1) {
+      const orders = form.find((f) => f.key === "machine_order").choices;
+      const order = make("select", {title: "Which machine a run block goes to", style: "width: auto"},
+        ...orders.map(([value, textContent]) => make("option", {value, textContent, selected: value === recipe.machine_order})));
+      order.onchange = () => { recipe.machine_order = order.value; changed(); };
+      box.append(order);
     }
   }
   for (const target of [$("rd-ingredients")]) {
@@ -402,7 +410,7 @@
     const stageBoxes = STAGES.map((s) => make("input", {type: "checkbox", checked: !b.stages || b.stages.split(",").map((x) => x.trim()).includes(s)}));
     const stageWrap = make("span", {}, ...STAGES.map((s, i) => make("label", {style: "margin-right: 12px"}, stageBoxes[i], " " + s)));
     grid.append(make("label", {textContent: "Runs in"}), stageWrap);
-    let files = null, read = () => b.detail;
+    let files = null, ifDown = null, read = () => b.detail;
     const runs = recipe.blocks.filter((x) => x.kind === "run" && x.name !== b.name).map((x) => [x.name, x.name]);
     const recipes = ((choices.toolbox || {}).recipe || []).filter(([n]) => n !== recipe.name).map(([n]) => [n, n]);
     if (b.kind === "run" || b.kind === "copy") {
@@ -434,6 +442,8 @@
       const where = field(grid, "To", select([...spaces, ["", "a folder of this machine"]], m ? m[1] : ""));
       const folder = field(grid, "Folder", text(m ? (m[2] || "/").replace(/^\//, "") : b.detail, {style: "width: 24em"}),
         "in the space; or the full path of a folder of this machine");
+      const downs = form.find((f) => f.key === "blocks").columns.find((c) => c.key === "if_down").choices;
+      ifDown = field(grid, "Link not answering", select(downs, b.if_down || ""), "of a space synced with links");
       read = () => where.value ? `{space:${where.value}}/${folder.value.trim().replace(/^\//, "")}` : folder.value.trim();
     }
     const stepsBox = dialog.querySelector("[data-steps]"), body = $("rd-steps").querySelector("tbody");
@@ -458,6 +468,7 @@
       const old = b.name;
       b.detail = read(); b.stages = stages.length === STAGES.length ? "" : stages.join(", ");
       if (files) b.files = files.value.trim();
+      if (ifDown) b.if_down = ifDown.value;
       if (b.kind === "run") {
         const steps = [...body.rows].map((tr) => {
           const s = {block: now};
@@ -514,7 +525,7 @@
     pin();
     const data = {label: recipe.label, product: recipe.product, python: recipe.python, requirements: recipe.requirements,
       tools: recipe.tools, env: recipe.env, first_number: recipe.first_number, sources: recipe.sources,
-      machines: recipe.machines.map((m) => ({machine: m})), blocks: recipe.blocks, steps: recipe.steps, layout: recipe.layout};
+      machines: recipe.machines.map((m) => ({machine: m})), machine_order: recipe.machine_order, blocks: recipe.blocks, steps: recipe.steps, layout: recipe.layout};
     $("rd-save").disabled = true;
     const done = await omniaPost(`${prefix}/api/objects/recipe/save`, {original, name: recipe.name, data});
     $("rd-save").disabled = false;
