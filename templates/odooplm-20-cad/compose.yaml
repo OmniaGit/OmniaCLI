@@ -195,7 +195,10 @@ services:
       - ./data/solidcraft-1:/config
       # the workspace of the user, the same one freecad-1 has
       - ./data/freecad-1/pws:/config/pws
-      - ./data/solidcraft-app:/app:ro
+      # the app, downloaded here by init/ at the first start (its version in
+      # the repository odoocad)
+      - ./data/solidcraft-app:/app
+      - ./addons/odoocad/web_cad_stack/solidcraft/init:/custom-cont-init.d:ro
       - ./addons/odoocad/web_cad_stack/cad:/opt/web-cad:ro
       - ./addons/odoocad/web_cad_stack/cad/services:/custom-services.d:ro
       - ./addons/odoocad/web_cad_stack/solidcraft/autostart:/defaults/autostart:ro

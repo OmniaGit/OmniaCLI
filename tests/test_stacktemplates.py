@@ -194,6 +194,11 @@ def test_the_cad_template_of_the_repository():
     assert {n: stacktemplates.cad_type(s) for n, s in services.items() if stacktemplates.is_cad(s)} == {
         "freecad-1": "freecad", "freecad-2": "freecad", "solidcraft-1": "solidcraft"}
     assert [n for n, s in services.items() if stacktemplates.CHANNEL_MOUNT in (s.get("volumes") or [])] == ["odoo"]
+    # SolidCraft's app: its init, from the repository, downloads it into a folder it may write
+    volumes = services["solidcraft-1"]["volumes"]
+    assert "./data/solidcraft-app:/app" in volumes
+    assert "./addons/odoocad/web_cad_stack/solidcraft/init:/custom-cont-init.d:ro" in volumes
+    assert "data/solidcraft-app" in [item["path"] for item in template.data]
 
 
 @pytest.mark.parametrize("repositories, message", [

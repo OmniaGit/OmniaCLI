@@ -281,6 +281,13 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   OmniaCLI, the channel in both roles (the list, a CAD stopped and
   started, Odoo, the database and nginx refused, `run/` `omniacli:101
   2750`, the socket `660`, read-only in Odoo, absent in the CADs).
+  SolidCraft's app is in no image: at its first start `solidcraft-1`
+  downloads the release from GitHub into the role's `data/solidcraft-app`
+  (532 MB) and checks its SHA-256, both written in the repository
+  (`web_cad_stack/solidcraft/init/`); its desktop waits for it. When the
+  download fails the desktop starts without the app, and the next start of
+  the service tries again. An instance made before template 2026.1.4 keeps
+  its folder as it is, read only.
 - The database's superuser is `postgres`, with a password of its own
   (`DB_SUPER_PASSWORD`, in the database's service only); Odoo connects as
   `odoo`, `LOGIN CREATEDB`, so a module cannot run a command in the database's
