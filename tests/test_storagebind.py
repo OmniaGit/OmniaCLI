@@ -45,6 +45,8 @@ def binds(monkeypatch, tmp_path):
     mounted, calls = {}, []
     real_identity = workspacehelper._identity
     monkeypatch.setattr(workspacehelper, "_identity", lambda path: real_identity(mounted.get(str(path), path)))
+    real_device = workspacehelper._device_identity
+    monkeypatch.setattr(workspacehelper, "_device_identity", lambda path: real_device(mounted.get(str(path), path)))
 
     def run(*cmd, check=True):
         calls.append(list(cmd))
@@ -135,6 +137,57 @@ def test_another_folder_at_the_same_path_is_refused(binds):
     with pytest.raises(HelperError, match="not the folder set up|did not bind"):
         workspacehelper.workspace("acme", "mine")
     assert str(target) not in binds["mounted"]
+
+
+def test_a_boot_that_numbers_the_disks_another_way(binds, monkeypatch):
+    """The kept identity is the file system's UUID and the inode: the device's
+    number may change at a boot. One kept by a version before is written again
+    while it still says the same folder; else it is refused, as it was."""
+    source, target, id_file = binds["source"], binds["target"], binds["ids"] / "mine.id"
+    inode = source.stat().st_ino
+    monkeypatch.setattr(workspacehelper, "_disk_uuid", lambda path: "")
+    workspacehelper.bind_storage("mine")
+    before = f"{source.stat().st_dev} {inode}"
+    assert id_file.read_text() == f"{before}\n{source}\n"
+    # the upgrade: bound already, its identity written again
+    monkeypatch.setattr(workspacehelper, "_disk_uuid", lambda path: "aaaa-1")
+    assert workspacehelper.bind_storage("mine") == target
+    assert id_file.read_text() == f"aaaa-1 {inode}\n{source}\n"
+    # a boot: another number for the same disk
+    binds["mounted"].clear()
+    monkeypatch.setattr(workspacehelper, "_device_identity", lambda path: f"99 {inode}")
+    assert workspacehelper.storage_check("mine")["identity"] == f"aaaa-1 {inode}"
+    # another disk there, or a number of before that says another one
+    binds["mounted"].clear()
+    monkeypatch.setattr(workspacehelper, "_disk_uuid", lambda path: "bbbb-2")
+    with pytest.raises(HelperError, match="not the folder set up"):
+        workspacehelper.storage_check("mine")
+    id_file.write_text(f"{before}\n{source}\n")
+    with pytest.raises(HelperError, match="not the folder set up"):
+        workspacehelper.storage_check("mine")
+    assert str(target) not in binds["mounted"]
+
+
+@pytest.mark.parametrize("said, uuid", [("ext4 aaaa-1\n", "aaaa-1"), ("xfs   bbbb-2\n", "bbbb-2"),
+                                        ("btrfs cccc-3\n", ""), ("overlay\n", ""), ("", "")])
+def test_the_uuid_of_a_disk(monkeypatch, tmp_path, said, uuid):
+    monkeypatch.setattr(workspacehelper, "_run", lambda *cmd, check=True: said)
+    assert workspacehelper._disk_uuid(tmp_path) == uuid
+    assert workspacehelper._identity(tmp_path).split()[0] == (uuid or str(tmp_path.stat().st_dev))
+
+
+@pytest.mark.parametrize("euid, sudo_gid, group", [(0, "142", 142), (0, "", 1000), (1000, "142", 1000)])
+def test_the_disk_is_open_to_the_group_omniacli_runs_with(monkeypatch, tmp_path, euid, sudo_gid, group):
+    """With OMNIACLI_USER the service has the group omniacli, not the user's own."""
+    from types import SimpleNamespace
+    seen = []
+    monkeypatch.setattr(workspacehelper, "caller", lambda: ("dev", 1000, [1000]))
+    monkeypatch.setattr(workspacehelper.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_gid=1000))
+    monkeypatch.setattr(workspacehelper.os, "geteuid", lambda: euid)
+    monkeypatch.setattr(workspacehelper.os, "chown", lambda path, uid, gid: seen.append((path, uid, gid)))
+    monkeypatch.setenv("SUDO_GID", sudo_gid)
+    workspacehelper._close_mount(tmp_path)
+    assert seen == [(tmp_path, 0, group)] and tmp_path.stat().st_mode & 0o777 == 0o750
 
 
 def test_a_storage_others_may_write_is_refused(binds):

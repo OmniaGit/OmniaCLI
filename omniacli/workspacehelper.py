@@ -275,9 +275,33 @@ def storage_unit_text(storage: str, target: Path) -> str:
             "[Install]\nWantedBy=multi-user.target\n")
 
 
-def _identity(path: Path) -> str:
+# the file systems whose UUID names one disk, with one inode table (btrfs
+# has one per subvolume under the same UUID)
+UUID_TYPES = ("ext2", "ext3", "ext4", "xfs")
+
+
+def _disk_uuid(path: Path) -> str:
+    """The UUID of the file system path is on, "" when it has none to go by."""
+    found = _run("findmnt", "--noheadings", "--output", "FSTYPE,UUID", "--target", str(path), check=False).split()
+    return found[1] if len(found) == 2 and found[0] in UUID_TYPES else ""
+
+
+def _device_identity(path: Path) -> str:
+    """The identity kept until 2026.1.147: the device's number is given at
+    every boot, and with several NVMe disks not always to the same one."""
     st = os.stat(path)
     return f"{st.st_dev} {st.st_ino}"
+
+
+def _identity(path: Path) -> str:
+    """The folder: its file system's UUID (the device's number without one) and its inode."""
+    uuid = _disk_uuid(path)
+    return f"{uuid} {os.stat(path).st_ino}" if uuid else _device_identity(path)
+
+
+def _is_kept(identity: str, path: Path) -> bool:
+    """path is the folder whose identity was kept, now or by a version before."""
+    return identity in (_identity(path), _device_identity(path))
 
 
 def _id_file(target: Path) -> Path:
@@ -321,7 +345,7 @@ def bound_problem(storage: str, target: Path) -> str | None:
     if problem:
         return f"the storage {storage}: {problem}"
     kept = _recorded(target)
-    if kept and kept[1] == str(folder) and kept[0] != _identity(target):
+    if kept and kept[1] == str(folder) and not _is_kept(kept[0], target):
         return (f"the storage {storage} ({folder}) is not the folder set up there (it was moved or replaced): "
                 f"unbound; if the change is wanted, run as root: omniacli workspace-helper storage-reset {storage}")
     if folder.is_dir() and _identity(folder) != _identity(target):
@@ -346,7 +370,7 @@ def _bind_now(storage: str, target: Path) -> None:
     if problem:
         raise HelperError(f"the storage {storage}: {problem}: make it root's (chown root: …; chmod go-w …)")
     kept = _recorded(target)
-    if kept and kept[1] == str(folder) and kept[0] != _identity(folder):
+    if kept and kept[1] == str(folder) and not _is_kept(kept[0], folder):
         raise HelperError(f"the storage {storage} ({folder}) is not the folder set up there (it was moved or "
                           f"replaced): not bound; if the change is wanted, run as root: "
                           f"omniacli workspace-helper storage-reset {storage}")
@@ -408,9 +432,11 @@ def bind_storage(storage: str) -> Path:
 
 def _record(target: Path, folder: Path) -> None:
     """The identity and the folder of the storage bound on target, kept when
-    there is none yet or the folder is another (the main configuration changed)."""
+    there is none yet or the folder is another (the main configuration
+    changed), or written again when it is one of a version before (the same
+    folder: bound_problem was asked first)."""
     kept = _recorded(target)
-    if kept is None or kept[1] != str(folder):
+    if kept is None or kept[1] != str(folder) or kept[0] != _identity(target):
         STORAGE_IDS.mkdir(mode=0o700, parents=True, exist_ok=True)
         _write(_id_file(target), f"{_identity(target)}\n{folder}\n", mode=0o600)
 
@@ -580,12 +606,15 @@ def limits(name: str, cpus: str, memory_gb: str) -> dict:
 
 
 def _close_mount(mount: Path) -> None:
-    """The disk's top: nobody but root and the group of the user OmniaCLI runs
-    as gets in, so no user of this machine reads a configuration or a
-    filestore. Run by hand as root there is no such user: left as it is."""
+    """The disk's top: nobody but root and the group OmniaCLI runs with gets
+    in, so no user of this machine reads a configuration or a filestore. That
+    group is the one sudo was called with (SUDO_GID, which sudo sets itself):
+    with OMNIACLI_USER the service has the group omniacli and not the user's
+    own. Run by hand as root there is no such user: left as it is."""
     _, uid, _ = caller()
     if uid != 0:
-        os.chown(mount, 0, pwd.getpwuid(uid).pw_gid)
+        gid = os.environ.get("SUDO_GID", "") if os.geteuid() == 0 else ""
+        os.chown(mount, 0, int(gid) if gid.isdigit() else pwd.getpwuid(uid).pw_gid)
         os.chmod(mount, 0o750)
 
 

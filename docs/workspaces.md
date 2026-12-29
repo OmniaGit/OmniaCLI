@@ -299,7 +299,8 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   `/etc/odoo/odoo.conf` as the official image does (*verified* in the root
   test of phase 2). The configuration is root's, `0644`; the `.env`, with
   the database passwords, `0600`. The top of the disk is `0750`, root's and
-  the group of the user OmniaCLI runs as, so no other user of the machine
+  the group OmniaCLI runs with (`omniacli`, also when `OMNIACLI_USER` names
+  another user), so no other user of the machine
   reads a configuration or a filestore; a disk made before gets it when an
   instance is next created on it.
 

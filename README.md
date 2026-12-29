@@ -1103,7 +1103,9 @@ first), at every boot from the folder `workspaces.storage` names then,
 before the workspaces' disks and docker: a bind holds the folder, not its
 path, so renaming a folder above the storage changes nothing for root, and
 the path of root's cannot be moved. At a boot the path counts again, so the
-identity of the folder bound (device and inode) and its path are kept (in
+identity of the folder bound (the UUID of its file system and its inode; the
+device's number, which a boot may change, only for a file system other than
+ext2/3/4 and xfs) and its path are kept (in
 `/var/lib/omniacli-storage/.ids/`): another folder at the same path is not
 bound, the path beneath is immutable, and nothing of the workspaces starts on
 it (tried: a container restarted by docker fails to create its mount instead
