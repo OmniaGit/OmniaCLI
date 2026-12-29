@@ -78,7 +78,8 @@ certificate are removed.
 firewall on|apply|off: the workspaces' containers reach the internet only.
 Their networks are /24s of one pool (workspaces.network of the main
 configuration, 10.213.0.0/16 when not set; create gives each project its
-own, SUBNET in .env); chain OMNIACLI-WS-FWD, jumped from DOCKER-USER, drops
+own, SUBNET in .env, and CAD_SUBNET for its CAD services, on a network
+docker gives no way out); chain OMNIACLI-WS-FWD, jumped from DOCKER-USER, drops
 what they send to private addresses (the LAN, other networks of the
 machine) but to the pool itself (docker's own rules decide between its
 networks), OMNIACLI-WS-IN, jumped first from INPUT, drops what they send to
@@ -740,7 +741,8 @@ def space() -> dict:
 
 def _networks_of(mount: Path) -> list[str]:
     """The networks of a workspace's projects (SUBNET of their .env, root's
-    only): its traffic is that of their bridges (metrics.py)."""
+    only): its traffic is that of their bridges (metrics.py). Not CAD_SUBNET:
+    nothing leaves the machine through it."""
     found = []
     for env_file in sorted(mount.glob("*/*/.env")):
         try:
@@ -858,10 +860,14 @@ def _taken_subnets() -> list[ipaddress.IPv4Network]:
     for root in storage_roots():
         for env_file in bound(root).glob("*/*/*/.env"):
             try:
-                value = _env(env_file.parent).get("SUBNET", "")
-                taken.append(ipaddress.ip_network(value))
+                env = _env(env_file.parent)
             except (OSError, ValueError):
                 continue
+            for key in ("SUBNET", stacktemplates.CAD_SUBNET):
+                try:
+                    taken.append(ipaddress.ip_network(env.get(key, "")))
+                except ValueError:
+                    continue
     ids = _run("docker", "network", "ls", "-q").split()
     if ids:
         out = _run("docker", "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *ids)
@@ -999,7 +1005,7 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
     ports = pick_ports(2 * len(roles))
     if not firewall_in_place():
         firewall("on")
-    subnets = pick_subnets(len(roles))
+    subnets = pick_subnets(len(roles) * (2 if template.cad else 1))
     database = instance.replace("-", "_")
     made = {"workspace": name, "instance": instance, "template": template.name, "version": template.version,
             "database": database, "odoo_service": template.odoo_service, "db_service": template.db_service,
@@ -1029,7 +1035,8 @@ def create(name: str, storage: str, instance: str, template_name: str, values_js
                    "WEBSOCKET_PORT": str(ws_port), "DB_PASSWORD": stacktemplates.new_password(),
                    "DB_SUPER_PASSWORD": stacktemplates.new_password(),
                    "SUBNET": subnets[index], "SLICE": slice_name(name),
-                   **(stacktemplates.cad_secrets() if template.cad else {})}
+                   **({**stacktemplates.cad_secrets(), stacktemplates.CAD_SUBNET: subnets[len(roles) + index]}
+                      if template.cad else {})}
             _write(project / "compose.yaml", template.compose)
             _write(project / ".env", stacktemplates.env_text(env), mode=0o600)
             # what postgres:17 runs at its first start, for a template that mounts it

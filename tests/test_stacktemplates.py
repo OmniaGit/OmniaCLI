@@ -101,6 +101,8 @@ def test_compose_rules(tmp_path, change, message):
 CAD_SERVICE = """  cad-1:
     image: lscr.io/linuxserver/freecad:latest
     restart: unless-stopped
+    networks:
+      - cad
     labels:
       omniacli.kind: cad
       omniacli.cad: freecad
@@ -126,9 +128,17 @@ CAD_SERVICE = """  cad-1:
 """
 
 
-def cad_compose(service=CAD_SERVICE) -> str:
+CAD_NETWORK = """  cad:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${CAD_SUBNET}
+"""
+
+
+def cad_compose(service=CAD_SERVICE, network=CAD_NETWORK) -> str:
     text = (REPO_TEMPLATES / "odooplm-20" / "compose.yaml").read_text()
-    return text.replace("services:\n", "services:\n" + service, 1)
+    return text.replace("services:\n", network + "services:\n" + service, 1)
 
 
 def test_a_cad_service():
@@ -163,12 +173,49 @@ def test_a_cad_service_is_accepted(tmp_path):
     (("      omniacli.cad: freecad\n", ""), "omniacli.cad must say which CAD"),
     (("      omniacli.cad: freecad\n", "      omniacli.cad: Free CAD\n"), "omniacli.cad must say which CAD"),
     (("    cap_drop:\n      - ALL\n    cap_add", "    cap_add"), "cap_drop: must be"),
+    (("    networks:\n      - cad\n", ""), "networks: must be .cad., the network with no way out"),
+    (("    networks:\n      - cad\n", "    networks:\n      - cad\n      - default\n"), "networks: must be .cad."),
+    (("    networks:\n      - cad\n", "    networks:\n      - default\n"), "networks: must be .cad."),
 ])
 def test_cad_service_rules(tmp_path, change, message):
     assert change[0] in CAD_SERVICE, change[0]
     folder = copy_template(tmp_path, cad_compose(CAD_SERVICE.replace(change[0], change[1], 1)))
     with pytest.raises(stacktemplates.TemplateError, match=message):
         stacktemplates.load_template(folder)
+
+
+@pytest.mark.parametrize("network", [
+    "", CAD_NETWORK.replace("    internal: true\n", ""), CAD_NETWORK.replace("true", "false"),
+    CAD_NETWORK.replace("${CAD_SUBNET}", "10.0.0.0/24"), CAD_NETWORK.replace("${CAD_SUBNET}", "${SUBNET}"),
+    CAD_NETWORK + "  lan:\n    external: true\n",
+])
+def test_the_network_of_the_cads_has_no_way_out(tmp_path, network):
+    with pytest.raises(stacktemplates.TemplateError, match="networks: must be exactly default .* internal: true"):
+        stacktemplates.load_template(copy_template(tmp_path, cad_compose(network=network)))
+
+
+@pytest.mark.parametrize("service, networks, message", [
+    ("odoo", ["default", "cad"], ""), ("db", ["default"], ""),
+    ("db", ["default", "cad"], "the database is not for the CADs' network"),
+    ("odoo", ["cad"], "networks: only"), ("odoo", ["default", "lan"], "networks: only"),
+    ("odoo", {"cad": {"ipv4_address": "10.213.0.9"}}, "networks: only"), ("odoo", [], "networks: only"),
+])
+def test_who_joins_the_network_of_the_cads(tmp_path, service, networks, message):
+    data = yaml.safe_load(cad_compose())
+    data["services"][service]["networks"] = networks
+    folder = copy_template(tmp_path, yaml.safe_dump(data))
+    if not message:
+        assert stacktemplates.load_template(folder).cad is True
+        return
+    with pytest.raises(stacktemplates.TemplateError, match=message):
+        stacktemplates.load_template(folder)
+
+
+def test_no_network_of_the_cads_without_a_cad(tmp_path):
+    data = yaml.safe_load((REPO_TEMPLATES / "odooplm-20" / "compose.yaml").read_text())
+    data["services"]["odoo"]["networks"] = ["default", "cad"]
+    with pytest.raises(stacktemplates.TemplateError, match="networks: only .default."):
+        stacktemplates.load_template(copy_template(tmp_path, yaml.safe_dump(data)))
 
 
 def test_odoo_and_its_database_are_no_cad_services(tmp_path):
@@ -194,10 +241,16 @@ def test_the_cad_template_of_the_repository():
     assert {n: stacktemplates.cad_type(s) for n, s in services.items() if stacktemplates.is_cad(s)} == {
         "freecad-1": "freecad", "freecad-2": "freecad", "solidcraft-1": "solidcraft"}
     assert [n for n, s in services.items() if stacktemplates.CHANNEL_MOUNT in (s.get("volumes") or [])] == ["odoo"]
-    # SolidCraft's app: its init, from the repository, downloads it into a folder it may write
-    volumes = services["solidcraft-1"]["volumes"]
-    assert "./data/solidcraft-app:/app" in volumes
-    assert "./addons/odoocad/web_cad_stack/solidcraft/init:/custom-cont-init.d:ro" in volumes
+    # the CADs have no way out; Odoo and the proxy reach them, the database does not
+    assert {n: s.get("networks", ["default"]) for n, s in services.items()} == {
+        "odoo": ["default", "cad"], "web": ["default", "cad"], "db": ["default"], "solidcraft-app": ["default"],
+        "freecad-1": ["cad"], "freecad-2": ["cad"], "solidcraft-1": ["cad"]}
+    # SolidCraft's app: a service that is no desktop downloads it, the desktop only reads it
+    assert "./data/solidcraft-app:/app:ro" in services["solidcraft-1"]["volumes"]
+    setup = services["solidcraft-app"]
+    assert setup["volumes"] == ["./data/solidcraft-app:/app",
+                                "./addons/odoocad/web_cad_stack/solidcraft/init:/setup:ro"]
+    assert setup["restart"] == "no" and setup["labels"] == {"omniacli.kind": "setup"}
     assert "data/solidcraft-app" in [item["path"] for item in template.data]
 
 
@@ -508,6 +561,13 @@ def test_a_cad_template_only_where_the_machine_allows_it(root, monkeypatch):
     env = dict(line.split("=", 1) for line in (storage / "acme" / "cad" / "test" / ".env").read_text().splitlines())
     assert env["CAD_AUTH"] == "Basic " + base64.b64encode(f"odoo:{env['CAD_PASSWORD']}".encode()).decode()
     assert made["web_service"] == "" and made["repositories"] == []
+    # two networks of the pool: the CADs' own is the second, and the next instance takes neither
+    assert (env["SUBNET"], env["CAD_SUBNET"]) == ("10.213.0.0/24", "10.213.1.0/24")
+    both = workspacehelper.create("acme", str(storage), "two", "odooplm-20", "{}")
+    found = [dict(line.split("=", 1) for line in (Path(role["folder"]) / ".env").read_text().splitlines())
+             for role in both["roles"].values()]
+    assert [(e["SUBNET"], e["CAD_SUBNET"]) for e in found] == [
+        ("10.213.2.0/24", "10.213.4.0/24"), ("10.213.3.0/24", "10.213.5.0/24")]
     workspacehelper.conf("acme", str(storage), "cad", "test", "{}")
     monkeypatch.setattr(workspacehelper, "_system", lambda config=None: {})
     with pytest.raises(HelperError, match="workspaces.cad_services: true"):

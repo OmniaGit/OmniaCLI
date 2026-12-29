@@ -82,6 +82,13 @@ def test_compose_state():
     # a warning of docker compose, mixed with the output
     assert ops.compose_state('time="..." level=warning msg="obsolete"\n' + _ps("running")) == "active"
     assert ops.compose_state("{not json") is None
+    # a setup container that ended well is not counted; one that failed or an app that stopped is
+    def setup(code, labels="a=b,omniacli.kind=setup"):
+        return "\n" + json.dumps({"State": "exited", "ExitCode": code, "Labels": labels})
+    assert ops.compose_state(_ps("running") + setup(0)) == "active"
+    assert ops.compose_state(_ps("running") + setup(1)) == "partial"
+    assert ops.compose_state(_ps("running") + setup(0, "omniacli.kind=cad")) == "partial"
+    assert ops.compose_state(_ps("exited") + setup(0)) == "inactive"
 
 
 async def test_restart_start_stop(with_compose, monkeypatch):

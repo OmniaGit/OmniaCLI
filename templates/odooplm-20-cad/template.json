@@ -1,7 +1,7 @@
 {
   "name": "odooplm-20-cad",
   "label": "OdooPLM 20 with FreeCAD and SolidCraft in the browser",
-  "version": "2026.1.4",
+  "version": "2026.1.5",
   "type": "docker",
   "odoo_service": "odoo",
   "db_service": "db",

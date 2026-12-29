@@ -11,16 +11,29 @@
 # before the first start. The CADs publish no port: only web and Odoo reach
 # them, web with the desktops' password (CAD_AUTH), Odoo with the web
 # service's token (CAD_PASSWORD).
+#
+# A desktop runs what its user types in it, so the CADs are on the network
+# cad only, which has no way out: not the internet, not the machine, not the
+# database. What they need from the internet is brought by a service that is
+# no desktop and ends (solidcraft-app).
 name: ${PROJECT}
 networks:
   default:
     ipam:
       config:
         - subnet: ${SUBNET}
+  cad:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${CAD_SUBNET}
 services:
   odoo:
     image: ${IMAGE}
     restart: unless-stopped
+    networks:
+      - default
+      - cad
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -97,6 +110,9 @@ services:
   web:
     image: nginx:1.31.3-alpine
     restart: unless-stopped
+    networks:
+      - default
+      - cad
     read_only: true
     # the configuration is written from its templates at every start
     tmpfs:
@@ -135,6 +151,8 @@ services:
   freecad-1: &cad
     image: lscr.io/linuxserver/freecad:26.3-ls163
     restart: unless-stopped
+    networks:
+      - cad
     labels:
       omniacli.kind: cad
       # which CAD: what the machine channel tells Odoo
@@ -179,6 +197,37 @@ services:
       - ./data/freecad-2:/config
       - ./addons/odoocad/web_cad_stack/cad:/opt/web-cad:ro
       - ./addons/odoocad/web_cad_stack/cad/services:/custom-services.d:ro
+  # SolidCraft's app, which is in no image: at every start this looks for the
+  # version the repository odoocad wants, downloads it when it is not there,
+  # and ends. The desktop below starts the app as soon as it finds it.
+  # Odoo's image: it is there already, with curl
+  solidcraft-app:
+    image: ${IMAGE}
+    restart: "no"
+    labels:
+      omniacli.kind: setup
+    command: ["bash", "/setup/50-solidcraft-app"]
+    # root: the app is not the desktop user's to change
+    user: "0:0"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    pids_limit: 128
+    cgroup_parent: ${SLICE}
+    volumes:
+      - ./data/solidcraft-app:/app
+      - ./addons/odoocad/web_cad_stack/solidcraft/init:/setup:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
   # the same image: it has the desktop in the browser and the libraries
   solidcraft-1:
     <<: *cad
@@ -195,10 +244,8 @@ services:
       - ./data/solidcraft-1:/config
       # the workspace of the user, the same one freecad-1 has
       - ./data/freecad-1/pws:/config/pws
-      # the app, downloaded here by init/ at the first start (its version in
-      # the repository odoocad)
-      - ./data/solidcraft-app:/app
-      - ./addons/odoocad/web_cad_stack/solidcraft/init:/custom-cont-init.d:ro
+      # the app, put here by solidcraft-app
+      - ./data/solidcraft-app:/app:ro
       - ./addons/odoocad/web_cad_stack/cad:/opt/web-cad:ro
       - ./addons/odoocad/web_cad_stack/cad/services:/custom-services.d:ro
       - ./addons/odoocad/web_cad_stack/solidcraft/autostart:/defaults/autostart:ro

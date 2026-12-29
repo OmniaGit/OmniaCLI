@@ -47,6 +47,8 @@ GENERATED = ("PROJECT", "HTTP_PORT", "WEBSOCKET_PORT", "DB_PASSWORD", "DB_SUPER_
 # (user CAD_USER), and the Authorization header of a Basic login with it
 CAD_GENERATED = ("CAD_PASSWORD", "CAD_AUTH")
 CAD_USER = "odoo"
+# and the network of its CADs (CAD_NETWORK)
+CAD_SUBNET = "CAD_SUBNET"
 # a repository a template has cloned into its instances when they are made:
 # https only, no user or token in it (they are the workspace's git credentials)
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -57,12 +59,18 @@ CONF_PLACEHOLDERS = ("ADDONS_PATH", "DB_NAME", "ADMIN_PASSWD")
 VALUE = re.compile(r"[^\n\r\"'`$\\]{0,200}")
 # what a template's compose.yaml may hold, and nothing else
 TOP_KEYS = {"name", "services", "networks"}
-# the project's one network: a /24 of the workspaces' pool, which the
-# firewall knows (workspacehelper.firewall); required, nothing else
+# the project's network: a /24 of the workspaces' pool, which the firewall
+# knows (workspacehelper.firewall); required, nothing else
 NETWORKS = {"default": {"ipam": {"config": [{"subnet": "${SUBNET}"}]}}}
+# and, with CAD services, theirs: a desktop runs what its user types, so it
+# is on this network only, which docker gives no way out (internal: no route,
+# no names of the internet). A /24 of the pool too: the firewall drops what
+# they send to the machine's address on it. Never the database's
+CAD_NETWORK = "cad"
+CAD_NETWORKS = {**NETWORKS, CAD_NETWORK: {"internal": True, "ipam": {"config": [{"subnet": "${CAD_SUBNET}"}]}}}
 SERVICE_KEYS = {"image", "restart", "depends_on", "ports", "environment", "volumes", "healthcheck",
                 "logging", "command", "user", "working_dir", "labels", "stop_grace_period", "cgroup_parent",
-                "security_opt", "cap_drop", "cap_add", "pids_limit", "read_only", "tmpfs"}
+                "security_opt", "cap_drop", "cap_add", "pids_limit", "read_only", "tmpfs", "networks"}
 # every service without new privileges and capabilities, with a limit of
 # processes; what an image's entrypoint needs as root may be given back
 SECURITY_OPT = ["no-new-privileges:true"]
@@ -253,9 +261,9 @@ def load_template(folder: Path) -> Template:
     for item in meta.get("fields") or []:
         item = item if isinstance(item, dict) else {}
         key = str(item.get("name") or "")
-        if not FIELD_NAME.fullmatch(key) or key in GENERATED + CAD_GENERATED:
+        if not FIELD_NAME.fullmatch(key) or key in (*GENERATED, *CAD_GENERATED, CAD_SUBNET):
             raise TemplateError(f"{name}: {key!r} is not a field name (A-Z 0-9 _, not "
-                                f"{', '.join(GENERATED + CAD_GENERATED)})")
+                                f"{', '.join((*GENERATED, *CAD_GENERATED, CAD_SUBNET))})")
         pattern = str(item.get("pattern") or "")
         try:
             re.compile(pattern)
@@ -351,6 +359,8 @@ def cad_type(service: dict) -> str:
 def cad_problems(where: str, service: dict) -> list[str]:
     """What a CAD service has more than the others, checked."""
     found = []
+    if service.get("networks") != [CAD_NETWORK]:
+        found.append(f"{where}.networks: must be [{CAD_NETWORK}], the network with no way out")
     if not isinstance(service.get("read_only", False), bool):
         found.append(f"{where}.read_only: true or false")
     if "shm_size" in service:
@@ -391,13 +401,15 @@ def check_compose(template: Template) -> list[str]:
     if not isinstance(data, dict) or not isinstance(data.get("services"), dict):
         return ["no services"]
     has_cad = any(isinstance(svc, dict) and is_cad(svc) for svc in data["services"].values())
-    known = {*GENERATED, *(CAD_GENERATED if has_cad else ()), *(f.name for f in template.fields)}
+    known = {*GENERATED, *((*CAD_GENERATED, CAD_SUBNET) if has_cad else ()), *(f.name for f in template.fields)}
     for name in VARIABLE.findall(template.compose):
         if name not in known:
             found.append(f"${{{name}}} is neither a field nor one OmniaCLI makes")
     found += [f"{key}: not allowed (only {', '.join(sorted(TOP_KEYS))})" for key in data if key not in TOP_KEYS]
-    if data.get("networks") != NETWORKS:
-        found.append("networks: must be exactly default with ipam.config [subnet: ${SUBNET}]")
+    networks = CAD_NETWORKS if has_cad else NETWORKS
+    if data.get("networks") != networks:
+        found.append("networks: must be exactly default with ipam.config [subnet: ${SUBNET}]"
+                     + (f" and {CAD_NETWORK}, internal: true, with [subnet: ${{CAD_SUBNET}}]" if has_cad else ""))
     for svc_name, svc in data["services"].items():
         where = f"services.{svc_name}"
         if not isinstance(svc, dict):
@@ -412,6 +424,12 @@ def check_compose(template: Template) -> list[str]:
                 found.append(f"{where}.labels: {CAD_TYPE_LABEL} must say which CAD it is (a-z 0-9 _ -)")
             if svc_name in (template.odoo_service, template.db_service, template.web_service):
                 found.append(f"{where}: Odoo, its database and its web service are no CAD services")
+        elif "networks" in svc:
+            joined = svc["networks"]
+            if joined not in (["default"], ["default", CAD_NETWORK]) or not set(joined) <= set(networks):
+                found.append(f"{where}.networks: only [{', '.join(networks)}]")
+            elif CAD_NETWORK in joined and svc_name == template.db_service:
+                found.append(f"{where}.networks: the database is not for the CADs' network")
         if svc.get("cgroup_parent") != CGROUP_PARENT:
             found.append(f"{where}.cgroup_parent: must be {CGROUP_PARENT} (the workspace's CPU and memory)")
         if svc.get("security_opt") != SECURITY_OPT:

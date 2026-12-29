@@ -393,11 +393,22 @@ async def service_state(instance: Instance) -> str | None:
     return props.get("ActiveState") or None
 
 
+# a service that prepares the project and ends (it downloads an app...)
+SETUP_LABEL = "omniacli.kind=setup"
+
+
+def _setup_done(container: dict) -> bool:
+    """A setup container (SETUP_LABEL) that ended well: not one that stopped."""
+    return (SETUP_LABEL in str(container.get("Labels") or "").split(",")
+            and container.get("State") == "exited" and container.get("ExitCode") == 0)
+
+
 def compose_state(ps_json: str) -> str | None:
     """From docker compose ps -a --format json (one object per line; an
     array before Compose 2.21), among the warnings docker compose may write
     with it: active when every container runs, inactive when none does or
-    there is none, partial otherwise; None when it cannot be read."""
+    there is none, partial otherwise; None when it cannot be read. A setup
+    container that ended well is not counted."""
     containers = []
     try:
         for line in ps_json.splitlines():
@@ -406,7 +417,7 @@ def compose_state(ps_json: str) -> str | None:
                 containers += json.loads(line)
             elif line.startswith("{"):
                 containers.append(json.loads(line))
-        running = [c.get("State") == "running" for c in containers]
+        running = [c.get("State") == "running" for c in containers if not _setup_done(c)]
     except (ValueError, AttributeError):
         return None
     if running and all(running):

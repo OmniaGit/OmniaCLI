@@ -239,6 +239,18 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   `shm_size` up to `2g` (`<n>m` or `<n>g`) and, as `devices`, only the GPU's
   render node `/dev/dri/renderD128:/dev/dri/renderD128`; every other rule
   holds for it too, and Odoo's and the database's services may not be one.
+- **The CADs have no way out**: a desktop runs what its user types in it, so
+  a CAD service must be on the network `cad` only (`networks: [cad]`), which
+  the template declares beside `default`, exactly as `internal: true` with
+  the subnet `${CAD_SUBNET}`, a second /24 of the pool OmniaCLI gives each
+  role. Docker gives an internal network no route out and does not resolve
+  the internet's names on it; the firewall below drops what is sent to the
+  machine's address on it. The other services may be on `default` and `cad`
+  (Odoo and the proxy, which reach the CADs), the database never. What a CAD
+  needs from the internet is brought by a service that is no desktop and
+  ends, labelled `omniacli.kind: setup`: ended well, it does not make the
+  instance's state partial. The CADs of a role still reach each other, Odoo
+  and the proxy, and Odoo itself still reaches the internet.
   A template with a CAD service is made, and its instances' configuration
   written again (`create`, `create-demo`, `conf`), only on a machine whose
   admin allows it with `workspaces.cad_services: true` in the main
@@ -281,13 +293,15 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   OmniaCLI, the channel in both roles (the list, a CAD stopped and
   started, Odoo, the database and nginx refused, `run/` `omniacli:101
   2750`, the socket `660`, read-only in Odoo, absent in the CADs).
-  SolidCraft's app is in no image: at its first start `solidcraft-1`
-  downloads the release from GitHub into the role's `data/solidcraft-app`
-  (532 MB) and checks its SHA-256, both written in the repository
-  (`web_cad_stack/solidcraft/init/`); its desktop waits for it. When the
-  download fails the desktop starts without the app, and the next start of
-  the service tries again. An instance made before template 2026.1.4 keeps
-  its folder as it is, read only.
+  SolidCraft's app is in no image: at every start of the project the setup
+  service `solidcraft-app` looks for the release the repository wants
+  (`web_cad_stack/solidcraft/init/`), downloads it from GitHub into the
+  role's `data/solidcraft-app` (532 MB) when it is not there, checks its
+  SHA-256 and ends; `solidcraft-1`, which only reads that folder, starts the
+  app as soon as it finds it. When the download fails the next start of the
+  project tries again. An instance keeps the compose file it was made with:
+  one made before template 2026.1.5 has its CADs on its one network, with
+  the internet, and `solidcraft-1` downloading by itself (from 2026.1.4).
 - The database's superuser is `postgres`, with a password of its own
   (`DB_SUPER_PASSWORD`, in the database's service only); Odoo connects as
   `odoo`, `LOGIN CREATEDB`, so a module cannot run a command in the database's
