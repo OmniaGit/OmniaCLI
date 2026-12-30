@@ -88,10 +88,19 @@ PORT = re.compile(r"127\.0\.0\.1:\$\{[A-Z][A-Z0-9_]*\}:\d{1,5}")
 # the GPU's render node, and only where the machine's admin allows it
 # (workspaces.cad_services); every other rule holds for it too
 CAD_LABEL = ("omniacli.kind", "cad")
-CAD_KEYS = {"shm_size", "devices"}
+CAD_KEYS = {"shm_size", "devices", "cpus", "mem_limit", "memswap_limit"}
 CAD_DEVICES = {"/dev/dri/renderD128:/dev/dri/renderD128"}
 CAD_SHM = re.compile(r"(\d{1,4})([mg])")
 CAD_SHM_MAX_MB = 2048
+# what one CAD container may use at most, required: a heavy model stops
+# there, it does not take what Odoo and the workspace's other instances need
+# (the slice holds the workspace as a whole only). A number, or a field of
+# the template whose choices are all such numbers; memswap_limit as
+# mem_limit: no swap
+CAD_CPUS = re.compile(r"\d{1,3}(\.\d{1,2})?")
+CAD_CPUS_RANGE = (0.5, 64)
+CAD_MEMORY = re.compile(r"(\d{1,6})([mg])")
+CAD_MEMORY_RANGE_MB = (512, 262144)
 # and which CAD it is (label omniacli.cad: freecad, solidcraft, ...), what
 # the machine channel tells the instance's Odoo
 CAD_TYPE_LABEL = "omniacli.cad"
@@ -356,9 +365,37 @@ def cad_type(service: dict) -> str:
     return str(labels.get(CAD_TYPE_LABEL, "")) if isinstance(labels, dict) else ""
 
 
-def cad_problems(where: str, service: dict) -> list[str]:
+def _limit_values(template: Template, value) -> list[str]:
+    """What a limit of a CAD service may be: its own value, or, when it is
+    ${FIELD}, the field's choices; [] when that says nothing."""
+    text = str(value if value is not None else "")
+    name = VARIABLE.fullmatch(text)
+    if name is None:
+        return [text]
+    return next((f.choices for f in template.fields if f.name == name.group(1)), [])
+
+
+def _cpus_ok(value: str) -> bool:
+    return bool(CAD_CPUS.fullmatch(value)) and CAD_CPUS_RANGE[0] <= float(value) <= CAD_CPUS_RANGE[1]
+
+
+def _memory_ok(value: str) -> bool:
+    match = CAD_MEMORY.fullmatch(value)
+    size = int(match.group(1)) * (1024 if match.group(2) == "g" else 1) if match else 0
+    return CAD_MEMORY_RANGE_MB[0] <= size <= CAD_MEMORY_RANGE_MB[1]
+
+
+def cad_problems(where: str, service: dict, template: Template) -> list[str]:
     """What a CAD service has more than the others, checked."""
     found = []
+    for key, ok, what in (
+            ("cpus", _cpus_ok, f"a number, {CAD_CPUS_RANGE[0]} to {CAD_CPUS_RANGE[1]}"),
+            ("mem_limit", _memory_ok, f"<n>m or <n>g, {CAD_MEMORY_RANGE_MB[0]}m to {CAD_MEMORY_RANGE_MB[1] // 1024}g")):
+        values = _limit_values(template, service.get(key))
+        if not values or not all(ok(v) for v in values):
+            found.append(f"{where}.{key}: required, {what}, or a field whose choices are")
+    if service.get("memswap_limit") != service.get("mem_limit"):
+        found.append(f"{where}.memswap_limit: must be as mem_limit (no swap)")
     if service.get("networks") != [CAD_NETWORK]:
         found.append(f"{where}.networks: must be [{CAD_NETWORK}], the network with no way out")
     if not isinstance(service.get("read_only", False), bool):
@@ -419,7 +456,7 @@ def check_compose(template: Template) -> list[str]:
         allowed = SERVICE_KEYS | CAD_KEYS if cad else SERVICE_KEYS
         found += [f"{where}.{key}: not allowed" for key in svc if key not in allowed]
         if cad:
-            found += cad_problems(where, svc)
+            found += cad_problems(where, svc, template)
             if not CAD_TYPE.fullmatch(cad_type(svc)):
                 found.append(f"{where}.labels: {CAD_TYPE_LABEL} must say which CAD it is (a-z 0-9 _ -)")
             if svc_name in (template.odoo_service, template.db_service, template.web_service):

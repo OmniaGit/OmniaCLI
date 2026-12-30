@@ -108,6 +108,9 @@ CAD_SERVICE = """  cad-1:
       omniacli.cad: freecad
     read_only: false
     shm_size: 1g
+    cpus: 1.5
+    mem_limit: 2g
+    memswap_limit: 2g
     devices:
       - /dev/dri/renderD128:/dev/dri/renderD128
     security_opt:
@@ -161,6 +164,18 @@ def test_a_cad_service_is_accepted(tmp_path):
 
 @pytest.mark.parametrize("change, message", [
     (("      omniacli.kind: cad\n", "      omniacli.kind: other\n"), "shm_size: not allowed"),
+    (("      omniacli.kind: cad\n", "      omniacli.kind: other\n"), "mem_limit: not allowed"),
+    (("    cpus: 1.5\n", ""), "cpus: required"),
+    (("    cpus: 1.5\n", "    cpus: 0\n"), "cpus: required"),
+    (("    cpus: 1.5\n", "    cpus: 65\n"), "cpus: required"),
+    (("    cpus: 1.5\n", "    cpus: ${SLICE}\n"), "cpus: required"),
+    (("    cpus: 1.5\n", "    cpus: ${INIT_MODULES}\n"), "cpus: required"),
+    (("    mem_limit: 2g\n", ""), "mem_limit: required"),
+    (("    mem_limit: 2g\n", "    mem_limit: 0\n"), "mem_limit: required"),
+    (("    mem_limit: 2g\n", "    mem_limit: 256m\n"), "mem_limit: required"),
+    (("    mem_limit: 2g\n", "    mem_limit: 2gb\n"), "mem_limit: required"),
+    (("    memswap_limit: 2g\n", ""), "memswap_limit: must be as mem_limit"),
+    (("    memswap_limit: 2g\n", "    memswap_limit: -1\n"), "memswap_limit: must be as mem_limit"),
     (("      omniacli.kind: cad\n", "      omniacli.kind: other\n"), "read_only: must be true"),
     (("    shm_size: 1g\n", "    shm_size: 3g\n"), "shm_size: <n>m or <n>g"),
     (("    shm_size: 1g\n", "    shm_size: 1gb\n"), "shm_size: <n>m or <n>g"),
@@ -252,6 +267,26 @@ def test_the_cad_template_of_the_repository():
                                 "./addons/odoocad/web_cad_stack/solidcraft/init:/setup:ro"]
     assert setup["restart"] == "no" and setup["labels"] == {"omniacli.kind": "setup"}
     assert "data/solidcraft-app" in [item["path"] for item in template.data]
+    # each CAD with its own limits, and only they
+    assert {n: (s["cpus"], s["mem_limit"], s["memswap_limit"]) for n, s in services.items() if "cpus" in s} == {
+        n: ("${CAD_CPUS}", "${CAD_MEMORY}", "${CAD_MEMORY}") for n in ("freecad-1", "freecad-2", "solidcraft-1")}
+    values = template.values({})
+    assert (values["CAD_CPUS"], values["CAD_MEMORY"]) == ("1.5", "2g")
+    with pytest.raises(stacktemplates.TemplateError, match="is not one of"):
+        template.values({"CAD_MEMORY": "64g"})
+
+
+@pytest.mark.parametrize("choices, good", [(["2g", "4g"], True), (["2g", "lots"], False), ([], False)])
+def test_the_limits_of_a_cad_from_a_field(tmp_path, choices, good):
+    folder = copy_template(tmp_path, cad_compose(CAD_SERVICE.replace("limit: 2g", "limit: ${CAD_MEMORY}")))
+    meta = json.loads((folder / "template.json").read_text())
+    meta["fields"].append({"name": "CAD_MEMORY", "default": "2g", "choices": choices})
+    (folder / "template.json").write_text(json.dumps(meta))
+    if good:
+        assert stacktemplates.load_template(folder).cad is True
+        return
+    with pytest.raises(stacktemplates.TemplateError, match="mem_limit: required"):
+        stacktemplates.load_template(folder)
 
 
 @pytest.mark.parametrize("repositories, message", [

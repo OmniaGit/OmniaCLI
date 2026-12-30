@@ -160,6 +160,10 @@ services:
     # its init writes the image's own files (users, /run)
     read_only: false
     shm_size: 1g
+    # what each CAD container may use at most, chosen when the instance is made
+    cpus: ${CAD_CPUS}
+    mem_limit: ${CAD_MEMORY}
+    memswap_limit: ${CAD_MEMORY}
     security_opt:
       - no-new-privileges:true
     cap_drop:

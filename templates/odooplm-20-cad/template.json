@@ -1,7 +1,7 @@
 {
   "name": "odooplm-20-cad",
   "label": "OdooPLM 20 with FreeCAD and SolidCraft in the browser",
-  "version": "2026.1.5",
+  "version": "2026.1.6",
   "type": "docker",
   "odoo_service": "odoo",
   "db_service": "db",
@@ -80,6 +80,30 @@
         "de_DE",
         "fr_FR",
         "es_ES"
+      ]
+    },
+    {
+      "name": "CAD_CPUS",
+      "label": "CPUs, at most, of each CAD",
+      "default": "1.5",
+      "choices": [
+        "1",
+        "1.5",
+        "2",
+        "3",
+        "4"
+      ]
+    },
+    {
+      "name": "CAD_MEMORY",
+      "label": "Memory, at most, of each CAD",
+      "default": "2g",
+      "choices": [
+        "2g",
+        "3g",
+        "4g",
+        "6g",
+        "8g"
       ]
     }
   ],

@@ -239,6 +239,22 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   `shm_size` up to `2g` (`<n>m` or `<n>g`) and, as `devices`, only the GPU's
   render node `/dev/dri/renderD128:/dev/dri/renderD128`; every other rule
   holds for it too, and Odoo's and the database's services may not be one.
+- **Each CAD has its own limits**: a CAD service must have `cpus` (0.5 to
+  64), `mem_limit` (`512m` to `256g`) and `memswap_limit` equal to it (no
+  swap), each a value or a field of the template whose choices are all such
+  values. The slice holds the workspace as a whole, so without them a heavy
+  model takes what Odoo and the workspace's other instances need. Past its
+  memory the kernel kills a process of that container, not the others'; the
+  container stays up. `odooplm-20-cad` asks them when the instance is made
+  (`CAD_CPUS`, 1.5 by default, and `CAD_MEMORY`, 2 GB), the same for each of
+  its CADs. More CPUs than the machine has: docker refuses to make the
+  container and says how many there are. *Verified* on 2026-12-30 (docker
+  with cgroup v2, containers of the template's CAD services): six busy loops
+  use 1.51 cores of 1.5; a process going past 2 GB is killed and FreeCAD
+  beside it stays; FreeCAD killed for memory leaves its container running
+  and does not start again by itself: the next command from Odoo starts it
+  (`session.sh` of odoocad, read). SolidCraft's desktop starts its app again
+  in a loop (tried with a stand-in program). *Not verified*: large models.
 - **The CADs have no way out**: a desktop runs what its user types in it, so
   a CAD service must be on the network `cad` only (`networks: [cad]`), which
   the template declares beside `default`, exactly as `internal: true` with
@@ -301,7 +317,8 @@ odoo.conf.in      # the Odoo configuration, with placeholders OmniaCLI fills
   app as soon as it finds it. When the download fails the next start of the
   project tries again. An instance keeps the compose file it was made with:
   one made before template 2026.1.5 has its CADs on its one network, with
-  the internet, and `solidcraft-1` downloading by itself (from 2026.1.4).
+  the internet, and `solidcraft-1` downloading by itself (from 2026.1.4);
+  one made before 2026.1.6 has its CADs without limits of their own.
 - The database's superuser is `postgres`, with a password of its own
   (`DB_SUPER_PASSWORD`, in the database's service only); Odoo connects as
   `odoo`, `LOGIN CREATEDB`, so a module cannot run a command in the database's
