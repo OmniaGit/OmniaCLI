@@ -1,0 +1,119 @@
+{# Copyright (C) 2026 OmniaSolutions S.n.c di Boscolo Matteo & C · SPDX-License-Identifier: AGPL-3.0-or-later -#}
+{# New instance of a workspace (docs/workspaces.md), drawn once on its page:
+   the button #new-instance opens it empty, a button data-edit-instance="<name>"
+   with what that instance, not created, was asked with (not_created: the rows
+   of the page). templates: the templates and their fields. It posts to
+   url and opens the job; a refusal is shown in it, what was typed stays. -#}
+{% from "_demo.html" import demo_fields with context %}
+{% macro instance_dialog(ws_name, templates, not_created, has_demo, url) %}
+<dialog id="instance-dialog">
+  <form id="instance-form" novalidate>
+    <h2 id="instance-title" style="margin-bottom: 8px">New instance</h2>
+    <p class="error" id="instance-last-error" hidden style="overflow-wrap: anywhere"></p>
+    <div class="form-grid">
+      <label for="instance-name">Name</label>
+      <input type="text" id="instance-name" class="mono" placeholder="a-z 0-9 -: the server is {{ ws_name }}-&lt;name&gt;">
+      <label for="instance-template">Template</label>
+      <select id="instance-template">{% for t in templates %}<option value="{{ t.name }}">{{ t.label }} ({{ t.version }})</option>{% endfor %}</select>
+      <label for="instance-kind">Kind</label>
+      <select id="instance-kind" title="A demo instance has its test only: its database is dropped and made again from nothing at the times set below">
+        <option value="pair">production and test</option><option value="demo" id="instance-kind-demo" {% if not has_demo %}disabled{% endif %}>demo (test only, made again at set times)</option>
+      </select>
+    </div>
+    <div class="form-grid" id="template-fields" style="margin-top: 8px"></div>
+    <fieldset id="instance-demo" hidden style="margin-top: 8px">
+      <legend>Demo database</legend>
+      <p class="muted" style="margin-top: 0">Made now with these modules, then dropped with its filestore and made
+        again from nothing at these times (Odoo 18, 19 and 20); the new one has the user admin with password admin.</p>
+      {{ demo_fields("new-demo", "plm, plm_web_3d") }}
+    </fieldset>
+    <p class="error" id="instance-error" role="alert" style="overflow-wrap: anywhere"></p>
+    <div class="actions">
+      <button type="submit" id="create-instance">Create</button>
+      <button type="button" id="cancel-instance">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(function () {
+  const byId = (id) => document.getElementById(id);
+  const dialog = byId("instance-dialog"), form = byId("instance-form"), errorLine = byId("instance-error");
+  const templates = {{ templates | tojson }}, notCreated = {{ not_created | tojson }};
+  const fieldsBox = byId("template-fields"), templateSelect = byId("instance-template"), kindSelect = byId("instance-kind");
+  // a demo instance's modules and language are its demo settings: the
+  // template's fields for the first database are not asked then
+  const DEMO_REPLACES = ["INIT_MODULES", "INIT_LANG"];
+  const isDemo = () => kindSelect.value === "demo";
+  const templateFields = () => (templates.find((t) => t.name === templateSelect.value) || {fields: []}).fields;
+  // what was typed or saved for each field: it outlives a change of template or kind
+  let typed = {}, editing = null;
+  function draw() {
+    fieldsBox.textContent = "";
+    byId("instance-demo").hidden = !isDemo();
+    const modules = byId("new-demo-modules");
+    if (!modules.value) modules.value = (templateFields().find((f) => f.name === "INIT_MODULES") || {}).default || "";
+    for (const f of templateFields()) {
+      if (isDemo() && DEMO_REPLACES.includes(f.name)) continue;
+      const label = document.createElement("label");
+      const input = document.createElement(f.choices.length ? "select" : "input");
+      for (const c of f.choices) { const o = document.createElement("option"); o.value = c; o.textContent = c || "(none)"; input.appendChild(o); }
+      if (!f.choices.length) { input.type = "text"; input.className = "mono"; }
+      const value = typed[f.name];
+      input.value = value === undefined || (f.choices.length && !f.choices.includes(value)) ? f.default : value;
+      input.id = "instance-field-" + f.name;
+      input.dataset.field = f.name;
+      input.oninput = () => { typed[f.name] = input.value; };
+      label.htmlFor = input.id;
+      label.textContent = f.label;
+      fieldsBox.append(label, input);
+    }
+  }
+  templateSelect.onchange = kindSelect.onchange = draw;
+  function open(saved) {
+    // New instance opened again keeps what was typed in it
+    if (saved || editing) {
+      typed = {...(saved ? saved.values : {})};
+      byId("instance-name").value = saved ? saved.instance : "";
+      if (saved && templates.some((t) => t.name === saved.template)) templateSelect.value = saved.template;
+      else templateSelect.selectedIndex = 0;
+      kindSelect.value = saved && saved.demo ? "demo" : "pair";
+      OmniaDemo.fill("new-demo", saved ? saved.demo : null);
+    }
+    editing = saved;
+    const gone = saved && !templates.some((t) => t.name === saved.template);
+    byId("instance-title").textContent = saved ? `Edit ${saved.server}, not created` : "New instance";
+    const last = byId("instance-last-error");
+    last.textContent = saved ? `Last time: ${saved.error}` + (gone ? `. The template ${saved.template} is not here any more: choose another` : "") : "";
+    last.hidden = !saved;
+    errorLine.textContent = "";
+    draw();
+    dialog.showModal();
+  }
+  byId("cancel-instance").onclick = () => dialog.close();
+  const add = byId("new-instance");
+  if (add) add.onclick = () => open(null);
+  for (const button of document.querySelectorAll("[data-edit-instance]")) {
+    button.onclick = () => open(notCreated.find((row) => row.instance === button.dataset.editInstance));
+  }
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const create = byId("create-instance"), values = {};
+    for (const input of fieldsBox.querySelectorAll("[data-field]")) values[input.dataset.field] = input.value;
+    const body = {instance: byId("instance-name").value.trim(), template: templateSelect.value, values};
+    if (isDemo()) body.demo = OmniaDemo.read("new-demo");
+    if (editing) body.replaces = editing.instance;
+    errorLine.textContent = "";
+    create.disabled = true;
+    try {
+      const resp = await fetch({{ url | tojson }}, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok) { location.href = "{{ prefix }}/jobs/" + data.job; return; }
+      errorLine.textContent = data.error || data.detail || ("Error " + resp.status);
+    } catch (e) {
+      errorLine.textContent = "OmniaCLI does not answer: try again";
+    }
+    create.disabled = false;
+  });
+})();
+</script>
+{% endmacro %}

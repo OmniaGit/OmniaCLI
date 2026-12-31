@@ -1272,6 +1272,10 @@ class Workspace:
     # the bounds of the editable Odoo parameters for this workspace, set by
     # the machine's admins over the template's: {name: [min, max]}
     parameter_bounds: dict[str, list[int]] = field(default_factory=dict)
+    # what the instances not created yet were asked with, kept until they are
+    # (docs/workspaces.md, An instance not created): {instance: {template,
+    # values, demo (None: production and test), job, error}}
+    not_created: dict[str, dict] = field(default_factory=dict)
 
     def instances(self) -> list[str]:
         """The instances of the workspace: its servers <name>-<instance>."""
@@ -1296,7 +1300,28 @@ class Workspace:
             data["certificate"] = self.certificate
         if self.parameter_bounds:
             data["parameter_bounds"] = {k: list(v) for k, v in self.parameter_bounds.items()}
+        if self.not_created:
+            data["not_created"] = {k: dict(v) for k, v in self.not_created.items()}
         return data
+
+
+def _parse_not_created(data) -> dict[str, dict]:
+    """Workspace.not_created as written. Only what a form was filled with: an
+    entry that does not read is left out, it never stops OmniaCLI. The values
+    are checked when the instance is created."""
+    found = {}
+    for name, entry in (data.items() if isinstance(data, dict) else ()):
+        if not WORKSPACE_NAME.fullmatch(str(name)) or not isinstance(entry, dict):
+            continue
+        values, demo = entry.get("values"), entry.get("demo")
+        found[str(name)] = {
+            "template": str(entry.get("template") or ""),
+            "values": {str(k): str(v) for k, v in values.items()} if isinstance(values, dict) else {},
+            "demo": dict(demo) if isinstance(demo, dict) else None,
+            "job": str(entry.get("job") or ""),
+            "error": str(entry.get("error") or ""),
+        }
+    return found
 
 
 def parse_workspace(name: str, data: dict, storage_roots=()) -> Workspace:
@@ -1366,7 +1391,8 @@ def parse_workspace(name: str, data: dict, storage_roots=()) -> Workspace:
         if not re.fullmatch(r"[a-z_]{1,40}", str(key)) or low > high:
             raise ConfigError(f"{where}.parameter_bounds.{key}: a parameter name and min <= max")
         bounds[str(key)] = [low, high]
-    return replace(ws, main=main, subdomains=subdomains, certificate=certificate, parameter_bounds=bounds)
+    return replace(ws, main=main, subdomains=subdomains, certificate=certificate, parameter_bounds=bounds,
+                   not_created=_parse_not_created(data.get("not_created")))
 
 
 def parse_workspaces(data, storage_roots=()) -> dict[str, Workspace]:

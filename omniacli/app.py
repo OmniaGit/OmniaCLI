@@ -230,6 +230,7 @@ WORKSPACE_ROUTES = frozenset({
     "/workspaces/{workspace}", "/api/workspaces/{workspace}/members/save",
     "/api/workspaces/{workspace}/members/delete", "/api/workspaces/{workspace}/instances/create",
     "/api/workspaces/{workspace}/instances/delete", "/api/workspaces/{workspace}/instances/left/remove",
+    "/api/workspaces/{workspace}/instances/not-created/remove",
     "/api/workspaces/{workspace}/web/save",
     "/api/workspaces/{workspace}/web/publish", "/api/workspaces/{workspace}/web/certificate",
     "/api/workspaces/{workspace}/credentials/save", "/api/workspaces/{workspace}/credentials/delete",
@@ -2742,7 +2743,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             before = settings.workspaces.get(name)
             if before is not None:
                 # the names are the workspace's admins' (its page)
-                data.update(main=before.main, subdomains=before.subdomains, certificate=before.certificate)
+                data.update(main=before.main, subdomains=before.subdomains, certificate=before.certificate,
+                            not_created=before.not_created)
             try:
                 found = parse_workspaces({**{n: ws.to_dict() for n, ws in settings.workspaces.items()}, name: data},
                                          settings.storage_roots)
@@ -2815,6 +2817,10 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         me = request.state.user
         members = [{"name": n, "role": r, "only_here": only_here(n, ws.name)} for n, r in sorted(ws.members.items())]
         found = await asyncio.to_thread(workspaceops.templates)
+        not_created = not_created_rows(ws)
+        # the folder of an instance being created is not one left on the disk
+        creating = {row["instance"] for row in not_created if row["running"]}
+        left = await asyncio.to_thread(workspaceops.left_on_disk, ws, settings.servers)
         return _TEMPLATES.TemplateResponse(
             request, "workspace.html",
             {"ws": ws, "members": members, "roles": ACCESS_ROLES, "me": me.name, "min_password": _MIN_PASSWORD,
@@ -2824,7 +2830,8 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
              "can_create": bool(ws.storage and ws.limits.get("disk_gb")) and settings.storage_problem(ws) is None,
              "storage_problem": settings.storage_problem(ws),
              "instances": [i for i in ws.instances() if workspaceops.server_name(ws, i) in settings.servers],
-             "left": await asyncio.to_thread(workspaceops.left_on_disk, ws, settings.servers),
+             "left": None if left is None else [item for item in left if item["instance"] not in creating],
+             "not_created": not_created,
              "parameters": {n: {role: role_parameters(ws, n[len(ws.name) + 1:], role)
                                 for role in instance_roles(settings.servers[n])}
                             for n in ws.servers if n in settings.servers and n.startswith(f"{ws.name}-")},
@@ -2839,6 +2846,38 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
              else int(ws.limits["instances"]) - len([n for n in ws.servers if n in settings.servers])},
         )
 
+    def creation_job(entry: dict):
+        """The job still creating an instance of Workspace.not_created, or None."""
+        job = jobs.get(entry["job"]) if entry["job"] else None
+        return job if job is not None and not job.finished_flag else None
+
+    def not_created_rows(ws: Workspace) -> list[dict]:
+        """The instances of ws not created: what they were asked with, why
+        they are not there, or that their job still runs."""
+        rows = []
+        for instance, entry in ws.not_created.items():
+            name = workspaceops.server_name(ws, instance)
+            if name in settings.servers:
+                continue
+            job = jobs.get(entry["job"]) if entry["job"] else None
+            running = creation_job(entry) is not None
+            rows.append({**entry, "instance": instance, "server": name, "running": running,
+                         "job": job.id if job is not None else "",
+                         "error": "" if running else (job.error if job is not None else "") or entry["error"]
+                         or "OmniaCLI was stopped before the creation finished"})
+        return rows
+
+    async def set_not_created(workspace: str, instance: str, entry: dict | None):
+        """Keep (or, None, forget) what an instance not created was asked
+        with; workspaces_lock is held by the caller."""
+        ws = settings.workspaces.get(workspace)
+        if ws is None or (entry is None and instance not in ws.not_created):
+            return None
+        kept = {k: v for k, v in ws.not_created.items() if k != instance}
+        if entry is not None:
+            kept[instance] = entry
+        return await store_workspaces({**settings.workspaces, workspace: dataclasses.replace(ws, not_created=kept)})
+
     @app.post("/api/workspaces/{workspace}/instances/create", dependencies=[Depends(admin)])
     async def instance_create(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):
         """A new instance of the workspace, production and test, from a
@@ -2846,9 +2885,18 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
         server, of type docker, is the workspace's. With demo settings
         ({cron, modules, demo_data, language}) a demo instance: its test
         only, a server of stage demo whose database the demo job makes now
-        and again at the cron's times (docs/environments.md)."""
+        and again at the cron's times (docs/environments.md). What it is asked
+        with is kept until it is created (Workspace.not_created): {instance,
+        again: true} creates it with that; replaces: the instance not created
+        this one is asked instead of."""
         ws = a_workspace(workspace)
         instance = str(payload.get("instance") or "").strip()
+        replaces = str(payload.get("replaces") or "").strip()
+        if payload.get("again"):
+            entry = ws.not_created.get(instance)
+            if entry is None:
+                return refuse(f"No instance {instance} not created in workspace {ws.name}", status.HTTP_404_NOT_FOUND)
+            payload = {"template": entry["template"], "values": entry["values"], "demo": entry["demo"]}
         if not WORKSPACE_NAME.fullmatch(instance):
             return refuse("An instance's name is 1-32 lower case letters, digits and -")
         if instance == TEST_LABEL or instance in ws.subdomains:
@@ -2876,18 +2924,6 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
             return refuse(f"Workspace {ws.name} has no storage or no disk limit: the machine's admins set them")
         if settings.storage_problem(ws):
             return refuse(f"Workspace {ws.name} cannot be used: {settings.storage_problem(ws)}")
-        async with workspaces_lock:
-            ws = a_workspace(workspace)
-            if name in settings.servers or name in ws.servers:
-                return refuse(f"A server named {name} exists already")
-            mine = [n for n in ws.servers if n in settings.servers]
-            if ws.limits.get("instances") and len(mine) >= ws.limits["instances"]:
-                return refuse(f"Workspace {ws.name} has its {int(ws.limits['instances'])} instances already")
-            # the server is the workspace's from now: its job is seen there
-            refused = await store_workspaces({**settings.workspaces,
-                                              ws.name: dataclasses.replace(ws, servers=[*ws.servers, name])})
-            if refused:
-                return refused
 
         async def action(job):
             try:
@@ -2899,9 +2935,16 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                     error = await store({**settings.servers, name: parsed})
                 if error is not None:
                     raise JobFailed(f"the instance runs, but the servers file was not written: {error.body.decode()}")
-            except BaseException:
+            except BaseException as exc:
                 await rename_in_workspaces(name, None)
+                async with workspaces_lock:
+                    await set_not_created(ws.name, instance, {
+                        **entry, "job": job.id, "error": "its job was stopped" if isinstance(
+                            exc, asyncio.CancelledError) else str(exc) or type(exc).__name__})
+                job.log(f"What {name} was asked with is kept: on the workspace's page, Create again or Edit")
                 raise
+            async with workspaces_lock:
+                await set_not_created(ws.name, instance, None)
             job.result = {"server": name}
             job.log(f"Server {name}" + (" (demo)" if demo else "") + ": " + ", ".join(
                 f"{role} at http://127.0.0.1:{getattr(parsed, role).options.http_port}" for role in roles))
@@ -2912,9 +2955,56 @@ def create_app(settings: Settings, link_transport: httpx.AsyncBaseTransport | No
                 except JobFailed as exc:
                     job.log(f"The instance runs, its names are not published: {exc}")
 
-        job = jobs.submit(f"Create {'demo ' if demo else ''}{name} from {template.name}",
-                          [f"{name}/{role}" for role in roles], f"manual: {me}", action, workspace=ws.name)
+        left = await asyncio.to_thread(workspaceops.left_on_disk, ws, settings.servers)
+        async with workspaces_lock:
+            ws = a_workspace(workspace)
+            for other in dict.fromkeys(i for i in (instance, replaces) if i in ws.not_created):
+                if creation_job(ws.not_created[other]) is not None:
+                    return refuse(f"{workspaceops.server_name(ws, other)} is being created already")
+            # a creation OmniaCLI was stopped in leaves its name in the workspace
+            if name in settings.servers or (name in ws.servers and instance not in ws.not_created):
+                return refuse(f"A server named {name} exists already")
+            if any(item["instance"] == instance for item in left or []):
+                return refuse(f"{name} is left on the disk of the workspace: remove it first, on its row of Instances")
+            mine = [n for n in ws.servers if n in settings.servers]
+            if ws.limits.get("instances") and len(mine) >= ws.limits["instances"]:
+                return refuse(f"Workspace {ws.name} has its {int(ws.limits['instances'])} instances already")
+            # the server is the workspace's from now: its job is seen there
+            dropped = {instance, replaces} & set(ws.not_created)
+            entry = {"template": template.name, "values": values, "demo": demo.to_dict() if demo else None,
+                     "job": "", "error": ""}
+            names = [s for s in ws.servers if s not in {workspaceops.server_name(ws, i) for i in dropped}]
+            refused = await store_workspaces({**settings.workspaces, ws.name: dataclasses.replace(
+                ws, servers=[*names, name],
+                not_created={**{k: v for k, v in ws.not_created.items() if k not in dropped}, instance: entry})})
+            if refused:
+                return refused
+            job = jobs.submit(f"Create {'demo ' if demo else ''}{name} from {template.name}",
+                              [f"{name}/{role}" for role in roles], f"manual: {me}",
+                              action, workspace=ws.name)
+            entry = {**entry, "job": job.id}
+            await set_not_created(ws.name, instance, entry)
         return {"job": job.id}
+
+    @app.post("/api/workspaces/{workspace}/instances/not-created/remove", dependencies=[Depends(admin)])
+    async def instance_not_created_remove(workspace: str, payload: dict = Body(...)):
+        """Forget what an instance not created was asked with. Its files, if
+        a stopped creation left some, have their own row (left on disk)."""
+        ws = a_workspace(workspace)
+        instance = str(payload.get("instance") or "")
+        async with workspaces_lock:
+            ws = a_workspace(workspace)
+            if instance not in ws.not_created:
+                return refuse(f"No instance {instance} not created in workspace {ws.name}", status.HTTP_404_NOT_FOUND)
+            name = workspaceops.server_name(ws, instance)
+            if creation_job(ws.not_created[instance]) is not None:
+                return refuse(f"{name} is being created: stop its job first")
+            if name not in settings.servers and name in ws.servers:
+                refused = await store_workspaces({**settings.workspaces, ws.name: dataclasses.replace(
+                    ws, servers=[s for s in ws.servers if s != name])})
+                if refused:
+                    return refused
+            return await set_not_created(ws.name, instance, None) or {"ok": True}
 
     @app.post("/api/workspaces/{workspace}/instances/delete", dependencies=[Depends(admin)])
     async def instance_delete(workspace: str, payload: dict = Body(...), me: Principal = Depends(current_user)):

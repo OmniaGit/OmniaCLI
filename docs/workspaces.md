@@ -379,6 +379,28 @@ The new database keeps Odoo's user `admin` with password `admin` (Odoo 20
 advises changing it at the first login: until then whoever reaches the
 domain can log in as admin.
 
+**New instance** on the workspace's page opens a popup with the name, the
+template, its fields and, for a demo instance, the demo settings. A value
+that is refused is said in the popup, which stays open.
+
+### An instance not created
+
+What an instance is asked with is kept in the workspace (`not_created` of the
+workspaces file) from Create until it is created. When the job fails, is
+stopped, or OmniaCLI stops meanwhile, its row under Instances says **not
+created**, with the error and the last job, and has:
+
+- **Create again**: the same values, a new job;
+- **Edit**: the popup filled with them, to change what was wrong (its name
+  too), then Create;
+- **Remove**: the values are forgotten.
+
+It is no server and no draft: it has no database, no ports, no names, no cron,
+and it does not count in the workspace's limit of instances. A failed
+creation still removes its files, so a new one starts from nothing. Files a
+sudden stop of OmniaCLI left on the disk have their own row, *left on disk*:
+they are removed there by an admin first, never by Create again.
+
 ## Copy production to test
 
 The test database is dropped and replaced by production's, neutralized (no

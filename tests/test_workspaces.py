@@ -583,6 +583,168 @@ async def test_create_and_remove_an_instance(workspaces, client, env, monkeypatc
     assert "acme-shop" not in settings.servers
 
 
+@pytest.fixture
+def creations(workspaces, monkeypatch, tmp_path):
+    """acme may create instances of odooplm-20-cad; create_instance is a
+    stand-in: it fails with outcome["error"], waits on outcome["wait"]."""
+    from pathlib import Path
+
+    from omniacli import stacktemplates, workspaceops
+    from omniacli.jobs import JobFailed
+
+    template = stacktemplates.load_template(Path(__file__).parent.parent / "templates" / "odooplm-20-cad")
+    outcome = {"templates": {template.name: template}, "error": "git exited with code 128", "wait": None, "asked": []}
+
+    async def create_instance(job, ws, instance, tpl, values, demo=None, logs_dir=None, git_options=()):
+        outcome["asked"].append((instance, tpl.name, values, demo.to_dict() if demo else None))
+        if outcome["wait"] is not None:
+            await outcome["wait"].wait()
+        if outcome["error"]:
+            raise JobFailed(outcome["error"])
+        role = {"database": instance, "odoo_service": "odoo", "db_service": "db", "http_port": 20004,
+                "restart": {"type": "compose", "service": str(tmp_path / instance), "sudo": True}, "repositories": []}
+        return {"type": "docker", "stage": "demo", "demo": demo.to_dict(), "test": role}
+
+    async def publish(job, ws):
+        return {}
+    monkeypatch.setattr(workspaceops, "templates", lambda: outcome["templates"])
+    monkeypatch.setattr(workspaceops, "create_instance", create_instance)
+    monkeypatch.setattr(workspaceops, "publish", publish)
+    workspaces.storage_roots = (str(tmp_path / "storage"),)
+    workspaces.workspaces["acme"].storage = str(tmp_path / "storage")
+    workspaces.workspaces["acme"].limits = {"disk_gb": 10, "instances": 2}
+    outcome["settings"] = workspaces
+    return outcome
+
+
+INSTANCES = "/api/workspaces/acme/instances/"
+DEMO = {"cron": "0 3 * * 0", "modules": ["plm", "contacts"], "demo_data": True, "language": "it_IT"}
+ASKED = {"instance": "v20", "template": "odooplm-20-cad", "values": {"CAD_CPUS": "2", "CAD_MEMORY": "4g"}, "demo": DEMO}
+
+
+async def ask(client, body, user="mario"):
+    return await client.post(INSTANCES + "create", headers=post_as(user), json=body)
+
+
+async def test_an_instance_not_created_keeps_its_values(creations, client):
+    settings = creations["settings"]
+    resp = await ask(client, ASKED)
+    job = await wait_job(client, resp.json()["job"])
+    assert job["status"] == "failed" and any("is kept" in line for line in job["lines"])
+    ws = settings.workspaces["acme"]
+    kept = ws.not_created["v20"]
+    assert (kept["template"], kept["demo"], kept["error"], kept["job"]) == (
+        "odooplm-20-cad", DEMO, "git exited with code 128", job["id"])
+    assert kept["values"]["CAD_CPUS"] == "2" and kept["values"]["CAD_MEMORY"] == "4g"
+    # on the file too; no server, no name published, none of the limit's instances
+    assert load_workspaces(settings.workspaces_file)["acme"].not_created == ws.not_created
+    assert ws.servers == ["srv"] and "acme-v20" not in settings.servers
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert 'data-not-created="v20"' in page and "not created</span>" in page and "git exited with code 128" in page
+    assert 'data-edit-instance="v20"' in page and f"/jobs/{job['id']}" in page and "v20.acme.example.com" not in page
+    # the machine's admins save the workspace, its admins its names: still kept
+    resp = await client.post("/api/workspaces/save", headers=POST, json={
+        "name": "acme", "label": "A", "domain": "acme.example.com", "servers": ["srv"],
+        "storage": ws.storage, "limits": ws.limits, "members": {"mario": "admin", "luca": "user"}})
+    assert resp.status_code == 200, resp.text
+    resp = await client.post("/api/workspaces/acme/web/save", headers=post_as("mario"), json={"certificate": "letsencrypt"})
+    assert resp.status_code == 200 and "v20" in settings.workspaces["acme"].not_created
+    # again with the same values, now it works: an instance as the others
+    creations["error"] = ""
+    resp = await ask(client, {"instance": "v20", "again": True})
+    assert (await wait_job(client, resp.json()["job"]))["status"] == "success"
+    assert creations["asked"][0] == creations["asked"][1]
+    ws = settings.workspaces["acme"]
+    assert ws.not_created == {} and ws.servers == ["srv", "acme-v20"] and settings.servers["acme-v20"].active
+    assert 'data-not-created' not in (await client.get("/workspaces/acme", headers=basic("mario"))).text.split("<script>")[0]
+    assert (await ask(client, {"instance": "v20", "again": True})).status_code == 404
+
+
+async def test_an_instance_not_created_changed_or_removed(creations, client):
+    settings = creations["settings"]
+    await wait_job(client, (await ask(client, ASKED)).json()["job"])
+    # changed, its name too: the old one is not kept beside it
+    resp = await ask(client, {**ASKED, "instance": "shop", "replaces": "v20", "values": {"CAD_CPUS": "3"}})
+    await wait_job(client, resp.json()["job"])
+    assert list(settings.workspaces["acme"].not_created) == ["shop"]
+    assert creations["asked"][-1][2]["CAD_CPUS"] == "3"
+    # a refused change leaves what was kept
+    resp = await ask(client, {**ASKED, "instance": "shop", "replaces": "shop", "demo": {**DEMO, "cron": "nope"}})
+    assert resp.status_code == 400 and "cron" in resp.json()["error"]
+    assert settings.workspaces["acme"].not_created["shop"]["values"]["CAD_CPUS"] == "3"
+    # its template is not installed any more: said, still kept
+    creations["templates"] = {}
+    resp = await ask(client, {"instance": "shop", "again": True})
+    assert resp.status_code == 400 and "No template" in resp.json()["error"]
+    # only the workspace's admins
+    for user in ("luca", "eva"):
+        assert (await ask(client, {"instance": "shop", "again": True}, user)).status_code == 403
+        resp = await client.post(INSTANCES + "not-created/remove", headers=post_as(user), json={"instance": "shop"})
+        assert resp.status_code == 403
+    resp = await client.post(INSTANCES + "not-created/remove", headers=post_as("mario"), json={"instance": "shop"})
+    assert resp.status_code == 200 and settings.workspaces["acme"].not_created == {}
+    resp = await client.post(INSTANCES + "not-created/remove", headers=post_as("mario"), json={"instance": "shop"})
+    assert resp.status_code == 404
+
+
+async def test_an_instance_being_created_then_stopped(creations, client):
+    import asyncio
+    settings = creations["settings"]
+    creations["wait"] = asyncio.Event()
+    job = (await ask(client, ASKED)).json()["job"]
+    await asyncio.sleep(0.05)
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert "being created</span>" in page and 'data-edit-instance="v20"' not in page
+    # not twice, nor forgotten, while it runs
+    for body in (ASKED, {"instance": "v20", "again": True}, {**ASKED, "instance": "shop", "replaces": "v20"}):
+        resp = await ask(client, body)
+        assert resp.status_code == 400 and "being created" in resp.json()["error"], resp.text
+    resp = await client.post(INSTANCES + "not-created/remove", headers=post_as("mario"), json={"instance": "v20"})
+    assert resp.status_code == 400 and "being created" in resp.json()["error"]
+    resp = await client.post(f"/jobs/{job}/stop", headers=POST)
+    assert resp.status_code < 400, resp.text
+    assert (await wait_job(client, job))["status"] == "stopped"
+    assert settings.workspaces["acme"].servers == ["srv"]
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert "stopped by" in page and 'data-edit-instance="v20"' in page
+    creations["wait"], creations["error"] = None, ""
+    job = (await ask(client, {"instance": "v20", "again": True})).json()["job"]
+    assert (await wait_job(client, job))["status"] == "success"
+
+
+async def test_omniacli_stopped_while_an_instance_was_created(creations, client, monkeypatch):
+    """The workspaces file as such a stop leaves it: the name in the
+    workspace, no server, a job that is not there any more."""
+    from omniacli import workspaceops
+    settings = creations["settings"]
+    acme = settings.workspaces["acme"]
+    acme.servers.append("acme-v20")
+    acme.not_created = {"v20": {"template": "odooplm-20-cad", "values": {"CAD_CPUS": "2"}, "demo": DEMO,
+                                "job": "gone", "error": ""}}
+    save_workspaces(settings.workspaces_file, settings.workspaces)
+    settings.workspaces = load_workspaces(settings.workspaces_file)
+    page = (await client.get("/workspaces/acme", headers=basic("mario"))).text
+    assert "OmniaCLI was stopped before the creation finished" in page
+    # its files are still on the disk: never removed by the way
+    left = [{"instance": "v20", "server": "acme-v20", "roles": ["test"]}]
+    monkeypatch.setattr(workspaceops, "left_on_disk", lambda ws, servers: left)
+    resp = await ask(client, {"instance": "v20", "again": True})
+    assert resp.status_code == 400 and "left on the disk" in resp.json()["error"]
+    left.clear()
+    creations["error"] = ""
+    job = (await ask(client, {"instance": "v20", "again": True})).json()["job"]
+    assert (await wait_job(client, job))["status"] == "success"
+    assert settings.workspaces["acme"].servers == ["srv", "acme-v20"]
+    assert settings.workspaces["acme"].not_created == {}
+
+
+def test_not_created_that_does_not_read_is_left_out():
+    found = parse_workspaces({"acme": {"not_created": {
+        "v20": {"template": "t", "values": {"A": 1}}, "Bad Name": {}, "list": []}}})["acme"]
+    assert found.not_created == {"v20": {"template": "t", "values": {"A": "1"}, "demo": None, "job": "", "error": ""}}
+    assert parse_workspaces({"acme": {"not_created": "x"}})["acme"].to_dict().get("not_created") is None
+
+
 async def test_workspaceops_create_instance(monkeypatch):
     """The job's steps: the disk, the projects, each database and start;
     the projects removed when a step fails."""

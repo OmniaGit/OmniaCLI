@@ -2,7 +2,7 @@
 {% extends "base.html" %}
 {% from "_credentials.html" import credentials_table, credentials_script %}
 {% from "_repositories.html" import repositories as repositories_widget, repositories_script with context %}
-{% from "_demo.html" import demo_fields with context %}
+{% from "_instance_dialog.html" import instance_dialog with context %}
 {% block title %}{{ ws.name }} · OmniaCLI{% endblock %}
 {% block crumbs %}{% from "_crumbs.html" import crumbs with context %}
 {{ crumbs([("Dashboard", "/"), ("Workspace " ~ ws.name, None)]) }}
@@ -19,7 +19,15 @@ these users. A user created here sees this workspace's servers only.</p>
 <p class="muted">Each instance has a production and a test, made from a template, on the workspace's disk;
 a demo instance has its test only, whose database is made again from nothing at set times.
 A new database has the user <strong>admin</strong> with password <strong>admin</strong>: change it at the first login.</p>
+{% set why_not = "This workspace cannot be used: " ~ storage_problem if storage_problem
+  else "New instances need a storage and a disk limit for the workspace: the machine's administrators set them" if not can_create
+  else "The workspace has all the instances its limit allows" if instances_left is not none and instances_left <= 0
+  else "No template is installed on this machine" if not templates else "" %}
 <div class="panel" style="margin-bottom: 16px">
+  <div class="actions" style="margin: 0 0 10px; align-items: center">
+    <button type="button" id="new-instance" class="primary" {% if why_not %}disabled{% endif %}>New instance</button>
+    {% if why_not %}<span class="{{ "error" if storage_problem else "muted" }}">{{ why_not }}.</span>{% endif %}
+  </div>
   <div class="scroll">
   <table>
     <tr><th>Server</th><th></th></tr>
@@ -58,7 +66,22 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
       <td><button type="button" class="danger" data-remove-instance>Remove</button></td>
     </tr>
     {% else %}
-    {% if not left %}<tr><td colspan="2" class="muted">No instances yet.</td></tr>{% endif %}
+    {% if not left and not not_created %}<tr><td colspan="2" class="muted">No instances yet.</td></tr>{% endif %}
+    {% endfor %}
+    {% for item in not_created %}
+    <tr data-not-created="{{ item.instance }}">
+      <td><strong>{{ item.server }}</strong>
+        {% if item.running %}<span class="status running">being created</span>
+        {% else %}<span class="status failed">not created</span>{% endif %}
+        <span class="muted">· {{ "demo" if item.demo else "production and test" }} from {{ item.template }}</span>
+        {% if item.job %}· <a href="{{ prefix }}/jobs/{{ item.job }}">{{ "its job" if item.running else "the last job" }}</a>{% endif %}
+        {% if item.error %}<div class="error" style="margin-top: 4px; overflow-wrap: anywhere">{{ item.error }}</div>{% endif %}</td>
+      <td>{% if not item.running %}<div class="actions" style="margin: 0">
+        <button type="button" data-create-again {% if why_not %}disabled{% endif %} title="Create it with the same values">Create again</button>
+        <button type="button" data-edit-instance="{{ item.instance }}" {% if why_not %}disabled{% endif %} title="Change the values, then create it">Edit</button>
+        <button type="button" class="danger" data-forget-instance>Remove</button>
+      </div>{% endif %}</td>
+    </tr>
     {% endfor %}
     {% for item in left or [] %}
     <tr data-left="{{ item.instance }}">
@@ -73,35 +96,6 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
     {% endif %}
   </table>
   </div>
-  {% if storage_problem %}
-  <div class="banner">This workspace cannot be used: {{ storage_problem }}.</div>
-  {% elif not can_create %}
-  <p class="muted">New instances need a storage and a disk limit for the workspace: the machine's administrators set them.</p>
-  {% elif instances_left is not none and instances_left <= 0 %}
-  <p class="muted">The workspace has all the instances its limit allows.</p>
-  {% elif not templates %}
-  <p class="muted">No template is installed on this machine.</p>
-  {% else %}
-  <h3>New instance</h3>
-  <div class="form-grid" id="new-instance">
-    <label for="instance-name">Name</label>
-    <input type="text" id="instance-name" class="mono" placeholder="a-z 0-9 -: the server is {{ ws.name }}-&lt;name&gt;">
-    <label for="instance-template">Template</label>
-    <select id="instance-template">{% for t in templates %}<option value="{{ t.name }}">{{ t.label }} ({{ t.version }})</option>{% endfor %}</select>
-    <label for="instance-kind">Kind</label>
-    <select id="instance-kind" title="A demo instance has its test only: its database is dropped and made again from nothing at the times set below">
-      <option value="pair">production and test</option><option value="demo" id="instance-kind-demo">demo (test only, made again at set times)</option>
-    </select>
-  </div>
-  <div class="form-grid" id="template-fields" style="margin-top: 8px"></div>
-  <fieldset id="instance-demo" hidden style="margin-top: 8px">
-    <legend>Demo database</legend>
-    <p class="muted" style="margin-top: 0">Made now with these modules, then dropped with its filestore and made
-      again from nothing at these times (Odoo 18, 19 and 20); the new one has the user admin with password admin.</p>
-    {{ demo_fields("new-demo", "plm, plm_web_3d") }}
-  </fieldset>
-  <div class="actions"><button type="button" id="create-instance">Create</button></div>
-  {% endif %}
 </div>
 <h2>Names</h2>
 <div class="panel" style="margin-bottom: 16px" id="names">
@@ -261,53 +255,19 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
       if (data) location.href = "{{ prefix }}/jobs/" + data.job;
     };
   }
-  const templates = {{ templates | tojson }};
-  const fieldsBox = document.getElementById("template-fields"), templateSelect = document.getElementById("instance-template");
-  const kindSelect = document.getElementById("instance-kind"), demoBox = document.getElementById("instance-demo");
-  // a demo instance's modules and language are its demo settings: the
-  // template's fields for the first database are not asked then
-  const DEMO_REPLACES = ["INIT_MODULES", "INIT_LANG"];
-  const isDemo = () => kindSelect && kindSelect.value === "demo";
-  function drawFields() {
-    if (!fieldsBox) return;
-    fieldsBox.textContent = "";
-    const t = templates.find((x) => x.name === templateSelect.value);
-    const option = document.getElementById("instance-kind-demo");
-    option.disabled = !{{ has_demo | tojson }};
-    if (option.disabled && kindSelect.value === "demo") kindSelect.value = "pair";
-    demoBox.hidden = !isDemo();
-    const modules = document.getElementById("new-demo-modules");
-    if (!modules.value) modules.value = ((t ? t.fields : []).find((f) => f.name === "INIT_MODULES") || {}).default || "";
-    for (const f of t ? t.fields : []) {
-      if (isDemo() && DEMO_REPLACES.includes(f.name)) continue;
-      const label = document.createElement("label");
-      label.textContent = f.label;
-      let input;
-      if (f.choices.length) {
-        input = document.createElement("select");
-        for (const c of f.choices) { const o = document.createElement("option"); o.value = c; o.textContent = c || "(none)"; input.appendChild(o); }
-      } else {
-        input = document.createElement("input");
-        input.type = "text";
-        input.className = "mono";
-      }
-      input.value = f.default;
-      input.dataset.field = f.name;
-      input.setAttribute("aria-label", f.label);
-      fieldsBox.append(label, input);
-    }
-  }
-  if (templateSelect) {
-    templateSelect.onchange = drawFields;
-    kindSelect.onchange = drawFields;
-    drawFields();
-    document.getElementById("create-instance").onclick = async () => {
-      const values = {};
-      for (const input of fieldsBox.querySelectorAll("[data-field]")) values[input.dataset.field] = input.value;
-      const body = {instance: document.getElementById("instance-name").value.trim(), template: templateSelect.value, values};
-      if (isDemo()) body.demo = OmniaDemo.read("new-demo");
-      const data = await postWs("instances/create", body);
+  for (const button of document.querySelectorAll("[data-create-again]")) {
+    button.onclick = async () => {
+      button.disabled = true;
+      const data = await postWs("instances/create", {instance: button.closest("tr").dataset.notCreated, again: true});
       if (data) location.href = "{{ prefix }}/jobs/" + data.job;
+      else button.disabled = false;
+    };
+  }
+  for (const button of document.querySelectorAll("[data-forget-instance]")) {
+    button.onclick = async () => {
+      const instance = button.closest("tr").dataset.notCreated;
+      if (!confirm(`Remove {{ ws.name }}-${instance}, not created? The values it was asked with are forgotten.`)) return;
+      if (await postWs("instances/not-created/remove", {instance})) location.reload();
     };
   }
   const instances = {{ instances | tojson }};
@@ -359,6 +319,9 @@ A new database has the user <strong>admin</strong> with password <strong>admin</
   };
 })();
 </script>
+{% if not why_not %}
+{{ instance_dialog(ws.name, templates, not_created, has_demo, prefix ~ "/api/workspaces/" ~ (ws.name | urlencode) ~ "/instances/create") }}
+{% endif %}
 {{ credentials_script() }}
 {% include "_disk.html" %}
 <script>
